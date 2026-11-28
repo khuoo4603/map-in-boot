@@ -1622,8 +1622,28 @@ const logGraphMetrics = (name, view, layout, elements) => {
   const crossSourceDuplicatePairs = duplicateRelationPairs.filter((group) => new Set(group.map((relation) =>
     relation.originalEdgeIds?.length ? "GRAPH" : relation.runtimeRelationshipIds?.length ? "RUNTIME"
       : relation.projectionEdgeIds?.length ? "PROJECTION" : "OTHER")).size > 1);
+  let orthogonalCrossings = 0;
+  for (let leftIndex = 0; leftIndex < routing.segments.length; leftIndex += 1) {
+    const left = routing.segments[leftIndex];
+    for (let rightIndex = leftIndex + 1; rightIndex < routing.segments.length; rightIndex += 1) {
+      const right = routing.segments[rightIndex];
+      if (left.relationIds.some((id) => right.relationIds.includes(id))) continue;
+      const leftHorizontal = left.from.y === left.to.y;
+      const rightHorizontal = right.from.y === right.to.y;
+      if (leftHorizontal === rightHorizontal) continue;
+      const horizontal = leftHorizontal ? left : right;
+      const vertical = leftHorizontal ? right : left;
+      const x = vertical.from.x;
+      const y = horizontal.from.y;
+      const inside = (value, first, second) => value > Math.min(first, second) && value < Math.max(first, second);
+      if (inside(x, horizontal.from.x, horizontal.to.x) && inside(y, vertical.from.y, vertical.to.y)) {
+        orthogonalCrossings += 1;
+      }
+    }
+  }
   const metrics = { name, view, relations: routing.relations.length,
     paths: paths.size, segments: routing.segments.length,
+    orthogonalCrossings,
     duplicateGeometry: routing.segments.length - geometryGroups.size,
     unresolved: routing.unresolved.length,
     duplicateRelationPairs: duplicateRelationPairs.length, crossSourceDuplicatePairs: crossSourceDuplicatePairs.length,
@@ -10756,10 +10776,10 @@ test("Controller Handler 항목 순서는 명시 FLOWS_TO의 API 순서를 따�
   const handler = "example.SharedController";
   const snapshot = {
     nodes: [
-      { id: "endpoint-z", type: "ENDPOINT", serviceId: "orders", label: "GET /z",
-        attributes: { httpMethod: "GET", path: "/z", handler: `${handler}#alpha` }, evidenceIds: [] },
-      { id: "endpoint-a", type: "ENDPOINT", serviceId: "orders", label: "GET /a",
-        attributes: { httpMethod: "GET", path: "/a", handler: `${handler}#zeta` }, evidenceIds: [] },
+      { id: "endpoint-z", type: "ENDPOINT", serviceId: "orders", label: "GET /a",
+        attributes: { httpMethod: "GET", path: "/a", handler: `${handler}#alpha` }, evidenceIds: [] },
+      { id: "endpoint-a", type: "ENDPOINT", serviceId: "orders", label: "GET /z",
+        attributes: { httpMethod: "GET", path: "/z", handler: `${handler}#zeta` }, evidenceIds: [] },
       { id: "handler-z", type: "HANDLER", serviceId: "orders", label: `${handler}#zeta`,
         attributes: { handler: `${handler}#zeta` }, evidenceIds: [] },
       { id: "handler-a", type: "HANDLER", serviceId: "orders", label: `${handler}#alpha`,
@@ -10773,15 +10793,48 @@ test("Controller Handler 항목 순서는 명시 FLOWS_TO의 API 순서를 따�
     ]
   };
   const graph = ui.normalizeGraph(snapshot);
-  const model = layoutApi.semanticLayout({ ...graph, presentationContext: "overview" }, { positions: {} }).plan.displayModel;
+  const layout = layoutApi.semanticLayout({ ...graph, presentationContext: "overview" }, { positions: {} });
+  const model = layout.plan.displayModel;
   const apiCard = model.composites.find((card) => card.kind === "API_MAPPING");
   const handlerCard = model.composites.find((card) => card.kind === "CONTROLLER_HANDLER");
   const apiOrder = apiCard.items.filter((item) => !item.isHeader).map((item) => item.originalNodeIds[0]);
   const handlerOrder = handlerCard.items.filter((item) => !item.isHeader).map((item) => item.originalNodeIds[0]);
-  assert.deepEqual(Array.from(apiOrder), ["endpoint-a", "endpoint-z"]);
-  assert.deepEqual(Array.from(handlerOrder), ["handler-z", "handler-a"]);
+  assert.deepEqual(Array.from(apiOrder), ["endpoint-z", "endpoint-a"]);
+  assert.deepEqual(Array.from(handlerOrder), ["handler-a", "handler-z"]);
   const mapping = new Map(snapshot.edges.map((edge) => [edge.sourceId, edge.targetId]));
   assert.deepEqual(apiOrder.map((id) => mapping.get(id)), handlerOrder);
+  assert.ok(layout.positions["endpoint-z"].y < layout.positions["endpoint-a"].y,
+    "Endpoint 좌표가 HTTP Method와 Path 순서를 따름");
+  assert.ok(layout.positions["handler-a"].y < layout.positions["handler-z"].y,
+    "Handler 좌표가 연결 Endpoint 순서를 따름");
+});
+
+test("보안 항목은 연결된 Endpoint의 표시 순서를 따름", () => {
+  const { ui, layoutApi } = loadUi();
+  const graph = flowGraphFixture();
+  const endpointMatch = graph.edges.find((edge) => edge.id === "match-b");
+  endpointMatch.targetId = "chain-a";
+  endpointMatch.attributes = { chainKey: "chain-a", chainOrder: "1" };
+  graph.nodes.push(
+    { id: "authorization-a", type: "AUTHORIZATION", serviceId: "orders", label: "Order role",
+      attributes: { authorizationKind: "ROLE", requiredAuthority: "ROLE_A" }, evidenceIds: [] },
+    { id: "authorization-b", type: "AUTHORIZATION", serviceId: "orders", label: "Account role",
+      attributes: { authorizationKind: "ROLE", requiredAuthority: "ROLE_Z" }, evidenceIds: [] }
+  );
+  graph.edges.push(
+    { id: "secured-a", sourceId: "handler-a", targetId: "authorization-a", type: "SECURED_BY",
+      confidence: "CONFIRMED", attributes: {}, evidenceIds: [] },
+    { id: "secured-b", sourceId: "handler-b", targetId: "authorization-b", type: "SECURED_BY",
+      confidence: "CONFIRMED", attributes: {}, evidenceIds: [] }
+  );
+  const normalized = ui.normalizeGraph(graph);
+  const model = layoutApi.semanticLayout({ ...normalized, presentationContext: "overview" }, { positions: {} }).plan.displayModel;
+  const securityCard = model.composites.find((card) => card.kind === "AUTHORIZATION" && card.rowId === "chain:chain-a");
+  const accountItem = securityCard.items.find((item) => item.originalNodeIds.includes("authorization-b"));
+  const orderItem = securityCard.items.find((item) => item.originalNodeIds.includes("authorization-a"));
+  assert.ok(accountItem && orderItem);
+  assert.ok(accountItem.bounds.y < orderItem.bounds.y,
+    "GET /accounts에 연결된 보안 항목이 GET /orders보다 먼저 표시됨");
 });
 
 test("60 API Overview 배선은 미해결 관계를 남기지 않음", () => {

@@ -4,7 +4,7 @@ plugins {
     id 'base'
 }
 
-def sdkVersion = providers.gradleProperty('releaseVersion').getOrElse('0.1.0-SNAPSHOT')
+def sdkVersion = providers.gradleProperty('releaseVersion').getOrElse('0.1.1-SNAPSHOT')
 def semverPattern = ~/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
 
 if (!(sdkVersion ==~ semverPattern)) {
@@ -34,7 +34,7 @@ if (centralBundleRequested && (!project.hasProperty('releaseVersion') || sdkVers
 
 allprojects {
     group = 'com.mapinboot'
-    version = '0.1.0-SNAPSHOT'
+    version = '0.1.1-SNAPSHOT'
 
     repositories {
         if (demoSdkMode == 'local') {
@@ -234,6 +234,23 @@ tasks.register('verifyCentralArtifacts') {
                     throw new GradleException("Central Bundle checksum verification failed: ${checksumFile.name}")
                 }
             }
+        }
+
+        File starterJar = new File(repository,
+                "${sdkGroupPath}/map-in-boot-starter/${sdkVersion}/map-in-boot-starter-${sdkVersion}.jar")
+        java.util.zip.ZipFile starterZip = new java.util.zip.ZipFile(starterJar)
+        try {
+            def versionEntry = starterZip.getEntry('META-INF/map-in-boot-version.properties')
+            if (versionEntry == null) {
+                throw new GradleException('Starter artifact is missing SDK version metadata')
+            }
+            Properties metadata = new Properties()
+            starterZip.getInputStream(versionEntry).withCloseable { metadata.load(it) }
+            if (metadata.getProperty('sdk.version') != sdkVersion) {
+                throw new GradleException('Starter artifact SDK version metadata does not match releaseVersion')
+            }
+        } finally {
+            starterZip.close()
         }
     }
 }

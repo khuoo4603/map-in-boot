@@ -2013,8 +2013,25 @@
           return { ...group, id: `display-group:${key}`, key, nodeIds, subgroupLabel };
         });
       }).sort((left, right) => left.key.localeCompare(right.key));
-      row.securityEntries = row.displayGroups.concat(individualSecurityChecks)
-        .sort((left, right) => (typeRank[left.type] || 9) - (typeRank[right.type] || 9)
+      const endpointOrder = row.members.endpoints.slice().sort((leftId, rightId) => {
+        const left = attributes(nodeById.get(leftId));
+        const right = attributes(nodeById.get(rightId));
+        return (text(left.httpMethod) + " " + text(left.path)).localeCompare(text(right.httpMethod) + " " + text(right.path))
+          || text(leftId).localeCompare(text(rightId));
+      });
+      const endpointRank = new Map(endpointOrder.map((id, index) => [id, index]));
+      const securityEntries = row.displayGroups.concat(individualSecurityChecks);
+      const endpointRankByEntry = new Map(securityEntries.map((entry) => {
+        const nodeIds = entry.nodeIds || (entry.nodeId ? [entry.nodeId] : []);
+        const ranks = endpointOrder.filter((endpointId) => {
+          const checks = supportChecksByEndpoint.get(endpointId);
+          return checks && nodeIds.some((nodeId) => checks.has(nodeId));
+        }).map((endpointId) => endpointRank.get(endpointId));
+        return [entry, ranks.length === 1 ? ranks[0] : Number.POSITIVE_INFINITY];
+      }));
+      // 단일 Endpoint에 연결된 보안 항목은 표시 상대의 순서를 우선하고 다중 연결은 기존 정렬 유지
+      row.securityEntries = securityEntries.sort((left, right) => endpointRankByEntry.get(left) - endpointRankByEntry.get(right)
+          || (typeRank[left.type] || 9) - (typeRank[right.type] || 9)
           || left.key.localeCompare(right.key));
     });
     const securityColumns = Math.min(2, Math.max(1, Math.ceil(Math.max(1,
@@ -2051,6 +2068,12 @@
     const securityChecksLane = laneDefinition("security-checks", lanes);
     const endpointColumns = endpointLane.columns;
     const handlerColumns = handlerLane.columns;
+    const endpointOrderForRow = (row) => row.members.endpoints.slice().sort((leftId, rightId) => {
+      const left = attributes(nodeById.get(leftId));
+      const right = attributes(nodeById.get(rightId));
+      return (text(left.httpMethod) + " " + text(left.path)).localeCompare(text(right.httpMethod) + " " + text(right.path))
+        || text(leftId).localeCompare(text(rightId));
+    });
     const positionsByRow = new Map();
     const canonicalPositions = new Set();
     const controllerGroupsByRow = new Map();
@@ -2088,14 +2111,9 @@
           entry.nodeIds.forEach((id) => place(row, id, entry.position));
         } else place(row, entry.nodeId, entry.position);
       });
-      row.members.endpoints.forEach((id, index) => {
+      const endpointOrder = endpointOrderForRow(row);
+      endpointOrder.forEach((id, index) => {
         place(row, id, gridPosition(endpointLane, index, endpointColumns, endpointTop, true));
-      });
-      const endpointOrder = row.members.endpoints.slice().sort((leftId, rightId) => {
-        const left = attributes(nodeById.get(leftId));
-        const right = attributes(nodeById.get(rightId));
-        return (text(left.httpMethod) + " " + text(left.path)).localeCompare(text(right.httpMethod) + " " + text(right.path))
-          || text(leftId).localeCompare(text(rightId));
       });
       const orderedHandlers = [];
       endpointOrder.forEach((endpointId) => {
@@ -2673,16 +2691,35 @@
       ...Array.from(bicliques.values(), (group) => ({ group, biclique: true, role: group.relations[0].role })),
       ...Array.from(groups.values(), (group) => ({ group, biclique: false, role: group.role }))
     ];
+    const taskRelations = (task) => task.biclique ? task.group.relations
+      : task.group.items.map((item) => item.relation);
+    const meanPortY = (task, source) => {
+      const values = taskRelations(task).map((relation) => {
+        const port = portsById.get(source ? relation.visualSourcePortId : relation.visualTargetPortId);
+        const position = nodes.get(source ? relation.sourceInstanceId : relation.targetInstanceId)?.position;
+        return port?.y ?? (position ? position.y + (position.height || NODE_HEIGHT) / 2 : null);
+      }).filter(Number.isFinite);
+      return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+    };
+    const taskPositions = new Map(routingTasks.map((task) => [task, [meanPortY(task, true), meanPortY(task, false)]]));
     const taskPriority = (task) => Boolean(retry && (task.biclique ? task.group.relations : task.group.items.map((item) => item.relation))
       .some((relation) => retry.has(relation.id)));
+    // 같은 역할 안에서는 source와 counterpart의 세로 좌표 순서로 배선해 교차와 미해결 경로를 줄임
     routingTasks.sort((left, right) => Number(taskPriority(right)) - Number(taskPriority(left))
       || (roleOrder[left.role] ?? 4) - (roleOrder[right.role] ?? 4)
-      || Number(right.biclique) - Number(left.biclique) || left.group.key.localeCompare(right.group.key));
+      || Number(right.biclique) - Number(left.biclique)
+      || taskPositions.get(left)[0] - taskPositions.get(right)[0]
+      || taskPositions.get(left)[1] - taskPositions.get(right)[1]
+      || left.group.key.localeCompare(right.group.key));
     routingTasks.forEach((task) => {
       const group = task.group;
       if (task.biclique) { routeBiclique(group); return; }
       group.items = group.items.filter(({ relation }) => !completed.has(relation.id));
       if (!group.items.length) return;
+      group.items.sort((left, right) => (left.targetPort?.y ?? left.target.position.y)
+        - (right.targetPort?.y ?? right.target.position.y)
+        || left.target.position.x - right.target.position.x
+        || left.relation.id.localeCompare(right.relation.id));
       const source = group.source.position;
       const direction = group.direction;
       const traversalSide = group.traversalSide;

@@ -24,6 +24,7 @@ import com.mapinboot.starter.web.auth.LoginController;
 import com.mapinboot.starter.web.auth.SdkLoginService;
 import com.mapinboot.starter.web.ui.DevelopmentDiagnosticController;
 import com.mapinboot.starter.web.ui.MapInBootUiController;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -118,7 +119,7 @@ public class MapInBootAutoConfiguration {
         @ConditionalOnMissingBean
         LocalSnapshotStore localSnapshotStore(MapInBootProperties properties, SnapshotJsonCodec snapshotJsonCodec) {
             return new LocalSnapshotStore(
-                    Path.of(properties.getSnapshot().getDirectory()),
+                    resolveSnapshotDirectory(properties.getSnapshot(), Path.of(".")),
                     properties.getSnapshot().getRetentionDays(),
                     snapshotJsonCodec);
         }
@@ -153,6 +154,21 @@ public class MapInBootAutoConfiguration {
                     snapshotAssembler, snapshotJsonCodec, localSnapshotStore,
                     runtimeArchitectureAssembler, runtimeArchitectureCollectors);
         }
+    }
+
+    static Path resolveSnapshotDirectory(MapInBootProperties.Snapshot snapshot, Path workingDirectory) {
+        if (snapshot.isDirectoryConfigured()) {
+            return Path.of(snapshot.getDirectory());
+        }
+
+        boolean gradleProject = Files.isRegularFile(workingDirectory.resolve("build.gradle"))
+                || Files.isRegularFile(workingDirectory.resolve("build.gradle.kts"));
+        boolean mavenProject = Files.isRegularFile(workingDirectory.resolve("pom.xml"));
+        if (gradleProject == mavenProject) {
+            return Path.of("./mapinboot-data/snapshots");
+        }
+        return Path.of(gradleProject ? "./build/mapinboot-data/snapshots"
+                : "./target/mapinboot-data/snapshots");
     }
 
     @Configuration(proxyBeanMethods = false)

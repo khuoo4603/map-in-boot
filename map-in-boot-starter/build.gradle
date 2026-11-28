@@ -10,8 +10,10 @@ dependencies {
 }
 
 processResources {
+    def resolvedSdkVersion = project.version.toString()
+    inputs.property('sdkVersion', resolvedSdkVersion)
     filesMatching('META-INF/map-in-boot-version.properties') {
-        expand(sdkVersion: project.version.toString())
+        expand(sdkVersion: resolvedSdkVersion)
     }
 }
 
