@@ -145,6 +145,7 @@ public class MapInBootProperties implements InitializingBean {
 
     public static class Snapshot {
         private String directory = "./mapinboot-data/snapshots";
+        private boolean directoryConfigured;
         private int retentionDays = 7;
 
         public String getDirectory() {
@@ -153,6 +154,11 @@ public class MapInBootProperties implements InitializingBean {
 
         public void setDirectory(String directory) {
             this.directory = directory;
+            this.directoryConfigured = true;
+        }
+
+        public boolean isDirectoryConfigured() {
+            return directoryConfigured;
         }
 
         public int getRetentionDays() {
