@@ -115,7 +115,7 @@ class SnapshotJsonCodecTest {
             metadata.load(input);
         }
 
-        Snapshot snapshot = new SnapshotAssembler(List.of(), sdkVersion())
+        Snapshot snapshot = new SnapshotAssembler(List.of())
                 .assemble(report(), "service", "instance", "UNKNOWN", com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler.unknown());
 
         String projectVersion = System.getProperty("mapinboot.project.version");
