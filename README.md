@@ -45,7 +45,7 @@ Starter는 호스트 애플리케이션이 제공하는 Spring MVC Servlet 런�
 
 ## 설치
 
-아래 좌표는 첫 릴리즈 예정 버전 `0.1.0`입니다. Maven Central에 공개하기 전에는 내려받을 수 없습니다. 공개한 뒤에는 Maven Central을 사용하는 호스트에서 설치할 수 있습니다.
+현재 공개 버전은 `0.1.0`이며, `0.1.1`은 다음 후보 버전입니다. Maven Central 설치 예제에는 공개된 `0.1.0`을 사용합니다.
 
 ### Gradle Groovy
 
@@ -104,7 +104,7 @@ Security 분석을 사용하지 않을 때는 주석 처리한 두 의존성을 
 </dependencies>
 ```
 
-Security 분석을 사용하지 않을 때는 주석으로 표시한 두 의존성을 제외합니다. `0.1.0`은 Spring Boot 4.0.9와 Java 17을 사용하는 독립 Gradle·Maven 소비 앱에서 실행을 확인했습니다. Central 공개 여부와 무관하게 공개 전 좌표를 Central에서 설치할 수 있다는 뜻은 아닙니다.
+Security 분석이 필요하지 않으면 주석으로 표시한 두 의존성을 제외합니다. 이 문서의 지원 기준은 Java 17, Spring Boot 4.0.9, Spring Framework 7.0.10, Spring Security 7.0.8입니다. 다른 버전 조합은 호환성을 보장하지 않습니다.
 
 ## 설정
 
@@ -119,7 +119,7 @@ Security 분석을 사용하지 않을 때는 주석으로 표시한 두 의존�
 | `mapinboot.web.anonymous-preview` | `false` | 레거시 익명 Preview 호환 설정 |
 | `mapinboot.web.login.password` | 미설정 | `PASSWORD` 모드에서 필요한 비밀번호 |
 | `mapinboot.web.login.session-timeout` | `30m` | SDK 로그인 세션 유효 시간, 양수 |
-| `mapinboot.snapshot.directory` | `./mapinboot-data/snapshots` | Snapshot 저장 경로 |
+| `mapinboot.snapshot.directory` | `0.1.0`: `./mapinboot-data/snapshots`; `0.1.1` 후보: 미설정 시 실행 위치에서 결정 | Snapshot 저장 경로. 상대 경로는 실행 위치 기준 |
 | `mapinboot.snapshot.retention-days` | `7` | Snapshot 보관 기간, 1~90일 |
 
 SDK를 분석에 사용하고 호스트 역할로 보호하는 기본 예제입니다. 호스트 포트와 `server.servlet.context-path`를 사용한다면 그 값을 포함한 URL로 접속합니다.
@@ -132,7 +132,6 @@ mapinboot:
     auth-mode: HOST
     required-role: MAP_IN_BOOT_ADMIN
   snapshot:
-    directory: ./mapinboot-data/snapshots
     retention-days: 7
 ```
 
@@ -148,7 +147,6 @@ mapinboot:
   web:
     enabled: false
   snapshot:
-    directory: ./mapinboot-data/snapshots
     retention-days: 7
 ---
 spring:
@@ -164,7 +162,6 @@ mapinboot:
       password: ${MAPINBOOT_PASSWORD:}
       session-timeout: 30m
   snapshot:
-    directory: ./mapinboot-data/snapshots
     retention-days: 7
 ---
 spring:
@@ -211,10 +208,52 @@ mapinboot:
 | 세션 제한 시간 | `MAPINBOOT_WEB_LOGIN_SESSIONTIMEOUT` → `mapinboot.web.login.session-timeout` |
 | Snapshot 경로 | `MAPINBOOT_SNAPSHOT_DIRECTORY` → `mapinboot.snapshot.directory` |
 | Snapshot 보관 기간 | `MAPINBOOT_SNAPSHOT_RETENTIONDAYS` → `mapinboot.snapshot.retention-days` |
-| Demo 인증 모드 입력 | Compose의 `MAPINBOOT_WEB_AUTH_MODE`가 컨테이너 `MAPINBOOT_WEB_AUTHMODE`로 전달 |
+| Demo Snapshot 경로 입력 | Compose의 `MAPINBOOT_SNAPSHOT_DIRECTORY`가 컨테이너에 전달 |
+| Demo 인증 모드 입력 | Compose의 `MAPINBOOT_WEB_AUTH_MODE`가 컨테이너의 `MAPINBOOT_WEB_AUTHMODE`로 전달 |
 | Demo 비밀번호 입력 | Compose의 `MAPINBOOT_PASSWORD`가 컨테이너 `MAPINBOOT_WEB_LOGIN_PASSWORD`로 전달 |
 
 일반 Spring Boot 애플리케이션은 YAML·프로필·실행 환경에서 값을 받습니다. Compose는 `--env-file`로 지정한 파일이나 Compose 호출 환경에서 변수를 읽습니다. Compose 파일 하위 디렉터리의 `.env`는 자동으로 읽지 않습니다. 개발·운영 환경의 인증 비밀번호 입력 이름은 실제 애플리케이션 바인딩과 Compose의 외부 입력 이름이 다를 수 있으므로 위 표를 따릅니다.
+
+Snapshot 보관 기간은 `1`~`90`일이며 기본값은 `7`일입니다. `mapinboot.enabled=false`는 SDK 분석을 중지하고, `mapinboot.web.enabled=false`는 WEB만 비활성화해 분석은 계속합니다. 저장 경로를 명시하지 않으면 실행 중인 작업 디렉터리에 있는 빌드 표식 하나를 기준으로 정합니다.
+
+이 경로 선택 방식은 `0.1.1` 후보에 적용됩니다. 공개된 `0.1.0`은 설정하지 않으면 `./mapinboot-data/snapshots`에 저장합니다. `0.1.1` 후보는 현재 작업 디렉터리의 Gradle 또는 Maven 빌드 표식에 따라 아래 경로를 선택합니다.
+
+| `0.1.1` 후보의 실행 위치 | 기본 저장 경로 |
+| --- | --- |
+| `build.gradle` 또는 `build.gradle.kts`가 있는 Gradle 프로젝트 | `./build/mapinboot-data/snapshots` |
+| `pom.xml`이 있는 Maven 프로젝트 | `./target/mapinboot-data/snapshots` |
+| 독립 실행 JAR, 표식이 없거나 Gradle·Maven 표식이 함께 있는 위치 | `./mapinboot-data/snapshots` |
+
+SDK는 상위 디렉터리를 검색하지 않습니다. `mapinboot.snapshot.directory`를 설정하면 상대 경로는 프로세스 작업 디렉터리를 기준으로 하고 절대 경로는 지정한 위치를 사용합니다. 예전 위치의 Snapshot을 계속 읽으려면 `mapinboot.snapshot.directory: ./mapinboot-data/snapshots`를 명시하세요. 자동 이동이나 복사는 하지 않습니다. Gradle `clean`과 Maven `clean`은 각각 `build/`와 `target/` 아래 Snapshot도 지울 수 있습니다. Docker에서는 컨테이너 경로를 명시하고 그 경로를 Named Volume 또는 Bind Mount에 연결해야 컨테이너를 다시 만들어도 파일이 남습니다.
+
+## SDK 화면
+
+브라우저에서 호스트의 포트와 context path를 반영해 `/mapinboot/`에 접속합니다. 화면 상단 Navigation에서 다음 네 화면을 엽니다.
+
+| 공식 화면 이름 | Navigation 항목 | 사용 방법 |
+| --- | --- | --- |
+| `전체 Flow Map` | 전체 MAP | 수집된 전체 Endpoint와 보안 구성의 연결을 살펴봅니다. |
+| `기능별 상세 Flow Map` | 기능별 상세 | 검색 및 필터에서 Method·Path·Handler로 Endpoint를 찾아 요청 흐름과 연결 노드를 확인합니다. |
+| `전체 취약점 진단 Flow Map` | 보안 MAP | Finding을 선택해 관련 Node·Edge와 근거를 확인합니다. |
+| `기능별 상세 취약점 확인` | 상세 취약점 | Finding과 연결 API를 선택해 해당 경로의 판단 근거를 살펴봅니다. |
+
+Graph에서 Node나 Edge 위에 포인터를 두면 요약이 나타나고, 선택하면 오른쪽 Inspector에서 상세 속성과 Evidence를 확인할 수 있습니다. Inspector의 Finding 상세 이동 기능은 연결된 결과가 있을 때 표시됩니다. 화면의 도구 모음은 확대·축소, 전체 맞춤, 보기 초기화, 검색·필터, 화면 이동 고정을 제공합니다. 마우스 휠로 확대·축소하고 Graph를 끌어 화면을 이동할 수 있습니다. Mini Map은 각 Graph 오른쪽 아래에 표시되며 화면 설정에서 숨길 수 있습니다. Graph 배치는 ELK.js Web Worker가 계산합니다.
+
+기능별 상세 화면의 흐름 재생은 수집한 구조를 따라가는 학습 시각화입니다. 실시간 HTTP 요청, 스레드, 사용자 세션을 추적하는 APM 기능은 아닙니다. 새로고침은 Status와 저장된 Snapshot을 다시 조회하며 분석을 새로 시작하지 않습니다.
+
+보안 MAP은 다음 7개 Finding 규칙을 표시합니다.
+
+| Rule | 확인 대상 |
+| --- | --- |
+| `CHAIN_MISSING` | Endpoint에 적용되는 보안 필터 체인 확인 |
+| `CHAIN_ORDER` | 필터 체인과 요청 매칭 우선순위 |
+| `PUBLIC_ENDPOINT` | 과도하게 공개된 접근 정책 |
+| `METHOD_MISMATCH` | URL 인가 규칙과 Method Security의 실효 보호 경로 불일치 |
+| `FILTER_ORDER` | Filter 구성과 실행 순서 |
+| `OBJECT_BINDING` | 인증 주체와 대상 객체의 권한 검증 관계 |
+| `STATE_BYPASS` | 업무 보안 상태나 검증 절차의 우회 가능성 |
+
+Finding의 `CONFIRMED`, `LIKELY`, `UNKNOWN`은 판단 근거의 상태를 나타냅니다. 분석 `READY`, `PARTIAL`, `UNKNOWN`은 분석 범위를 함께 확인하는 데 사용합니다. Finding이 없더라도 수집 누락이나 `PARTIAL`·`UNKNOWN` 상태가 있으면 검토되지 않은 경로가 남을 수 있습니다. 각 Finding의 Evidence와 Status 진단을 함께 확인해야 합니다.
 
 ## Spring Security 연동
 
@@ -277,6 +316,9 @@ Snapshot에는 애플리케이션 구조와 보안 구성 정보가 포함될 �
 | 인증 세션 만료 | 다시 `/mapinboot/`에서 인증. 조회 실패와 실제 만료를 구분하며 브라우저 복귀 때 상태 확인 |
 | Spring Security에서 401·403·CSRF 오류 | SDK GET/POST 경로와 HTTP Method matcher 확인. 호스트 업무 CSRF 전체 비활성화 금지 |
 | Snapshot이 없거나 오래됨 | SDK 분석 완료, Collector 상태, Snapshot 저장 경로·쓰기 권한, 보관 기간 확인. 저장 결과는 분석 상태와 일치할 수 있음 |
+| `GET /mapinboot/api/snapshot`에서 404 | WEB이 활성화되어 있는지 확인하고, 아직 저장된 Snapshot이 없는 초기 실행인지 확인 |
+| 보호 경로에서 503 | `PASSWORD` 모드의 비밀번호가 설정되어 있는지 확인. 비밀번호가 비어 있으면 로그인과 보호 데이터 조회가 차단됨 |
+| Status는 분석 실패를 보이지만 Snapshot이 조회됨 | Status의 현재 실행 상태와 Snapshot API의 마지막 저장 결과는 별개. `phase`, Collector·Analyzer 상태, 진단 코드와 `persistedSnapshotPresent`를 함께 확인 |
 | Boot/Security 의존성 충돌 | Boot 4.0.9, Framework 7.0.10, Security 7.0.8 조합과 호스트의 전이 의존성 확인 |
 
 ## 로컬 검증
@@ -289,13 +331,13 @@ node --test map-in-boot-starter/src/test/js/*.test.js
 Demo의 여섯 서비스는 Gradle Property로 SDK 의존성을 전환합니다. 기본값은 현재 저장소의 SDK 프로젝트를 직접 참조합니다. 로컬 Artifact 모드는 세 모듈을 저장소의 파일 Maven Repository에 게시한 뒤 Demo를 다시 빌드합니다.
 
 ```bash
-./gradlew publishAllPublicationsToBuildLocalRepository -PreleaseVersion=0.1.0
+./gradlew publishAllPublicationsToBuildLocalRepository -PreleaseVersion=0.1.1
 ./gradlew :demo:normal:main-service:bootJar :demo:normal:identity-service:bootJar :demo:normal:account-service:bootJar \
   :demo:vulnerable:main-service:bootJar :demo:vulnerable:identity-service:bootJar :demo:vulnerable:account-service:bootJar \
-  -PdemoSdkMode=local -PdemoSdkVersion=0.1.0 -PdemoSdkRepository=build/repository
+  -PdemoSdkMode=local -PdemoSdkVersion=0.1.1 -PdemoSdkRepository=build/repository
 ```
 
-`demoSdkMode`는 `project`, `local`, `central`을 받습니다. `demoSdkVersion`은 외부 Artifact 버전이며 기본값은 `0.1.0`, `demoSdkRepository`는 로컬 모드의 저장소 경로이며 기본값은 `build/repository`입니다. 로컬 모드는 SDK 그룹을 지정된 Repository에서만 찾습니다. `central` 모드는 공개된 좌표를 Maven Central에서 가져오므로 실제 발행 이후 사용할 수 있습니다. 별도 Maven 소비 앱 검증은 임시 디렉터리에서 수행하며 저장소에 두지 않습니다. 자세한 실행 명령은 [Demo 안내](demo/README.md)에 있습니다.
+`demoSdkMode`는 `project`, `local`, `central`을 받습니다. `demoSdkVersion`은 외부 Artifact 버전이며 기본값은 `0.1.0`, `demoSdkRepository`는 로컬 모드의 저장소 경로이며 기본값은 `build/repository`입니다. 로컬 모드는 SDK 그룹을 지정된 Repository에서만 찾습니다. 위 예제는 `0.1.1` 후보를 로컬 Repository에서 검증합니다. Central 모드는 공개 좌표를 Maven Central에서 가져오므로 발행된 버전만 사용할 수 있습니다. 별도 Maven 소비 앱 검증은 임시 디렉터리에서 수행하며 저장소에 두지 않습니다. 자세한 실행 명령은 [Demo 안내](demo/README.md)에 있습니다.
 
 ## 저장소와 라이선스
 
@@ -310,21 +352,21 @@ build.gradle            세 SDK 모듈의 Maven Publication 및 Central Bundle
 
 프로젝트 라이선스는 [Apache License 2.0](LICENSE)입니다. 정적 리소스에 포함된 ELK.js는 별도 [Eclipse Public License 2.0 고지](map-in-boot-starter/src/main/resources/static/mapinboot/vendor/elkjs-LICENSE.md)를 따릅니다. 포함된 외부 라이선스와 의존성은 SDK 재배포 시 각 고지를 함께 확인합니다.
 
-## 첫 릴리즈 발행 절차
+## 릴리즈 발행
 
-이 절차는 유지관리자가 main의 최종 Commit에서 직접 수행합니다. 이 저장소의 첫 발행 작업은 GitHub·Maven Central로 전송하지 않았습니다. 현재 상태는 [v0.1.0 Release Notes 초안](RELEASE_NOTES.md)에서 확인할 수 있습니다.
+유지관리자는 공개 버전을 Maven Central과 GitHub Releases에서 각각 확인합니다. `0.1.0`은 공개된 기준 버전이며 `0.1.1` 후보는 발행 전까지 Maven Central 설치 예제에 사용하지 않습니다. 후보 검증 결과와 남은 제한은 [Release Notes](RELEASE_NOTES.md)에 기록합니다.
 
 1. `feature/*`에서 `develop`으로 Squash Merge하고 통합 검증을 마칩니다. `develop`에서 `main`으로 Merge Commit합니다.
-2. `main`으로 이동해 발행할 정확한 Commit을 확인하고 그 Commit에 `v0.1.0` Tag를 생성합니다. Tag는 테스트·발행 대상 Commit과 일치해야 합니다.
+2. `main`에서 발행할 정확한 Commit을 확인하고 그 Commit에 해당 버전 Tag를 생성합니다. Tag는 테스트·발행 대상 Commit과 일치해야 합니다.
 
    ```bash
    git switch main
    git rev-parse HEAD
-   git tag v0.1.0
+   git tag v0.1.1
    ```
 
 3. 해당 소스에서 `./gradlew clean build --stacktrace`와 JavaScript 테스트를 실행합니다. Starter 단독 및 Security 포함 Maven 소비 호환성은 임시 소비 앱으로 확인합니다.
-4. `./gradlew centralBundle -PreleaseVersion=0.1.0`을 실행합니다. Gradle은 세 SDK의 JAR·Sources·Javadoc·POM·Module Metadata와 Checksum·GPG 서명을 검증하고 `build/distributions/map-in-boot-0.1.0-central.zip`을 생성합니다. GPG 키는 유지관리자 환경에서만 사용합니다.
+4. `./gradlew centralBundle -PreleaseVersion=0.1.1`을 실행합니다. Gradle은 세 SDK의 JAR·Sources·Javadoc·POM·Module Metadata와 Checksum·GPG 서명을 검증하고 `build/distributions/map-in-boot-0.1.1-central.zip`을 생성합니다. GPG 키는 유지관리자 환경에서만 사용합니다.
 5. Central Portal에서 Bundle을 수동 업로드하고 검증을 거쳐 공개 발행합니다. Portal 절차는 [Sonatype Central Portal 사용자 가이드](https://central.sonatype.org/publish/publish-portal-upload/)를 따릅니다.
 6. Maven Central의 실제 `io.github.khuoo4603` 좌표로 설치를 검증합니다.
 7. 같은 Tag를 기준으로 [GitHub Releases](https://github.com/khuoo4603/map-in-boot/releases)에 Release Notes를 등록합니다. Central Bundle에서 사용한 것과 동일한 Binary JAR 3개만 첨부하며 Sources·Javadoc JAR 및 Bundle ZIP은 첨부하지 않습니다.
