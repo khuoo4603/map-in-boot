@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -79,13 +80,20 @@ public class LocalSnapshotStore {
         Optional<StoredSnapshot> latestComplete = existing.stream()
                 .filter(stored -> isComplete(stored.snapshot()))
                 .max(Comparator.comparing(stored -> stored.snapshot().capturedAt()));
+        Optional<StoredSnapshot> latestReusable = existing.stream()
+                .filter(stored -> isReusable(snapshot, stored.snapshot()))
+                .max(Comparator.comparing(stored -> stored.snapshot().capturedAt()));
+        Optional<StoredSnapshot> latestReusableComplete = existing.stream()
+                .filter(stored -> isComplete(stored.snapshot()))
+                .filter(stored -> isReusable(snapshot, stored.snapshot()))
+                .max(Comparator.comparing(stored -> stored.snapshot().capturedAt()));
 
         if (!analysisComplete) {
-            if (latestComplete.isPresent()) {
-                return Optional.of(latestComplete.get().snapshot());
+            if (latestReusableComplete.isPresent()) {
+                return Optional.of(latestReusableComplete.get().snapshot());
             }
-            if (latestAny.isPresent()) {
-                return Optional.of(latestAny.get().snapshot());
+            if (latestReusable.isPresent()) {
+                return Optional.of(latestReusable.get().snapshot());
             }
             Path target = newTarget();
             writeAtomically(target, json);
@@ -304,7 +312,14 @@ public class LocalSnapshotStore {
     }
 
     private String storageKey(Snapshot snapshot) {
-        return snapshot.graphFingerprint() + "|" + snapshot.runtimeArchitecture().architectureFingerprint();
+        return snapshot.sdkVersion() + "|" + snapshot.graphFingerprint() + "|"
+                + snapshot.runtimeArchitecture().architectureFingerprint();
+    }
+
+    private boolean isReusable(Snapshot current, Snapshot stored) {
+        return Objects.equals(current.sdkVersion(), stored.sdkVersion())
+                && Objects.equals(current.runtimeArchitecture().architectureFingerprint(),
+                stored.runtimeArchitecture().architectureFingerprint());
     }
 
     private void logReadIssue(MapInBootException exception) {

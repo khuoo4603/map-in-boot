@@ -199,6 +199,60 @@ class EndpointChainMatchingAnalysisAdapterTest {
     }
 
     @Test
+    void resolvesPartialLiteralPolicyWhenAConcreteSiblingHandlerShadowsTheDynamicEndpoint() {
+        Fact dynamic = endpoint("customer-by-id", "GET", "/api/staff/customers/{customerId}",
+                Map.of("handlerMapping", "requestMappingHandlerMapping",
+                        "handler", "StaffCustomerController#getCustomer"));
+        Fact search = endpoint("customer-search", "GET", "/api/staff/customers/search",
+                Map.of("handlerMapping", "requestMappingHandlerMapping",
+                        "handler", "StaffCustomerController#searchCustomers"));
+        Fact chain = chain("staff", 1, "PATH", "/api/**");
+        Fact searchPolicy = policy("search-public", chain, 1, "PERMIT_ALL", "METHOD_PATH",
+                "GET /api/staff/customers/search", null);
+        Fact contactPolicy = policy("contact-staff", chain, 2, "AUTHORITY_REQUIRED", "METHOD_PATH",
+                "GET /api/staff/customers/*/contact", "ROLE_STAFF");
+        Fact fallbackPolicy = policy("customers-authenticated", chain, 3, "AUTHENTICATED", "METHOD_PATH",
+                "GET /api/staff/customers/*", null);
+
+        AnalysisReport report = execute(List.of(dynamic, search, chain, searchPolicy, contactPolicy,
+                fallbackPolicy), readyStatuses());
+
+        assertEquals(AnalysisStatus.READY, status(report));
+        Relation securedBy = report.relations().stream()
+                .filter(relation -> relation.type() == EdgeType.SECURED_BY)
+                .filter(relation -> dynamic.attributes().get("handler").equals(relation.sourceKey()))
+                .findFirst().orElseThrow();
+        assertEquals(fallbackPolicy.subjectKey(), securedBy.targetKey());
+        assertTrue(securedBy.evidenceIds().contains("endpoint-evidence-customer-search"));
+    }
+
+    @Test
+    void keepsLiteralPolicyUnknownWithoutAnUnconditionalSpecificSibling() {
+        Fact dynamic = endpoint("customer-by-id", "GET", "/api/staff/customers/{customerId}",
+                Map.of("handlerMapping", "requestMappingHandlerMapping",
+                        "handler", "StaffCustomerController#getCustomer"));
+        Fact conditionalSearch = endpoint("customer-search", "GET", "/api/staff/customers/search",
+                Map.of("handlerMapping", "requestMappingHandlerMapping",
+                        "handler", "StaffCustomerController#searchCustomers", "params", "mode=lite"));
+        Fact chain = chain("staff", 1, "PATH", "/api/**");
+        Fact policy = policy("search-public", chain, 1, "PERMIT_ALL", "METHOD_PATH",
+                "GET /api/staff/customers/search", null);
+        Fact fallback = policy("customers-authenticated", chain, 2, "AUTHENTICATED", "METHOD_PATH",
+                "GET /api/staff/customers/*", null);
+
+        AnalysisReport conditional = execute(List.of(dynamic, conditionalSearch, chain, policy, fallback),
+                readyStatuses());
+        AnalysisReport absent = execute(List.of(dynamic, chain, policy, fallback), readyStatuses());
+
+        assertTrue(conditional.relations().stream().noneMatch(relation -> relation.type() == EdgeType.SECURED_BY
+                && dynamic.attributes().get("handler").equals(relation.sourceKey())));
+        assertEquals(AnalysisStatus.PARTIAL, status(conditional));
+        assertTrue(absent.relations().stream().noneMatch(relation -> relation.type() == EdgeType.SECURED_BY
+                && dynamic.attributes().get("handler").equals(relation.sourceKey())));
+        assertEquals(AnalysisStatus.PARTIAL, status(absent));
+    }
+
+    @Test
     void doesNotConfirmUrlPolicyWhenTheFirstPolicyOrderIsMissing() {
         Fact endpoint = endpoint("orders", "GET", "/api/orders");
         Fact chain = chain("api", 1, "PATH", "/api/**");

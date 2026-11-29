@@ -25,41 +25,27 @@ import org.junit.jupiter.api.Test;
 class MethodMismatchFindingRuleTest {
 
     @Test
-    void confirmsSelfInvocationMismatchFromCompleteStructuredEvidence() {
-        Fact endpoint = endpoint("self-positive", DirectController.class, "handle", "/self-positive");
+    void reportsSelfInvocationMismatchFromAnalyzerEvidenceAsLikely() {
+        Fact endpoint = endpoint("self-positive", GuardedService.class, "viaSelf", "/self-positive");
         Fact chain = chain("self-positive", "/self-positive");
         Fact policy = policy("self-positive-policy", chain, "AUTHENTICATED", null);
-        Fact method = method("self-positive-method", DirectController.class, "handle", "ROLE_STAFF");
-        List<Fact> facts = List.of(endpoint, chain, policy, method);
-        List<Evidence> evidence = facts.stream()
-                .flatMap(fact -> fact.evidenceIds().stream())
-                .map(id -> new Evidence(id, EvidenceSource.RUNTIME, "test", "test evidence"))
-                .toList();
-        String handler = endpoint.attributes().get("handler");
-        List<Relation> relations = List.of(
-                new Relation("matched-self-positive", endpoint.subjectKey(), chain.subjectKey(), EdgeType.MATCHED_BY,
-                        Map.of("chainKey", chain.attributes().get("chainKey"), "chainOrder", "1"),
-                        Confidence.CONFIRMED, List.of(endpoint.evidenceIds().get(0), chain.evidenceIds().get(0))),
-                new Relation("url-self-positive", handler, policy.subjectKey(), EdgeType.SECURED_BY,
-                        Map.of("policySource", "URL", "chainKey", chain.attributes().get("chainKey"),
-                                "chainOrder", "1", "policyOrder", "1"),
-                        Confidence.CONFIRMED, List.of(policy.evidenceIds().get(0))),
-                new Relation("method-self-positive", handler, method.subjectKey(), EdgeType.SECURED_BY,
-                        Map.of("policySource", "METHOD", "proxyApplicability", "CONFIRMED",
-                                "invocationKind", "SELF_INVOCATION"),
-                        Confidence.CONFIRMED, List.of(method.evidenceIds().get(0))));
-        AnalysisReport report = new AnalysisReport(
-                new CollectionReport(facts, evidence, readyStatuses(), List.of()),
-                relations, evidence,
-                Map.of("security-endpoint-chain-matching", AnalysisStatus.READY,
-                        "security-method-authorization-analysis", AnalysisStatus.READY),
-                List.of());
+        Fact method = method("self-positive-method", GuardedService.class, "find", "ROLE_STAFF");
 
+        AnalysisReport report = analyze(List.of(endpoint, chain, policy, method), readyStatuses());
+        assertTrue(report.relations().stream().anyMatch(relation ->
+                relation.type() == EdgeType.SECURED_BY
+                        && "URL".equals(relation.attributes().get("policySource"))), report.relations().toString());
+        assertTrue(report.relations().stream().anyMatch(relation ->
+                "SELF_INVOCATION".equals(relation.attributes().get("invocationKind"))), report.relations().toString());
         List<Finding> findings = new MethodMismatchFindingRule().evaluate(report);
 
         assertEquals(1, findings.size());
         assertEquals("METHOD_MISMATCH", findings.get(0).ruleId());
-        assertEquals(Confidence.CONFIRMED, findings.get(0).confidence());
+        assertEquals(Confidence.LIKELY, findings.get(0).confidence());
+        assertTrue(report.relations().stream().anyMatch(relation ->
+                "SELF_INVOCATION".equals(relation.attributes().get("invocationKind"))
+                        && relation.confidence() == Confidence.UNKNOWN
+                        && "NOT_APPLICABLE".equals(relation.attributes().get("proxyApplicability"))));
     }
 
     @Test
@@ -108,13 +94,32 @@ class MethodMismatchFindingRuleTest {
     }
 
     @Test
+    void doesNotReportSelfInvocationMismatchWhenUrlPolicyDeniesOrRequiresTheSameAuthority() {
+        Fact endpoint = endpoint("self-restricted", GuardedService.class, "viaSelf", "/self-restricted");
+        Fact chain = chain("self-restricted", "/self-restricted");
+        Fact method = method("self-restricted-method", GuardedService.class, "find", "ROLE_STAFF");
+        Fact denied = policy("self-denied-policy", chain, "DENY_ALL", null);
+        Fact sameAuthority = policy("self-same-authority-policy", chain,
+                "AUTHORITY_REQUIRED", "ROLE_STAFF");
+
+        assertTrue(new MethodMismatchFindingRule().evaluate(
+                analyze(List.of(endpoint, chain, denied, method), readyStatuses())).isEmpty());
+        assertTrue(new MethodMismatchFindingRule().evaluate(
+                analyze(List.of(endpoint, chain, sameAuthority, method), readyStatuses())).isEmpty());
+    }
+
+    @Test
     void doesNotParseSelfInvocationDiagnosticAsFinding() {
         Fact endpoint = endpoint("self", GuardedService.class, "viaSelf", "/self");
         Fact chain = chain("self", "/self");
         Fact policy = policy("self-policy", chain, "PERMIT_ALL", null);
         Fact method = method("self-method", GuardedService.class, "find", "ROLE_STAFF");
 
-        AnalysisReport report = analyze(List.of(endpoint, chain, policy, method), readyStatuses());
+        AnalysisReport analyzed = analyze(List.of(endpoint, chain, policy, method), readyStatuses());
+        AnalysisReport report = new AnalysisReport(analyzed.collectionReport(),
+                analyzed.relations().stream().filter(relation ->
+                        !"METHOD".equals(relation.attributes().get("policySource"))).toList(),
+                analyzed.evidence(), analyzed.statusByAdapter(), analyzed.diagnostics());
 
         assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
                 diagnostic.summary().contains("Self Invocation")));
@@ -206,7 +211,7 @@ class MethodMismatchFindingRuleTest {
         attributes.put("chainOrder", "1");
         attributes.put("policyOrder", "1");
         attributes.put("policyKind", kind);
-        attributes.put("policyMatcherType", "PATH");
+        attributes.put("policyMatcherType", "ANY");
         attributes.put("policyMatcherCondition", "ANY");
         attributes.put("pathPatternSettings", "DEFAULT");
         attributes.put("policySource", "URL");
@@ -261,6 +266,7 @@ class MethodMismatchFindingRuleTest {
     }
 
     static class GuardedService {
+        @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('ROLE_STAFF')")
         public String find() {
             return "find";
         }

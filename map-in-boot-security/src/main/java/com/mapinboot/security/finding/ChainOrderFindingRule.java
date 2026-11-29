@@ -145,17 +145,18 @@ final class ChainOrderFindingRule {
         if (chain == null) {
             return null;
         }
-        return report.relations().stream()
+        List<Fact> selectedPolicies = report.relations().stream()
                 .filter(relation -> relation.type() == EdgeType.SECURED_BY)
                 .filter(relation -> "URL".equals(relation.attributes().get("policySource")))
                 .filter(relation -> chain.attributes().get("chainKey").equals(relation.attributes().get("chainKey")))
+                .filter(relation -> endpoint.attributes().get("handler").equals(relation.sourceKey()))
                 .filter(relation -> relation.evidenceIds().containsAll(endpoint.evidenceIds()))
                 .map(Relation::targetKey)
                 .distinct()
                 .map(target -> policies.stream().filter(policy -> target.equals(policy.subjectKey())).findFirst().orElse(null))
                 .filter(java.util.Objects::nonNull)
-                .reduce((first, second) -> null)
-                .orElse(null);
+                .toList();
+        return selectedPolicies.size() == 1 ? selectedPolicies.get(0) : null;
     }
 
     static Fact firstApplicablePolicy(Fact endpoint, Fact chain, List<Fact> policies) {

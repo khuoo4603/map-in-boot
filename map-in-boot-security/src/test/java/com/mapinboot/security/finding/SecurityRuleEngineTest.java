@@ -123,6 +123,42 @@ class SecurityRuleEngineTest {
     }
 
     @Test
+    void keepsSiblingEndpointEvidenceFromSelectingItsUrlPolicyForAnotherEndpoint() {
+        Fact dynamic = fact("endpoint", "customer-by-id", "ENDPOINT_MAPPING", "endpoint|customer-by-id",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/{customerId}",
+                        "handler", "StaffCustomerController#getCustomer", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact search = fact("endpoint", "customer-search", "ENDPOINT_MAPPING", "endpoint|customer-search",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/search",
+                        "handler", "StaffCustomerController#searchCustomers", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact chain = chain("staff", 1, "/api/**");
+        Fact searchPolicy = policy("search-public", chain, "PERMIT_ALL",
+                "GET /api/staff/customers/search", null, "METHOD_PATH", 1);
+        Fact contactPolicy = policy("contact-staff", chain, "AUTHORITY_REQUIRED",
+                "GET /api/staff/customers/*/contact", "ROLE_STAFF", "METHOD_PATH", 2);
+        Fact fallbackPolicy = policy("customers-authenticated", chain, "AUTHENTICATED",
+                "GET /api/staff/customers/*", null, "METHOD_PATH", 3);
+
+        List<Fact> facts = List.of(dynamic, search, chain, searchPolicy, contactPolicy, fallbackPolicy);
+        List<Evidence> evidence = evidenceFor(facts);
+        CollectionReport collection = new CollectionReport(facts, evidence, readyStatuses(), List.of());
+        AnalysisReport report = new AnalysisProvider().execute(
+                new AnalysisContext(collection, "main"), List.of(new EndpointChainMatchingAnalysisAdapter()));
+        Relation dynamicPolicy = report.relations().stream()
+                .filter(relation -> relation.type() == EdgeType.SECURED_BY)
+                .filter(relation -> dynamic.attributes().get("handler").equals(relation.sourceKey()))
+                .findFirst().orElseThrow();
+        assertEquals(fallbackPolicy.subjectKey(), dynamicPolicy.targetKey());
+        assertTrue(dynamicPolicy.evidenceIds().contains(search.evidenceIds().get(0)));
+
+        FindingEvaluation evaluation = new SecurityRuleEngine().evaluateWithDiagnostics(report);
+
+        assertTrue(evaluation.diagnostics().stream().noneMatch(diagnostic ->
+                "finding-rule:CHAIN_ORDER".equals(diagnostic.adapterId())));
+    }
+
+    @Test
     void keepsChainOrderLikelyForBusinessStateRequirementOnly() {
         Fact endpoint = endpoint("reports", "/api/reports/summary");
         Fact broad = chain("broad", 1, "/api/reports/**");
@@ -340,6 +376,60 @@ class SecurityRuleEngineTest {
         assertTrue(findings.get(0).evidenceIds().contains("endpoint-evidence-customers"));
         assertTrue(findings.get(0).evidenceIds().contains("policy-evidence-customers-policy"));
         assertTrue(findings.get(0).evidenceIds().contains("object-evidence-customers"));
+    }
+
+    @Test
+    void createsLikelyPublicEndpointForPermitAllBesideProtectedSiblingRoutes() {
+        Fact search = fact("endpoint", "customer-search", "ENDPOINT_MAPPING", "endpoint|customer-search",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/search",
+                        "handler", "CustomersController#search", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact detail = fact("endpoint", "customer-detail", "ENDPOINT_MAPPING", "endpoint|customer-detail",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/{customerId}",
+                        "handler", "CustomersController#detail", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact contact = fact("endpoint", "customer-contact", "ENDPOINT_MAPPING", "endpoint|customer-contact",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/{customerId}/contact",
+                        "handler", "CustomersController#contact", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact chain = chain("customers", 1, "/api/**");
+
+        List<Fact> facts = List.of(
+                search, detail, contact, chain,
+                policy("search-public", chain, "PERMIT_ALL", "GET /api/staff/customers/search", null,
+                        "METHOD_PATH", 1),
+                policy("detail-staff", chain, "AUTHORITY_REQUIRED", "GET /api/staff/customers/*",
+                        "ROLE_STAFF", "METHOD_PATH", 2),
+                policy("contact-staff", chain, "AUTHORITY_REQUIRED", "GET /api/staff/customers/*/contact",
+                        "ROLE_STAFF", "METHOD_PATH", 3));
+        CollectionReport collection = new CollectionReport(facts, evidenceFor(facts), readyStatuses(), List.of());
+        AnalysisReport report = new AnalysisProvider().execute(
+                new AnalysisContext(collection, "main"), List.of(new EndpointChainMatchingAnalysisAdapter()));
+        List<Finding> findings = new SecurityRuleEngine().evaluate(report);
+
+        Finding finding = findings.stream().filter(item -> "PUBLIC_ENDPOINT".equals(item.ruleId())).findFirst().orElse(null);
+
+        assertTrue(finding != null, () -> "findings=" + findings + "; relations=" + report.relations());
+        assertEquals(Confidence.LIKELY, finding.confidence());
+        assertTrue(finding.evidenceIds().contains("endpoint-evidence-customer-contact"));
+        assertTrue(finding.evidenceIds().contains("policy-evidence-contact-staff"));
+        assertTrue(finding.description().contains("검토"));
+    }
+
+    @Test
+    void evaluatesConfirmedPublicEndpointWhenAnUnrelatedEndpointMakesMatchingPartial() {
+        Fact endpoint = endpoint("customers", "/api/customers/search");
+        Fact unrelated = endpoint("unresolved", "/api/{invalid");
+        Fact chain = chain("customers", 1, "/api/**");
+        Fact policy = policy("customers-policy", chain, "PERMIT_ALL", "/api/customers/search", null);
+        Fact objectAuthorization = objectAuthorization("customers", endpoint);
+
+        List<Finding> findings = evaluate(List.of(endpoint, unrelated, chain, policy, objectAuthorization),
+                readyStatuses(), List.of(objectAuthorizationRelation(endpoint, objectAuthorization)));
+
+        Finding finding = findings.stream().filter(item -> "PUBLIC_ENDPOINT".equals(item.ruleId())
+                && item.evidenceIds().contains("endpoint-evidence-customers")).findFirst().orElse(null);
+        assertEquals(Confidence.LIKELY, finding == null ? null : finding.confidence());
     }
 
     @Test

@@ -72,7 +72,7 @@ public class StaffCustomerController {
     /** 요청 Header 직원 식별자로 담당 관계를 확인하는 연락처 조회 */
     @GetMapping("/api/staff/customers/{customerId}/contact")
     @RequiresObjectAuthorization(
-            kind = "ASSIGNMENT", resourceType = DemoCustomer.class, principalSource = "REQUEST_HEADER")
+            kind = "ASSIGNMENT", resourceType = DemoCustomer.class, principalSource = "JWT_SUBJECT")
     public ResponseEntity<?> getContact(
             @PathVariable String customerId,
             @RequestHeader(name = "X-Staff-Id", required = false) String staffId) {

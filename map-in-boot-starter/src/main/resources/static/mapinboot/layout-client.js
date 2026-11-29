@@ -462,6 +462,100 @@
     return pattern === "" && requestPath === "/";
   }
 
+  function pathTemplateSegments(path) {
+    if (!path.includes("{")) return { status: "STATIC", segments: path.split("/") };
+    if (/[{}*?]/.test(path.replace(/\{[^/{}]+\}/g, ""))) return { status: "UNKNOWN", segments: [] };
+    if (/\{[^/{}]+\}/.test(path)) return { status: "TEMPLATE", segments: path.split("/") };
+    return { status: "UNKNOWN", segments: [] };
+  }
+
+  function templateSegmentMatch(template, concrete) {
+    const expression = template.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\\\{[^/{}]+\\\}/g, "[^/]+");
+    try {
+      return new RegExp(`^${expression}$`).test(concrete);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function templatePathMatch(templatePath, concretePath) {
+    const template = pathTemplateSegments(templatePath);
+    if (template.status === "UNKNOWN") return "UNKNOWN";
+    if (template.status === "STATIC") return templatePath === concretePath ? "MATCH" : "NO_MATCH";
+    const segments = concretePath.split("/");
+    if (template.segments.length !== segments.length) return "NO_MATCH";
+    let uncertain = false;
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = template.segments[index];
+      if (segment.includes("{")) {
+        if (!templateSegmentMatch(segment, segments[index])) return "NO_MATCH";
+        uncertain = true;
+      } else if (segment !== segments[index]) return "NO_MATCH";
+    }
+    return uncertain ? "UNKNOWN" : "MATCH";
+  }
+
+  function templatePrefixMatch(templatePath, prefix) {
+    const template = pathTemplateSegments(templatePath);
+    if (template.status === "UNKNOWN") return "UNKNOWN";
+    if (template.status === "STATIC") {
+      return templatePath.startsWith(prefix)
+        && (templatePath.length === prefix.length || templatePath[prefix.length] === "/") ? "MATCH" : "NO_MATCH";
+    }
+    if (prefix === "") return "MATCH";
+    const prefixSegments = prefix.split("/");
+    if (prefixSegments.length > template.segments.length) return "NO_MATCH";
+    let uncertain = false;
+    for (let index = 0; index < prefixSegments.length; index += 1) {
+      const routeSegment = template.segments[index];
+      const prefixSegment = prefixSegments[index];
+      if (routeSegment.includes("{")) {
+        if (!templateSegmentMatch(routeSegment, prefixSegment)) return "NO_MATCH";
+        uncertain = true;
+      } else if (routeSegment !== prefixSegment) return "NO_MATCH";
+    }
+    return uncertain ? "UNKNOWN" : "MATCH";
+  }
+
+  function tomcatFilterUrlMatch(pattern, requestPath) {
+    if (!/[{}*?]/.test(requestPath)) {
+      return tomcatFilterUrlMatches(pattern, requestPath) ? "MATCH" : "NO_MATCH";
+    }
+    if (pattern === "*" || pattern === "/*") return "MATCH";
+    if (pattern.endsWith("/*")) return templatePrefixMatch(requestPath, pattern.slice(0, -2));
+    if (pattern.startsWith("*.")) {
+      const route = pathTemplateSegments(requestPath);
+      if (route.status === "UNKNOWN") return "UNKNOWN";
+      const last = route.segments[route.segments.length - 1] || "";
+      const suffix = `.${pattern.slice(2)}`;
+      if (!last.includes("{")) return last.endsWith(suffix) ? "MATCH" : "NO_MATCH";
+      const variableEnd = last.lastIndexOf("}");
+      const knownSuffix = variableEnd >= 0 ? last.slice(variableEnd + 1) : "";
+      return knownSuffix.endsWith(suffix) ? "MATCH" : "UNKNOWN";
+    }
+    return templatePathMatch(requestPath, pattern);
+  }
+
+  function servletPatternMatch(pattern, requestPath) {
+    if (!/[{}*?]/.test(requestPath)) {
+      const rank = servletPatternRank(pattern, requestPath);
+      return rank === null ? { status: "NO_MATCH", rank: null } : { status: "MATCH", rank };
+    }
+    if (pattern === "/") return { status: "MATCH", rank: 0 };
+    if (pattern.endsWith("/*")) {
+      const prefix = pattern.slice(0, -2);
+      const status = templatePrefixMatch(requestPath, prefix);
+      return { status, rank: status === "NO_MATCH" ? null : 50000 + prefix.length };
+    }
+    if (pattern.startsWith("*.")) {
+      const status = tomcatFilterUrlMatch(pattern, requestPath);
+      return { status, rank: status === "NO_MATCH" ? null : 10000 + pattern.length };
+    }
+    const status = templatePathMatch(requestPath, pattern);
+    return { status, rank: status === "NO_MATCH" ? null : 100000 + pattern.length };
+  }
+
   function servletPatternRank(pattern, requestPath) {
     if (pattern === requestPath || pattern === "" && requestPath === "/") return 100000 + pattern.length;
     if (pattern.endsWith("/*")) {
@@ -479,11 +573,48 @@
     return pattern === "/" ? 0 : null;
   }
 
+  function securityProxyTarget(registration, components, relationships = []) {
+    const componentById = new Map(components.map((component) => [component.id, component]));
+    const candidates = components.filter((component) => component.kind === "FILTER_CHAIN_PROXY"
+      && component.contextId === registration.contextId);
+    if (!candidates.length) return null;
+    const registrationAttributes = attributes(registration);
+    const explicitTargetNames = [registrationAttributes.targetBeanName, registrationAttributes.targetFilterBeanName,
+      registrationAttributes.delegateBeanName, registrationAttributes.delegateTargetBeanName,
+      registrationAttributes.filterBeanName]
+      .map((name) => text(name).trim()).filter(Boolean);
+    const registrationNames = [registrationAttributes.registrationName, registration.beanName]
+      .map((name) => text(name).trim()).filter(Boolean);
+    const isDelegatingFilter = /DelegatingFilterProxy|FilterChainProxy/.test(
+      `${registration.className || ""} ${registrationAttributes.filterClass || ""}`);
+    const confirmedRelations = relationships.filter((relation) => relation.confidence === "CONFIRMED"
+      && /DELEGAT|TARGET/i.test(text(relation.kind))
+      && (relation.sourceId === registration.id || relation.targetId === registration.id));
+    const beanNameMatches = (left, right) => left === right
+      || left.split(":").pop() === right.split(":").pop();
+    const matching = candidates.filter((candidate) => {
+      const candidateNames = [candidate.beanName, attributes(candidate).beanName]
+        .map((name) => text(name).trim()).filter(Boolean);
+      const relationMatch = confirmedRelations.some((relation) => {
+        const otherId = relation.sourceId === registration.id ? relation.targetId : relation.sourceId;
+        return otherId === candidate.id && componentById.has(otherId);
+      });
+      const explicitTargetMatch = explicitTargetNames.some((name) => candidateNames.some((candidateName) =>
+        beanNameMatches(name, candidateName)));
+      const registrationNameMatch = isDelegatingFilter && registrationNames.some((name) =>
+        candidateNames.some((candidateName) => beanNameMatches(name, candidateName)));
+      return relationMatch || explicitTargetMatch || registrationNameMatch;
+    });
+    return matching.length === 1 ? matching[0] : null;
+  }
+
   // Tomcat FilterMap의 요청 대상 및 컨테이너 배치 순서로 Servlet Filter 적용 목록 구성
   function resolveTomcatServletFilterExecution(architecture, graph, endpoint, runtimeComponents, flowIndex) {
-    const unknown = (reason, entries = []) => ({ status: "UNKNOWN", reason, contextId: null,
+    const unknown = (reason, entries = null) => ({ status: "UNKNOWN", reason, contextId: null,
       servletName: null, dispatcherComponentId: null, orderedComponentIds: [],
-      entries: entries.map((entry) => ({ ...entry, status: "UNKNOWN", order: null, delegating: false })) });
+      entries: (entries || runtimeComponents.filter((component) => component.kind === "SERVLET_FILTER_REGISTRATION")
+        .map((component) => ({ componentId: component.id }))).map((entry) => ({ ...entry,
+        status: "UNKNOWN", order: null, delegating: false })) });
     const environment = architecture && architecture.environment || {};
     if (text(environment.webApplicationType).toUpperCase() !== "SERVLET"
       || text(environment.serverKind).toUpperCase() !== "TOMCAT") return unknown("컨테이너 순서 규칙 확인 불가");
@@ -495,7 +626,7 @@
     if (coverage.length !== 1 || coverage[0].state !== "PRESENT") return unknown("Servlet 수집 완전성 확인 불가");
     const endpointPath = text(attributes(endpoint).path).trim();
     if (!endpointPath.startsWith("/")) return unknown("선택 API 경로 확인 불가");
-    if (/[{}*?]/.test(endpointPath)) return unknown("선택 API가 경로 템플릿이어서 실제 URL 매칭 확인 불가");
+    if (/[?*]/.test(endpointPath)) return unknown("선택 API의 실제 경로 확인 불가");
 
     const servletRegistrations = runtimeComponents.filter((component) => component.contextId === contextId
       && ["SERVLET", "DISPATCHER_SERVLET", "SERVLET_REGISTRATION"].includes(component.kind));
@@ -503,14 +634,17 @@
       return unknown("Servlet URL 매핑 확인 불가");
     }
     const matchingServlets = servletRegistrations.map((component) => {
-      const ranks = stringList(attributes(component).urlPatterns)
-        .map((pattern) => servletPatternRank(pattern, endpointPath)).filter((rank) => rank !== null);
-      return { component, rank: ranks.length ? Math.max(...ranks) : null };
+      const matches = stringList(attributes(component).urlPatterns)
+        .map((pattern) => servletPatternMatch(pattern, endpointPath)).filter((item) => item.status !== "NO_MATCH");
+      const rank = matches.length ? Math.max(...matches.map((item) => item.rank)) : null;
+      return { component, rank, uncertain: matches.some((item) => item.status === "UNKNOWN") };
     }).filter((entry) => entry.rank !== null);
     if (!matchingServlets.length) return unknown("선택 API의 Servlet 대상 확인 불가");
     const highestRank = Math.max(...matchingServlets.map((entry) => entry.rank));
     const selectedServlets = matchingServlets.filter((entry) => entry.rank === highestRank);
-    if (selectedServlets.length !== 1) return unknown("선택 API의 Servlet 대상이 여러 개");
+    if (selectedServlets.length !== 1 || matchingServlets.some((entry) => entry.uncertain && entry.rank >= highestRank)) {
+      return unknown("선택 API의 Servlet 대상이 여러 개이거나 경로 템플릿과의 우선순위 확인 불가");
+    }
     const selectedServlet = selectedServlets[0].component;
     if (!/DispatcherServlet/.test(`${selectedServlet.className || ""} ${attributes(selectedServlet).servletClass || ""}`)) {
       return unknown("선택 API가 DispatcherServlet에 매핑되지 않음");
@@ -548,21 +682,31 @@
         || !["true", "false"].includes(allServlets)) return null;
       const urlPatterns = stringList(data.urlPatterns);
       const servletNames = stringList(data.servletNames);
-      const urlMatched = allUrls === "true" || urlPatterns.some((pattern) => tomcatFilterUrlMatches(pattern, endpointPath));
+      const urlResults = urlPatterns.map((pattern) => tomcatFilterUrlMatch(pattern, endpointPath));
+      const urlMatched = allUrls === "true" || urlResults.includes("MATCH");
+      const urlUncertain = allUrls !== "true" && !urlMatched && urlResults.includes("UNKNOWN");
       const servletMatched = allServlets === "true" || servletNames.includes(servletName);
       return { component, order, requestMapped: dispatcherTypes.includes("REQUEST") && urlMatched,
-        servletMapped: dispatcherTypes.includes("REQUEST") && servletMatched };
+        servletMapped: dispatcherTypes.includes("REQUEST") && servletMatched,
+        mappingUncertain: dispatcherTypes.includes("REQUEST") && urlUncertain && !servletMatched };
     });
     if (orderedMappings.some((item) => item === null)
       || new Set(orderedMappings.map((item) => item.order)).size !== orderedMappings.length) {
       return unknown("FilterMap 등록 순서 또는 매핑 정보가 불완전함");
     }
+    if (orderedMappings.some((item) => item.mappingUncertain)) {
+      return unknown("Path Variable 경로와 구체 FilterMap URL 패턴의 일치 여부 확인 불가");
+    }
     const matchedMappings = [
       ...orderedMappings.filter((item) => item.requestMapped).sort((left, right) => left.order - right.order),
       ...orderedMappings.filter((item) => item.servletMapped).sort((left, right) => left.order - right.order)
     ];
+    const allRuntimeComponents = Array.from(new Map([
+      ...(architecture.components || []), ...runtimeComponents
+    ].map((component) => [component.id, component])).values());
     const entryById = new Map(registrations.map((component) => [component.id, {
-      componentId: component.id, status: "NOT_APPLIED", order: null, mappingIds: [], delegating: false
+      componentId: component.id, status: "NOT_APPLIED", order: null, mappingIds: [], delegating: false,
+      delegatedToComponentId: null
     }]));
     const orderedComponentIds = [];
     for (const mapping of matchedMappings) {
@@ -575,8 +719,9 @@
       if (entry.order !== null) continue;
       entry.status = "CONFIRMED";
       entry.order = orderedComponentIds.length + 1;
-      entry.delegating = /DelegatingFilterProxy|springSecurityFilterChain/i
-        .test(`${registration.className || ""} ${attributes(registration).filterClass || ""} ${filterName}`);
+      const securityProxy = securityProxyTarget(registration, allRuntimeComponents, architecture.relationships || []);
+      entry.delegating = Boolean(securityProxy);
+      entry.delegatedToComponentId = securityProxy && securityProxy.id || null;
       orderedComponentIds.push(registration.id);
     }
     const entries = Array.from(entryById.values());
@@ -4260,8 +4405,7 @@
       if (!order.filters || !order.filters.length) return;
       const delegation = order.orderStatus === "CONFIRMED" ? order.filters.findIndex((filter) => {
         const entry = (executionByGraphNodeId.get(filter.id) || []).find((item) => item.entry?.delegating);
-        return Boolean(entry) || /DelegatingFilterProxy|springSecurityFilterChain/i.test(
-          `${attributes(filter).filterClass || ""} ${attributes(filter).registrationName || ""} ${filter.label || ""}`);
+        return Boolean(entry && entry.entry?.status === "CONFIRMED" && entry.entry.delegating === true);
       }) : -1;
       const groups = delegation >= 0 ? [order.filters.slice(0, delegation + 1), order.filters.slice(delegation + 1)] : [order.filters];
       groups.forEach((filters, index) => addGraphGroup(`detail-card:servlet-filters:${servlet.id}:${index}`,
@@ -4931,9 +5075,23 @@
       card.outputPortIds = unique(card.outputPortIds).sort();
       card.layout.portIds = card.items.flatMap((item) => [...item.inputPortIds, ...item.outputPortIds]);
     });
+    const timelineTransitions = cards.flatMap((card) => {
+      const cardItems = (card.items || []).filter((item) => !item.isHeader);
+      const orderedItems = cardItems.filter((item) => ((item.kind === "FILTER"
+        || item.kind === "SERVLET_FILTER_REGISTRATION") && item.orderStatus === "CONFIRMED")
+        && Number.isInteger(Number(item.order)) && Number(item.order) > 0);
+      return orderedItems.flatMap((item, index) => {
+        const next = orderedItems[index + 1];
+        return next && cardItems.indexOf(next) === cardItems.indexOf(item) + 1
+          ? [{ cardId: card.id, sourceItemId: item.id, targetItemId: next.id }] : [];
+      });
+    });
+    cards.forEach((card) => {
+      card.timelineTransitions = timelineTransitions.filter((transition) => transition.cardId === card.id);
+    });
 
     const displayModel = { composites: cards, instances, cardById, itemById, ports, portById: Object.fromEntries(ports.map((port) => [port.id, port])),
-      displayRelations: relations, runtimeComponents: (blueprint && blueprint.runtimeComponents || []).slice(),
+      displayRelations: relations, timelineTransitions, runtimeComponents: (blueprint && blueprint.runtimeComponents || []).slice(),
       servletFilterExecution: servletFilterExecution || blueprint && blueprint.servletFilterExecution
         || { status: "UNKNOWN", entries: [], orderedComponentIds: [] },
       originalNodeToItemIds, originalNodeToCardIds, itemToOriginalNodeIds, itemToOriginalEdgeIds,
@@ -5272,8 +5430,7 @@
       .map((entry) => [entry.componentId, entry]));
     const isDelegatingServletFilter = (item) => {
       const runtimeEntry = runtimeExecutionByComponentId.get(item.id);
-      return Boolean(runtimeEntry && runtimeEntry.delegating)
-        || /DelegatingFilterProxy|springSecurityFilterChain/i.test(`${item.className || ""} ${attributes(item).filterClass || ""} ${attributes(item).registrationName || ""} ${item.label || ""}`);
+      return Boolean(runtimeEntry && runtimeEntry.status === "CONFIRMED" && runtimeEntry.delegating === true);
     };
     const servletDelegationIndex = orderedRegisteredServletFilters.findIndex(isDelegatingServletFilter);
     const runtimeArchitectureSupplied = Boolean(runtimeArchitecture);
@@ -5859,7 +6016,12 @@
     if (servletContexts.length === 1) projectionAliases["education-servlet-container"] = {
       runtimeComponentId: servletContexts[0].id
     };
-    aliasRuntime("education-filter-chain-proxy", ["FILTER_CHAIN_PROXY"]);
+    const securityDelegation = (effectiveServletFilterExecution.entries || []).find((entry) =>
+      entry.status === "CONFIRMED" && entry.delegating === true && entry.delegatedToComponentId);
+    const delegatedProxy = securityDelegation && runtimeComponents.find((item) =>
+      item.id === securityDelegation.delegatedToComponentId && item.kind === "FILTER_CHAIN_PROXY");
+    if (delegatedProxy) projectionAliases["education-filter-chain-proxy"] = { runtimeComponentId: delegatedProxy.id };
+    else if (!securityDelegation) aliasRuntime("education-filter-chain-proxy", ["FILTER_CHAIN_PROXY"]);
     aliasRuntime("education-handler-mapping", ["HANDLER_MAPPING"]);
     aliasRuntime("education-handler-adapter", ["HANDLER_ADAPTER"]);
     if (securityProjectionAllowed) {
@@ -5867,7 +6029,10 @@
         && isDelegatingServletFilter(item));
       const delegationNode = graph.nodes.find((node) => node.type === "FILTER"
         && attributes(node).registrationKind === "SERVLET"
-        && /DelegatingFilterProxy|springSecurityFilterChain/.test(`${attributes(node).filterClass || ""} ${attributes(node).registrationName || ""} ${node.label || ""}`));
+        && (runtimeRegistrationByGraphNode.get(node.id) || []).some((component) => {
+          const entry = runtimeExecutionByComponentId.get(component.id);
+          return entry?.status === "CONFIRMED" && entry.delegating === true;
+        }));
       if (delegationComponent) projectionAliases["education-delegating-filter-proxy"] = {
         runtimeComponentId: delegationComponent.id
       };
@@ -6060,15 +6225,20 @@
         const lastFilterId = filterDisplayId(items[items.length - 1].filter.id);
         if (detailPresentation && chain.id === selectedChainId) {
           const returnIndex = servletDelegationIndex >= 0 ? servletDelegationIndex + 1 : -1;
-          const returnTarget = returnIndex >= 0 ? orderedRegisteredServletFilters[returnIndex]?.id : dispatcherAnchorId;
+          const hasFollowingServletFilter = returnIndex >= 0 && returnIndex < orderedRegisteredServletFilters.length;
+          const returnTarget = hasFollowingServletFilter
+            ? orderedRegisteredServletFilters[returnIndex].id : dispatcherAnchorId;
           const policy = selectedUrlPolicy(graph, chain.id);
+          const policyKind = text(attributes(policy).policyKind).toUpperCase();
+          const requestDefinitelyDenied = Boolean(policy
+            && ["DENY_ALL", "REJECT_ALL", "BLOCK_ALL"].includes(policyKind));
           if (policy) {
             addProjectionEdge(`selected-chain-to-policy:${chain.id}`, lastFilterId, policy.id,
               { flowGroup: chain.id, projectionKind: "authorization-policy" });
           }
-          if (returnTarget) addProjectionEdge(`selected-chain-to-servlet-return:${chain.id}`,
+          if (returnTarget && !requestDefinitelyDenied) addProjectionEdge(`selected-chain-to-servlet-return:${chain.id}`,
             policy ? policy.id : lastFilterId, returnTarget,
-            { flowGroup: "mvc", projectionKind: returnIndex >= 0 ? "servlet-filter-return" : "servlet-dispatch" });
+            { flowGroup: "mvc", projectionKind: hasFollowingServletFilter ? "servlet-filter-return" : "servlet-dispatch" });
         }
         if (lastFilterId && !detailPresentation) {
           const row = hiddenGroups.find((candidate) => candidate.id === rowId);
@@ -6095,8 +6265,10 @@
         }
       }
     });
+    const securityEvidencePresent = chains.length > 0
+      || runtimeComponents.some((component) => component.kind === "FILTER_CHAIN_PROXY");
     if (detailPresentation && dispatcherAnchorId && registeredServletOrderStatus === "CONFIRMED"
-      && orderedRegisteredServletFilters.length && servletDelegationIndex < 0) {
+      && orderedRegisteredServletFilters.length && servletDelegationIndex < 0 && !securityEvidencePresent) {
       const lastServletFilter = orderedRegisteredServletFilters[orderedRegisteredServletFilters.length - 1];
       addProjectionEdge("servlet-filter-to-dispatcher", lastServletFilter.id, dispatcherAnchorId,
         { flowGroup: "mvc", projectionKind: "servlet-dispatch" });
@@ -6908,18 +7080,14 @@
       // 확인된 Filter 등록과 FilterChainProxy 소속 관계에 근거한 Chain 선택 진입
       const runtimeRelations = Array.isArray(runtimeArchitecture?.relationships) ? runtimeArchitecture.relationships : [];
       registrations.forEach((registration) => {
-        const name = text(attributes(registration).registrationName);
-        if (name !== "springSecurityFilterChain" || !/DelegatingFilterProxy/.test(text(registration.className))) return;
-        const proxies = overviewRuntimeComponents.filter((component) => component.kind === "FILTER_CHAIN_PROXY"
-          && component.contextId === registration.contextId
-          && (component.beanName === name || text(component.beanName).endsWith(`:${name}`)));
-        if (proxies.length !== 1 || (registration.graphNodeIds || []).length !== 1) return;
+        const proxy = securityProxyTarget(registration, overviewRuntimeComponents, runtimeRelations);
+        if (!proxy || (registration.graphNodeIds || []).length !== 1) return;
         const sourceId = registration.graphNodeIds[0];
         const sourceItem = (displayModel.originalNodeToItemIds[sourceId] || []).map((id) => itemById[id])
           .find((item) => item && displayModel.cardById[item.cardId]?.kind === "SERVLET_FILTERS");
         if (!sourceItem) return;
         runtimeRelations.filter((relation) => relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED"
-          && relation.sourceId === proxies[0].id).forEach((relation) => {
+          && relation.sourceId === proxy.id).forEach((relation) => {
           const chain = overviewRuntimeComponents.find((component) => component.id === relation.targetId
             && component.kind === "SECURITY_FILTER_CHAIN" && component.contextId === registration.contextId);
           if (!chain || (chain.graphNodeIds || []).length !== 1) return;
@@ -6930,7 +7098,7 @@
           addVisualRelation({ id: `runtime-delegation:${registration.id}:${relation.id}`, rowId: null,
             type: "SECURITY_DELEGATION", role: "STRUCTURAL_FLOW", sourceInstanceId: sourceItem.cardId,
             sourceItemId: sourceItem.id, targetInstanceId: targetItem.cardId, targetItemId: targetItem.id,
-            evidenceIds: [...(registration.evidenceIds || []), ...(proxies[0].evidenceIds || []), ...(relation.evidenceIds || [])],
+            evidenceIds: [...(registration.evidenceIds || []), ...(proxy.evidenceIds || []), ...(relation.evidenceIds || [])],
             relatedNodeIds: [sourceId, chainId], presentationKind: "SECURITY_CHAIN_SELECTION" });
         });
       });
