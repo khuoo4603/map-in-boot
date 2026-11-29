@@ -105,8 +105,20 @@ function createElement(tagName = "div") {
         bottom: this.clientHeight
       };
     },
-    getTotalLength() { return 100; },
-    getPointAtLength() { return { x: 123, y: 45 }; },
+    getTotalLength() {
+      return this.tagName === "line"
+        ? Math.hypot(Number(attributes.x2) - Number(attributes.x1), Number(attributes.y2) - Number(attributes.y1))
+        : 100;
+    },
+    getPointAtLength(distance) {
+      if (this.tagName !== "line") return { x: 123, y: 45 };
+      const length = this.getTotalLength();
+      const progress = length > 0 ? Math.max(0, Math.min(1, Number(distance) / length)) : 0;
+      return {
+        x: Number(attributes.x1) + (Number(attributes.x2) - Number(attributes.x1)) * progress,
+        y: Number(attributes.y1) + (Number(attributes.y2) - Number(attributes.y1)) * progress
+      };
+    },
     closest(selector) {
       let current = this;
       while (current) {
@@ -3314,6 +3326,7 @@ test("상세 Blueprint는 선택 Endpoint에 연결된 Runtime 객체와 실제 
   ui.renderGraph(graph);
   ui.openEndpointDetail("endpoint-a");
   await ui.layoutGraph();
+  assert.equal(ui.state.layoutError, null, "확인된 Spring Security 위임 관계가 있어도 자동 배치가 실패하지 않음");
 
   const blueprint = ui.state.layout && ui.state.layout.plan.detailBlueprint;
   assert.ok(blueprint, "상세 Layout에 Runtime Blueprint가 포함됨");
@@ -3620,6 +3633,8 @@ test("Tomcat FilterMap은 URL·서블릿 이름 순서와 등록 단위 중복 �
         "runtime-tomcat-context", {}, ["servlet-1"]),
       component("runtime-dispatcher", "DISPATCHER_SERVLET", "org.springframework.web.servlet.DispatcherServlet",
         "dispatcherServlet", "runtime-servlet-context", { registrationName: "dispatcherServlet", urlPatterns: "/" }, ["servlet-1"]),
+      component("runtime-security-proxy", "FILTER_CHAIN_PROXY", "org.springframework.security.web.FilterChainProxy",
+        "springSecurityFilterChain", "runtime-app"),
       registration("runtime-filter-before", "requestAudit", "com.example.AuditFilter", "9", ["servlet-filter-1"]),
       registration("runtime-delegating", "springSecurityFilterChain", "org.springframework.web.filter.DelegatingFilterProxy", "8"),
       registration("runtime-filter-after", "responseAudit", "com.example.AuditFilter", "1"),
@@ -3706,6 +3721,260 @@ test("Tomcat FilterMap은 URL·서블릿 이름 순서와 등록 단위 중복 �
     const to = model.cardById[relation.targetInstanceId];
     assert.ok(from.bounds.x < to.bounds.x, `역행 ${relation.projectionEdgeIds.join(",")} ${from.title} → ${to.title}`);
     assert.ok(plan.overviewRouting.routesByRelationId[relation.id], `경로 누락 ${relation.projectionEdgeIds.join(",")}`);
+  }
+});
+
+test("서블릿 요청 Timeline은 Spring Session과 보안 위임을 분리하고 적용 순서를 공유함", async () => {
+  const { ui, window, elements } = loadUi();
+  const graph = detailGraphFixture();
+  graph.nodes.find((node) => node.id === "authorization-a").attributes = {
+    policySource: "URL", chainKey: "chain-a", policyKind: "PERMIT_ALL"
+  };
+  const component = (id, kind, className, beanName, parentId, attributes = {}, graphNodeIds = []) => ({
+    id, kind, className, beanName, contextId: "app", parentId, attributes, graphNodeIds, evidenceIds: []
+  });
+  const names = ["TraceIdFilter", "OrderedCharacterEncodingFilter", "ServerHttpObservationFilter",
+    "HttpLoggingFilter", "springSessionRepositoryFilter", "OrderedFormContentFilter",
+    "OrderedRequestContextFilter", "gatewaySecurity", "SessionExpirationFilter", "WsFilter"];
+  const components = [
+    component("runtime-app", "APPLICATION_CONTEXT", "org.springframework.context.ApplicationContext", null, null),
+    component("runtime-server", "WEB_SERVER", "org.springframework.boot.web.embedded.tomcat.TomcatWebServer", null, "runtime-app"),
+    component("runtime-tomcat-context", "TOMCAT_CONTEXT", "org.apache.catalina.core.StandardContext", null, "runtime-server"),
+    component("runtime-servlet-context", "SERVLET_CONTEXT", "org.apache.catalina.core.ApplicationContextFacade", null,
+      "runtime-tomcat-context", {}, ["servlet-1"]),
+    component("runtime-dispatcher", "DISPATCHER_SERVLET", "org.springframework.web.servlet.DispatcherServlet",
+      "dispatcherServlet", "runtime-servlet-context", { registrationName: "dispatcherServlet", urlPatterns: "/" }, ["servlet-1"]),
+    component("runtime-security-proxy", "FILTER_CHAIN_PROXY", "org.springframework.security.web.FilterChainProxy",
+      "gatewaySecurity", "runtime-app"),
+    component("runtime-other-proxy", "FILTER_CHAIN_PROXY", "org.springframework.security.web.FilterChainProxy",
+      "otherSecurity", "runtime-app")
+  ];
+  const proxyClass = "org.springframework.boot.web.servlet.DelegatingFilterProxyRegistrationBean$1";
+  names.forEach((name, index) => {
+    const registrationClass = ["springSessionRepositoryFilter", "gatewaySecurity"].includes(name)
+      ? proxyClass : `com.example.${name}`;
+    components.push(component(`runtime-filter-${index + 1}`, "SERVLET_FILTER_REGISTRATION",
+      registrationClass, name, "runtime-servlet-context", {
+        registrationName: name, filterClass: registrationClass, registrationOrder: String(20 - index)
+      }, index === 0 ? ["servlet-filter-1"] : []));
+  });
+  // 같은 Proxy 구현 클래스를 사용하는 미적용 등록은 적용 흐름에 섞이지 않아야 함
+  components.push(component("runtime-unapplied-proxy", "SERVLET_FILTER_REGISTRATION", proxyClass,
+    "unappliedDelegate", "runtime-servlet-context", {
+      registrationName: "unappliedDelegate", filterClass: proxyClass, registrationOrder: "30"
+    }));
+  const filterMaps = names.map((name, index) => component(`runtime-map-${index + 1}`, "TOMCAT_FILTER_MAPPING",
+    "org.apache.tomcat.util.descriptor.web.FilterMap", null, "runtime-tomcat-context", {
+      filterName: name, registrationOrder: String(index + 1), urlPatterns: "/orders/*", servletNames: "",
+      dispatcherTypes: "REQUEST", matchAllUrlPatterns: "false", matchAllServletNames: "false"
+    }));
+  graph.runtimeArchitecture = {
+    environment: { webApplicationType: "SERVLET", serverKind: "TOMCAT", deploymentMode: "EMBEDDED" },
+    components: [...components, ...filterMaps], relationships: [],
+    coverage: ["WEB_SERVER", "SERVLET", "SECURITY", "MVC"].map((area) => ({
+      collectorId: area.toLowerCase(), area, scope: "app", state: "PRESENT", reasonCode: "OBSERVED", evidenceIds: []
+    })), evidence: [], architectureFingerprint: "servlet-security-delegation-order"
+  };
+
+  ui.renderGraph(graph);
+  ui.openEndpointDetail("endpoint-a");
+  await ui.layoutGraph();
+
+  const plan = ui.state.layout.plan;
+  const execution = plan.displayModel.servletFilterExecution;
+  assert.deepEqual(Array.from(execution.orderedComponentIds), names.map((_, index) => `runtime-filter-${index + 1}`));
+  assert.equal(execution.entries.find((entry) => entry.componentId === "runtime-filter-5").delegating, false,
+    "Spring Session Proxy는 보안 위임으로 분류하지 않음");
+  assert.equal(execution.entries.find((entry) => entry.componentId === "runtime-filter-8").delegating, true,
+    "사용자 정의 이름이 FilterChainProxy Bean과 대응하는 등록을 보안 위임으로 분류함");
+  assert.equal(execution.entries.find((entry) => entry.componentId === "runtime-unapplied-proxy").status, "NOT_APPLIED");
+  assert.equal(execution.entries.find((entry) => entry.componentId === "runtime-unapplied-proxy").delegating, false);
+
+  const cards = plan.displayModel.composites;
+  const itemForRuntime = (id) => cards.flatMap((card) => card.items).find((item) => item.runtimeComponentIds.includes(id));
+  assert.equal(itemForRuntime("runtime-filter-1").order, 1);
+  assert.equal(itemForRuntime("runtime-filter-1").registrationOrder, 20);
+  assert.match(itemForRuntime("runtime-filter-1").detail, /적용 순서 01 · 등록 20/,
+    "요청 적용 순서와 컨테이너 등록 순서를 별도로 표시함");
+  const before = cards.find((card) => card.kind === "SERVLET_FILTERS");
+  const after = cards.find((card) => card.kind === "SERVLET_FILTERS_AFTER");
+  assert.ok(before);
+  assert.ok(after);
+  assert.deepEqual(Array.from(before.items.flatMap((item) => item.runtimeComponentIds))
+    .filter((id) => /^runtime-filter-\d+$/.test(id)), names.slice(0, 8).map((_, index) => `runtime-filter-${index + 1}`));
+  assert.deepEqual(Array.from(after.items.flatMap((item) => item.runtimeComponentIds)),
+    ["runtime-filter-9", "runtime-filter-10"]);
+
+  const steps = window.MapInBootRequestFlow.buildSteps({ graph: ui.state.viewGraph,
+    index: window.MapInBootFlow.createIndex(ui.state.viewGraph), endpointId: "endpoint-a",
+    positions: plan.positions, projection: plan.projection, snapshot: graph, displayModel: plan.displayModel });
+  const missingTimelineItemModel = { ...plan.displayModel, runtimeComponentToItemIds: {
+    ...plan.displayModel.runtimeComponentToItemIds, "runtime-filter-2": []
+  } };
+  const missingTimelineItemSteps = window.MapInBootRequestFlow.buildSteps({ graph: ui.state.viewGraph,
+    index: window.MapInBootFlow.createIndex(ui.state.viewGraph), endpointId: "endpoint-a",
+    positions: plan.positions, projection: plan.projection, snapshot: graph, displayModel: missingTimelineItemModel });
+  assert.equal(missingTimelineItemSteps.some((step) => step.id === "servlet-filter-runtime-filter-2"), false,
+    "표시 Item이 없는 Filter를 이전 Filter Step으로 대체하지 않음");
+  const missingTimelineFilterIds = missingTimelineItemSteps
+    .filter((step) => step.id.startsWith("servlet-filter-runtime-filter-")).map((step) => step.id);
+  assert.equal(new Set(missingTimelineFilterIds).size, missingTimelineFilterIds.length,
+    "표시 실패 시 기존 Timeline Step을 중복 기록하지 않음");
+  const servletSteps = steps.filter((step) => step.id.startsWith("servlet-filter-runtime-filter-"));
+  assert.deepEqual(Array.from(servletSteps, (step) => step.id), names.map((_, index) => `servlet-filter-runtime-filter-${index + 1}`));
+  assert.deepEqual(Array.from(servletSteps.slice(0, 7), (step) => step.transition?.kind), Array(7).fill("internal"));
+  assert.equal(servletSteps[7].transition?.kind, "display");
+  assert.equal(servletSteps[8].transition?.kind, "internal");
+  assert.equal(servletSteps[9].transition?.kind, "display");
+  const proxyStep = steps.find((step) => step.id === "security-chain");
+  const mvcStep = steps.find((step) => step.id === "dispatcher-servlet");
+  assert.ok(proxyStep && mvcStep);
+  assert.ok(steps.findIndex((step) => step.id === "authorization-policy") < steps.indexOf(servletSteps[8]));
+  assert.match(steps.find((step) => step.id === "authorization-policy").description,
+    /교육용 표시이며 실제 요청 추적 결과는 아닙니다/);
+
+  const timelineLines = findAllByClass(elements.get("graph-nodes"), "graph-composite-timeline")
+    .filter((element) => element.tagName === "line"
+      && /runtime-filter-\d+$/.test(element.getAttribute("data-source-item-id") || ""));
+  assert.equal(timelineLines.length, 8);
+  const transitionPairs = [...servletSteps.slice(0, 7), servletSteps[8]].map((step) =>
+    [step.transition.sourceItemId, step.transition.targetItemId].join("|"));
+  const timelinePairs = timelineLines.map((line) =>
+    [line.getAttribute("data-source-item-id"), line.getAttribute("data-target-item-id")].join("|"));
+  assert.deepEqual(transitionPairs.sort(), timelinePairs.sort(), "복합 카드 이동은 표시된 Timeline 선을 그대로 사용함");
+  for (const step of steps.filter((item) => item.transition?.kind === "display")) {
+    const relation = plan.displayModel.displayRelations.find((item) => item.id === step.transition.relationId);
+    assert.ok(relation);
+    assert.ok(plan.displayModel.displayRelationToSegmentIds[relation.id]?.length > 0);
+  }
+  const orderLabels = findAllByClass(elements.get("graph-nodes"), "graph-composite-order");
+  assert.equal(orderLabels.length, 12, "10개 서블릿 적용 순서와 기존 보안 체인 Timeline 유지");
+  for (const id of [...names.map((_, index) => `runtime-filter-${index + 1}`), "runtime-unapplied-proxy"]) {
+    assert.ok(itemForRuntime(id));
+  }
+
+  const unknownUi = loadUi();
+  const unknownGraph = structuredClone(graph);
+  unknownGraph.runtimeArchitecture.components = unknownGraph.runtimeArchitecture.components
+    .filter((item) => item.kind !== "FILTER_CHAIN_PROXY");
+  unknownUi.ui.renderGraph(unknownGraph);
+  unknownUi.ui.openEndpointDetail("endpoint-a");
+  await unknownUi.ui.layoutGraph();
+  const unknownPlan = unknownUi.ui.state.layout.plan;
+  assert.equal(unknownPlan.displayModel.servletFilterExecution.entries
+    .find((entry) => entry.componentId === "runtime-filter-8").delegating, false);
+  const unknownSteps = unknownUi.window.MapInBootRequestFlow.buildSteps({ graph: unknownUi.ui.state.viewGraph,
+    index: unknownUi.window.MapInBootFlow.createIndex(unknownUi.ui.state.viewGraph), endpointId: "endpoint-a",
+    positions: unknownPlan.positions, projection: unknownPlan.projection,
+    snapshot: unknownGraph, displayModel: unknownPlan.displayModel });
+  assert.match(unknownSteps.find((step) => step.id === "servlet-filter-runtime-filter-10").description,
+    /Runtime Bean 대응 근거가 없어/);
+  assert.equal(unknownSteps.some((step) => step.id === "security-chain"), false);
+  assert.equal(unknownSteps.some((step) => step.id === "education-filter-chain-proxy"), false);
+  assert.equal(unknownSteps.find((step) => step.id === "servlet-filter-runtime-filter-10").transition, null,
+    "확인하지 못한 위임을 DispatcherServlet로 잇지 않음");
+
+  const deniedUi = loadUi();
+  const deniedGraph = structuredClone(graph);
+  deniedGraph.nodes.find((node) => node.id === "authorization-a").attributes.policyKind = "DENY_ALL";
+  deniedUi.ui.renderGraph(deniedGraph);
+  deniedUi.ui.openEndpointDetail("endpoint-a");
+  await deniedUi.ui.layoutGraph();
+  const deniedPlan = deniedUi.ui.state.layout.plan;
+  assert.equal(deniedPlan.projection.edges.some((edge) =>
+    edge.id === "selected-chain-to-servlet-return:chain-a"), false,
+  "차단 정책 이후 정상 REQUEST 처리 복귀 Projection을 만들지 않음");
+  const deniedSteps = deniedUi.window.MapInBootRequestFlow.buildSteps({ graph: deniedUi.ui.state.viewGraph,
+    index: deniedUi.window.MapInBootFlow.createIndex(deniedUi.ui.state.viewGraph), endpointId: "endpoint-a",
+    positions: deniedPlan.positions, projection: deniedPlan.projection,
+    snapshot: deniedGraph, displayModel: deniedPlan.displayModel });
+  const deniedPolicyStep = deniedSteps.find((step) => step.id === "authorization-policy");
+  assert.ok(deniedPolicyStep);
+  assert.match(deniedPolicyStep.description, /REQUEST는 여기서 종료.*ERROR Dispatch는 별도 흐름/);
+  assert.equal(deniedSteps.some((step) => ["servlet-filter-runtime-filter-9", "servlet-filter-runtime-filter-10",
+    "dispatcher-servlet", "education-handler-mapping", "education-handler-adapter", "handler"].includes(step.id)), false,
+  "차단 정책 뒤를 정상 REQUEST처럼 재생하지 않음");
+
+  const conditionalUi = loadUi();
+  const conditionalGraph = structuredClone(graph);
+  conditionalGraph.nodes.find((node) => node.id === "authorization-a").attributes.policyKind = "AUTHORITY_REQUIRED";
+  conditionalUi.ui.renderGraph(conditionalGraph);
+  conditionalUi.ui.openEndpointDetail("endpoint-a");
+  await conditionalUi.ui.layoutGraph();
+  const conditionalPlan = conditionalUi.ui.state.layout.plan;
+  const conditionalSteps = conditionalUi.window.MapInBootRequestFlow.buildSteps({ graph: conditionalUi.ui.state.viewGraph,
+    index: conditionalUi.window.MapInBootFlow.createIndex(conditionalUi.ui.state.viewGraph), endpointId: "endpoint-a",
+    positions: conditionalPlan.positions, projection: conditionalPlan.projection,
+    snapshot: conditionalGraph, displayModel: conditionalPlan.displayModel });
+  assert.match(conditionalSteps.find((step) => step.id === "authorization-policy").description,
+    /인가 결과를 확정할 수 없습니다.*인가가 허용되어 처리가 계속되는 경우의 교육용 흐름/);
+  assert.ok(conditionalSteps.some((step) => step.id === "servlet-filter-runtime-filter-9"),
+    "조건부 인가 이후는 허용 시 계속되는 교육 흐름으로만 표시함");
+
+  const noLaterFiltersUi = loadUi();
+  const noLaterFiltersGraph = structuredClone(graph);
+  noLaterFiltersGraph.runtimeArchitecture.components = noLaterFiltersGraph.runtimeArchitecture.components
+    .filter((component) => !["runtime-filter-9", "runtime-filter-10", "runtime-map-9", "runtime-map-10"]
+      .includes(component.id));
+  noLaterFiltersUi.ui.renderGraph(noLaterFiltersGraph);
+  noLaterFiltersUi.ui.openEndpointDetail("endpoint-a");
+  await noLaterFiltersUi.ui.layoutGraph();
+  const noLaterProjection = noLaterFiltersUi.ui.state.layout.plan.projection;
+  const returnToDispatcher = noLaterProjection.edges.find((edge) =>
+    edge.id === "selected-chain-to-servlet-return:chain-a");
+  assert.equal(returnToDispatcher?.targetId, "runtime-dispatcher",
+    "보안 위임이 마지막 Servlet Filter인 경우 DispatcherServlet로 복귀");
+});
+
+test("Tomcat FilterMap은 Path Variable 경로에서 확정 가능한 넓은 패턴만 적용함", async () => {
+  const evaluate = async (endpointPath, filterPattern) => {
+    const { ui } = loadUi();
+    const graph = detailGraphFixture();
+    graph.nodes.find((node) => node.id === "endpoint-a").attributes.path = endpointPath;
+    const component = (id, kind, className, beanName, parentId, attributes = {}) => ({
+      id, kind, className, beanName, contextId: "app", parentId, attributes, graphNodeIds: [], evidenceIds: []
+    });
+    graph.runtimeArchitecture = {
+      environment: { webApplicationType: "SERVLET", serverKind: "TOMCAT", deploymentMode: "EMBEDDED" },
+      components: [
+        component("runtime-app", "APPLICATION_CONTEXT", "ApplicationContext", null, null),
+        component("runtime-server", "WEB_SERVER", "TomcatWebServer", null, "runtime-app"),
+        component("runtime-tomcat", "TOMCAT_CONTEXT", "StandardContext", null, "runtime-server"),
+        component("runtime-servlet-context", "SERVLET_CONTEXT", "ApplicationContextFacade", null, "runtime-tomcat"),
+        { ...component("runtime-dispatcher", "DISPATCHER_SERVLET", "DispatcherServlet", "dispatcherServlet",
+          "runtime-servlet-context", { registrationName: "dispatcherServlet", urlPatterns: "/" }), graphNodeIds: ["servlet-1"] },
+        component("runtime-filter", "SERVLET_FILTER_REGISTRATION", "com.example.RequestFilter", "requestFilter",
+          "runtime-servlet-context", { registrationName: "requestFilter", filterClass: "com.example.RequestFilter" }),
+        component("runtime-map", "TOMCAT_FILTER_MAPPING", "FilterMap", null, "runtime-tomcat", {
+          filterName: "requestFilter", registrationOrder: "1", urlPatterns: filterPattern,
+          servletNames: "", dispatcherTypes: "REQUEST", matchAllUrlPatterns: "false", matchAllServletNames: "false"
+        })
+      ],
+      relationships: [],
+      coverage: ["WEB_SERVER", "SERVLET", "SECURITY", "MVC"].map((area) => ({
+        collectorId: area.toLowerCase(), area, scope: "app", state: "PRESENT", reasonCode: "OBSERVED", evidenceIds: []
+      })),
+      evidence: [], architectureFingerprint: `${endpointPath}|${filterPattern}`
+    };
+    ui.renderGraph(graph);
+    ui.openEndpointDetail("endpoint-a");
+    await ui.layoutGraph();
+    return ui.state.layout.plan.detailBlueprint.servletFilterExecution;
+  };
+
+  for (const pattern of ["/*", "/api/*"]) {
+    const execution = await evaluate("/api/users/{id}", pattern);
+    assert.equal(execution.status, "CONFIRMED", `${pattern}은 Path Variable 경로의 전체 구간을 확정 매칭`);
+    assert.equal(execution.entries.find((entry) => entry.componentId === "runtime-filter").status, "CONFIRMED");
+  }
+  const outside = await evaluate("/api/users/{id}", "/admin/*");
+  assert.equal(outside.status, "CONFIRMED");
+  assert.equal(outside.entries.find((entry) => entry.componentId === "runtime-filter").status, "NOT_APPLIED");
+
+  for (const [path, pattern] of [["/api/users/{id}", "/api/users/123"], ["/files/{name}", "*.pdf"]]) {
+    const execution = await evaluate(path, pattern);
+    assert.equal(execution.status, "UNKNOWN", `${path}와 ${pattern}의 일치 여부를 추측하지 않음`);
+    assert.equal(execution.entries.find((entry) => entry.componentId === "runtime-filter").status, "UNKNOWN");
   }
 });
 
@@ -4231,23 +4500,8 @@ test("Request 교육은 복합 카드 내부 경로와 라우팅된 표시 관�
   const unrenderedChain = unrenderedSteps.find((step) => step.anchorId === "chain-a");
   const chain = steps.find((step) => step.anchorId === "chain-a");
   const firstFilter = steps.find((step) => step.anchorId === "security-filter-1");
-  assert.ok(chain.transition, JSON.stringify({
-    chainItemIds: layout.plan.displayModel.originalNodeToItemIds["chain-a"],
-    filterItemIds: layout.plan.displayModel.originalNodeToItemIds["security-filter-1"],
-    candidateRelations: layout.plan.displayModel.displayRelations.filter((relation) =>
-      relation.originalEdgeIds.includes("security-filtered-1")
-        || relation.projectionEdgeIds.some((id) => id.startsWith("chain-to-filter-")))
-      .map((relation) => ({ id: relation.id, role: relation.role, sourceItemId: relation.sourceItemId,
-        targetItemId: relation.targetItemId, projectionEdgeIds: relation.projectionEdgeIds,
-        segmentIds: layout.plan.displayModel.displayRelationToSegmentIds[relation.id] }))
-  }));
-  const routedIds = layout.plan.displayModel.displayRelationToSegmentIds[chain.transition.relationId];
-
   assert.equal(unrenderedChain.transition, null, "화면에 배치되지 않은 Graph 관계는 재생 경로가 아님");
-  assert.equal(chain.transition.kind, "internal");
-  assert.equal(chain.transition.sourceId, layout.plan.displayModel.originalNodeToItemIds["chain-a"][0]);
-  assert.equal(chain.transition.targetId, layout.plan.displayModel.originalNodeToItemIds["security-filter-1"][0]);
-  assert.equal(Array.isArray(routedIds) && routedIds.length > 0, false);
+  assert.equal(chain.transition, null, "Chain Header에서 첫 Filter로 표시선을 만들지 않아 임의 이동하지 않음");
   assert.equal(firstFilter.transition.kind, "internal");
 });
 
@@ -8326,17 +8580,25 @@ test("화면 전환 후 상세 취약점 선택을 유지함", () => {
   }
 });
 
-test("Snapshot 시간은 단일 버전 문구로 표시함", async () => {
+test("최신 분석 시각과 화면에 표시 중인 보존 Snapshot 시각을 구분함", async () => {
   const snapshot = graphFixture();
   snapshot.capturedAt = "2026-11-19T03:00:00Z";
   const responses = [
-    { ok: true, json: async () => ({ phase: "PARTIAL", persistedSnapshotPresent: true }) },
+    { ok: true, json: async () => ({
+      phase: "PARTIAL",
+      persistedSnapshotPresent: true,
+      persistedCapturedAt: snapshot.capturedAt,
+      currentCapturedAt: "2026-11-20T05:00:00Z"
+    }) },
     { ok: true, json: async () => snapshot }
   ];
   const { elements } = loadUi({ fetchImpl: () => Promise.resolve(responses.shift()) });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(textOf(elements.get("snapshot-time")), /^Snapshot 버전: /);
+  assert.equal(textOf(elements.get("snapshot-time")),
+    `최근 분석: ${new Date("2026-11-20T05:00:00Z").toLocaleString("ko-KR")}`);
+  assert.equal(elements.get("snapshot-time").title,
+    `화면에 표시 중인 Snapshot 수집 시각: ${new Date(snapshot.capturedAt).toLocaleString("ko-KR")}`);
   assert.doesNotMatch(indexHtml.match(/<span class="view-state"[^>]*>/)?.[0] || "", /class="view-state"/);
 });
 
@@ -8723,7 +8985,7 @@ test("속성이 없는 노드도 구조 ID와 JVM Descriptor를 제목으로 노
   }
 });
 
-test("Snapshot 버전은 실제 조회 결과의 유효한 시각만 표시함", async () => {
+test("최근 분석 시각은 유효한 시각만 표시함", async () => {
   const snapshot = graphFixture();
   snapshot.capturedAt = "invalid-time";
   const responses = [
@@ -8733,7 +8995,7 @@ test("Snapshot 버전은 실제 조회 결과의 유효한 시각만 표시함",
   const { elements } = loadUi({ fetchImpl: () => Promise.resolve(responses.shift()) });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(textOf(elements.get("snapshot-time")), "Snapshot 버전: 확인 불가");
+  assert.equal(textOf(elements.get("snapshot-time")), "최근 분석: 확인 불가");
 });
 
 test("API 선택 목록에 구조 ID가 이름으로 노출되지 않음", () => {
@@ -11815,8 +12077,14 @@ test("긴급 안정화: 내부 단계는 표시선 없이 이동하고 활성 �
   assert.equal(ui.requestFlow.state().phase, "EDGE_TRAVEL");
   assert.equal(elements.get("request-flow-dot").hasAttribute("hidden"), false);
   const transition = steps[index].transition;
-  assert.notEqual(transition.from.y, transition.to.y);
-  assert.ok(Number(elements.get("request-flow-dot").getAttribute("cy")) >= Math.min(transition.from.y, transition.to.y));
+  const timeline = findAllByClass(elements.get("graph-nodes"), "graph-composite-timeline").find((line) =>
+    line.tagName === "line" && line.getAttribute("data-source-item-id") === transition.sourceItemId
+      && line.getAttribute("data-target-item-id") === transition.targetItemId);
+  assert.ok(timeline, "애니메이션이 사용할 실제 내부 Timeline 선");
+  assert.equal(timeline.getAttribute("data-request-flow-active"), "true");
+  const currentY = Number(elements.get("request-flow-dot").getAttribute("cy"));
+  assert.ok(currentY >= Math.min(Number(timeline.getAttribute("y1")), Number(timeline.getAttribute("y2")))
+    && currentY <= Math.max(Number(timeline.getAttribute("y1")), Number(timeline.getAttribute("y2"))));
   ui.requestFlow.seekToStep(index + 1);
   assert.equal(active().getAttribute("data-composite-item-id"), steps[index + 1].displayItemId);
 });

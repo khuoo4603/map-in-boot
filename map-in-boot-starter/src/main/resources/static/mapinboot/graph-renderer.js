@@ -2649,8 +2649,8 @@
       });
 
       const cardItems = (cardDefinition.items || []).filter((item) => !item.isHeader);
-      const orderedItems = cardItems.filter((item) => item.kind === "FILTER"
-        && ["CONFIRMED", "REGISTRATION"].includes(item.orderStatus)
+      const orderedItems = cardItems.filter((item) => (item.kind === "FILTER"
+        || item.kind === "SERVLET_FILTER_REGISTRATION") && item.orderStatus === "CONFIRMED"
         && Number.isInteger(Number(item.order)) && Number(item.order) > 0);
       const displayCodes = (ids) => Array.from(new Set((ids || []).filter((id) => nodeById.has(id))))
         .map((id) => displayIds.node(id)).sort();
@@ -2820,20 +2820,27 @@
         compositeItemElements.push(row);
         nodeElements.push(row);
       });
-      orderedItems.forEach((item, index) => {
+      (cardDefinition.timelineTransitions || []).forEach((transition) => {
+        const item = cardItems.find((entry) => entry.id === transition.sourceItemId);
+        const next = cardItems.find((entry) => entry.id === transition.targetItemId);
+        if (!item || !next || !item.bounds || !next.bounds) return;
+        const current = item.bounds;
+        const x = current.x - bounds.x + 27;
+        const y = current.y - bounds.y + current.height / 2;
+        const line = createElement("line");
+        line.setAttribute("class", "graph-composite-timeline");
+        line.setAttribute("data-source-item-id", item.id);
+        line.setAttribute("data-target-item-id", next.id);
+        line.setAttribute("x1", String(x)); line.setAttribute("x2", String(x));
+        line.setAttribute("y1", String(y)); line.setAttribute("y2", String(next.bounds.y - bounds.y + next.bounds.height / 2));
+        line.setAttribute("stroke", style.stroke); line.setAttribute("opacity", ".45");
+        card.appendChild(line);
+      });
+      orderedItems.forEach((item) => {
         const current = item.bounds;
         if (!current) return;
         const x = current.x - bounds.x + 27;
         const y = current.y - bounds.y + current.height / 2;
-        const next = orderedItems[index + 1];
-        if (next && cardItems.indexOf(next) === cardItems.indexOf(item) + 1 && next.bounds) {
-          const line = createElement("line");
-          line.setAttribute("class", "graph-composite-timeline");
-          line.setAttribute("x1", String(x)); line.setAttribute("x2", String(x));
-          line.setAttribute("y1", String(y)); line.setAttribute("y2", String(next.bounds.y - bounds.y + next.bounds.height / 2));
-          line.setAttribute("stroke", style.stroke); line.setAttribute("opacity", ".45");
-          card.appendChild(line);
-        }
         const dot = createElement("circle");
         dot.setAttribute("class", "graph-composite-timeline");
         dot.setAttribute("cx", String(x)); dot.setAttribute("cy", String(y)); dot.setAttribute("r", "3.5");

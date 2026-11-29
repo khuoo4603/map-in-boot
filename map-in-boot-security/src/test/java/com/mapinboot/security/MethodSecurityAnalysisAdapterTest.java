@@ -155,7 +155,20 @@ class MethodSecurityAnalysisAdapterTest {
 
         AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
 
-        assertTrue(report.relations().isEmpty());
+        Relation selfInvocation = report.relations().stream()
+                .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
+                .findFirst().orElseThrow();
+        assertEquals("SELF_INVOCATION", selfInvocation.attributes().get("invocationKind"));
+        assertEquals("NOT_APPLICABLE", selfInvocation.attributes().get("proxyApplicability"));
+        assertEquals(Confidence.UNKNOWN, selfInvocation.confidence());
+        assertTrue(report.evidence().stream().anyMatch(evidence ->
+                selfInvocation.evidenceIds().contains(evidence.id())
+                        && evidence.source() == EvidenceSource.CODE_PATTERN
+                        && evidence.location().contains("viaSelf")
+                        && evidence.location().contains("find")));
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))
+                        && relation.confidence() == Confidence.CONFIRMED));
         assertEquals(AnalysisStatus.PARTIAL, status(report));
         assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
                 diagnostic.summary().contains("호출 경로") || diagnostic.summary().contains("Self")));

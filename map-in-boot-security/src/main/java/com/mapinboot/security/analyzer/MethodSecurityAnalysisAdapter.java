@@ -152,6 +152,11 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                 }
                 if (path.kind() == CallPathKind.SELF_INVOCATION) {
                     partial = true;
+                    Evidence selfInvocation = selfInvocationEvidence(
+                            context.serviceId(), endpoint, method, path.location());
+                    additionalEvidence.putIfAbsent(selfInvocation.id(), selfInvocation);
+                    relations.add(relation(context.serviceId(), endpoint, method,
+                            "SELF_INVOCATION", selfInvocation.id(), Confidence.UNKNOWN, "NOT_APPLICABLE"));
                     diagnostics.add(diagnostic("Self Invocation으로 Method Security 보호 경로 미확인: "
                             + method.subjectKey()));
                     continue;
@@ -843,6 +848,15 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         String id = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, key);
         return new Evidence(id, EvidenceSource.CODE_PATTERN, location,
                 "Endpoint Handler 호출 명령·Bean 이름·Method Security Fact 일치; Receiver 런타임 Bean 동일성 미확인");
+    }
+
+    private Evidence selfInvocationEvidence(String serviceId, Fact endpoint, Fact method, String location) {
+        String key = "evidence|self-invocation|" + endpoint.subjectKey() + "|" + method.subjectKey();
+        String id = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, key);
+        return new Evidence(id, EvidenceSource.CODE_PATTERN,
+                endpoint.attributes().get("handler") + " [호출 위치 " + location + "] -> "
+                        + method.attributes().get("handler"),
+                "Endpoint Handler에서 대상 Method Security 메서드로의 this 호출 확인; Proxy 보호 미적용 경로");
     }
 
     private RelationAggregation aggregateRelations(

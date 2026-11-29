@@ -118,9 +118,10 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
                 Coverage coverage = coverage(chain.matcher(), request);
                 if (coverage == Coverage.ALL) {
                     relations.add(relation(context.serviceId(), endpoint, chain.fact()));
-                    PolicySelection policy = selectPolicy(policyCollection, chain, request);
+                    PolicySelection policy = selectPolicy(policyCollection, chain, request, endpoint, endpoints);
                     if (policy.coverage() == Coverage.ALL) {
-                        relations.add(securedBy(context.serviceId(), endpoint, policy.policy().fact()));
+                        relations.add(securedBy(context.serviceId(), endpoint, policy.policy().fact(),
+                                policy.additionalEvidenceIds()));
                     } else if (policy.coverage() == Coverage.PARTIAL || policy.coverage() == Coverage.UNKNOWN) {
                         partial = true;
                         diagnostics.add(diagnostic("URL Authorization 정책 적용 여부 불확실: "
@@ -294,7 +295,9 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
     private PolicySelection selectPolicy(
             PolicyCollection collection,
             ChainFact chain,
-            EndpointRequest endpoint
+            EndpointRequest endpoint,
+            Fact endpointFact,
+            List<Fact> endpoints
     ) {
         String chainKey = chain.fact().attributes().get("chainKey");
         List<PolicyFact> policies = collection.byChainKey().get(chainKey);
@@ -304,6 +307,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         if (collection.incompleteChainKeys().contains(chainKey)) {
             return new PolicySelection(Coverage.UNKNOWN, null);
         }
+        Set<String> shadowEvidence = new TreeSet<>();
         for (PolicyFact policy : policies) {
             if (!policyMatchesChain(policy, chain)) {
                 return new PolicySelection(Coverage.UNKNOWN, null);
@@ -312,14 +316,89 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             Coverage coverage = coverage(matcher, endpoint);
             if (coverage == Coverage.ALL) {
                 return knownPolicy(policy.fact().attributes().get("policyKind"))
-                        ? new PolicySelection(Coverage.ALL, policy)
+                        ? new PolicySelection(Coverage.ALL, policy, List.copyOf(shadowEvidence))
                         : new PolicySelection(Coverage.UNKNOWN, null);
+            }
+            Fact shadowedSibling = coverage == Coverage.PARTIAL
+                    ? shadowedLiteralSibling(policy.fact(), matcher, endpointFact, endpoint, endpoints) : null;
+            if (shadowedSibling != null) {
+                shadowEvidence.addAll(shadowedSibling.evidenceIds());
+                continue;
             }
             if (coverage == Coverage.PARTIAL || coverage == Coverage.UNKNOWN) {
                 return new PolicySelection(Coverage.UNKNOWN, null);
             }
         }
         return new PolicySelection(Coverage.NONE, null);
+    }
+
+    private Fact shadowedLiteralSibling(
+            Fact policy,
+            MatcherExpression matcher,
+            Fact endpointFact,
+            EndpointRequest endpoint,
+            List<Fact> endpoints
+    ) {
+        if (!Set.of("PATH", "METHOD_PATH").contains(matcher.type())
+                || !"DEFAULT".equals(policy.attributes().get("pathPatternSettings"))
+                || "ANY".equals(endpoint.method()) || !"DEFAULT".equals(endpoint.mvcPathPatternSettings())
+                || hasRequestConditions(endpointFact)) {
+            return null;
+        }
+        if (matcher.method() != null && !matcher.method().equals(endpoint.method())) {
+            return null;
+        }
+        String handlerMapping = endpointFact.attributes().get("handlerMapping");
+        if (isBlank(handlerMapping) || !hasSingleUnconstrainedVariable(endpoint.path())) {
+            return null;
+        }
+        PathPattern policyPattern = parsePathPattern(matcher.path());
+        PathPattern endpointPattern = parsePathPattern(endpoint.path());
+        if (policyPattern == null || policyPattern.hasPatternSyntax()
+                || endpointPattern == null || !endpointPattern.matches(PathContainer.parsePath(matcher.path()))) {
+            return null;
+        }
+
+        List<Fact> siblings = endpoints.stream()
+                .filter(candidate -> !candidate.subjectKey().equals(endpointFact.subjectKey()))
+                .filter(candidate -> handlerMapping.equals(candidate.attributes().get("handlerMapping")))
+                .filter(candidate -> !isBlank(candidate.attributes().get("handler"))
+                        && !candidate.attributes().get("handler").equals(endpointFact.attributes().get("handler")))
+                .filter(candidate -> endpoint.method().equals(candidate.attributes().get("httpMethod")))
+                .filter(candidate -> "DEFAULT".equals(candidate.attributes().get("mvcPathPatternSettings")))
+                .filter(candidate -> !hasRequestConditions(candidate))
+                .filter(candidate -> matcher.path().equals(candidate.attributes().get("path")))
+                .toList();
+        if (siblings.size() != 1 || siblings.get(0).evidenceIds().isEmpty()) {
+            return null;
+        }
+        PathPattern siblingPattern = parsePathPattern(siblings.get(0).attributes().get("path"));
+        return siblingPattern != null && !siblingPattern.hasPatternSyntax()
+                && PathPattern.SPECIFICITY_COMPARATOR.compare(siblingPattern, endpointPattern) < 0
+                ? siblings.get(0) : null;
+    }
+
+    private boolean hasSingleUnconstrainedVariable(String path) {
+        List<String> segments = splitPathSegments(path);
+        if (segments == null) {
+            return false;
+        }
+        int variables = 0;
+        for (String segment : segments) {
+            if (segment.startsWith("{") && segment.endsWith("}")
+                    && segment.indexOf(':') < 0 && segment.indexOf('*') < 0) {
+                variables++;
+            } else if (segment.contains("{") || segment.contains("}") || segment.contains("*")
+                    || segment.contains("?")) {
+                return false;
+            }
+        }
+        return variables == 1;
+    }
+
+    private boolean hasRequestConditions(Fact endpoint) {
+        return List.of("params", "headers", "consumes", "produces", "version").stream()
+                .anyMatch(key -> !isBlank(endpoint.attributes().get(key)));
     }
 
     private boolean policyMatchesChain(PolicyFact policy, ChainFact chain) {
@@ -834,6 +913,10 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
     }
 
     private Relation securedBy(String serviceId, Fact endpoint, Fact policy) {
+        return securedBy(serviceId, endpoint, policy, List.of());
+    }
+
+    private Relation securedBy(String serviceId, Fact endpoint, Fact policy, List<String> additionalEvidence) {
         Map<String, String> attributes = new TreeMap<>();
         attributes.put("securityKind", "AUTHORIZATION");
         attributes.put("policySource", "URL");
@@ -864,6 +947,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         Set<String> evidenceIds = new TreeSet<>();
         evidenceIds.addAll(endpoint.evidenceIds());
         evidenceIds.addAll(policy.evidenceIds());
+        evidenceIds.addAll(additionalEvidence);
         return new Relation(id, handler, policy.subjectKey(), EdgeType.SECURED_BY,
                 attributes, Confidence.CONFIRMED, List.copyOf(evidenceIds));
     }
@@ -994,7 +1078,10 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         }
     }
 
-    private record PolicySelection(Coverage coverage, PolicyFact policy) {
+    private record PolicySelection(Coverage coverage, PolicyFact policy, List<String> additionalEvidenceIds) {
+        private PolicySelection(Coverage coverage, PolicyFact policy) {
+            this(coverage, policy, List.of());
+        }
     }
 
     private record RelationAggregation(List<Relation> relations, boolean partial) {

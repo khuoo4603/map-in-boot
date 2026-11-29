@@ -58,6 +58,7 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
             if (ApplicationClassDiscovery.isFrameworkClass(targetClass)) {
                 continue;
             }
+            boolean externalHandler = ApplicationClassDiscovery.isExternalHandlerClass(targetClass);
             try {
                 partial |= collectDeclarations(targetClass, usageByKey, diagnostics);
                 BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(targetClass);
@@ -73,20 +74,24 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
                     if (isHeaderLookup(call.name(), call.descriptor())) {
                         String headerName = call.argumentLiteral(0);
                         if (headerName == null) {
-                            partial = true;
-                            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
-                                    "동적 Header 이름 확인 불가: " + call.codeLocation() + "|"
-                                            + call.name() + "|" + call.descriptor()));
+                            if (!externalHandler) {
+                                partial = true;
+                                diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
+                                        "동적 Header 이름 확인 불가: " + call.codeLocation() + "|"
+                                                + call.name() + "|" + call.descriptor()));
+                            }
                             continue;
                         }
                         Usage usage = Usage.lookup(headerName, call);
                         usageByKey.putIfAbsent(usage.subjectKey(), usage);
                     } else if ("getHeaderNames".equals(call.name())
                             && GET_HEADER_NAMES_DESCRIPTOR.equals(call.descriptor())) {
-                        partial = true;
-                        diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
-                                "Header 이름 확인 불가: " + call.codeLocation() + "|"
-                                        + call.name() + "|" + call.descriptor()));
+                        if (!externalHandler) {
+                            partial = true;
+                            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
+                                    "Header 이름 확인 불가: " + call.codeLocation() + "|"
+                                            + call.name() + "|" + call.descriptor()));
+                        }
                     }
                 }
             } catch (RuntimeException exception) {

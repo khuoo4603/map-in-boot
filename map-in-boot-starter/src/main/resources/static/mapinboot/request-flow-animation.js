@@ -31,7 +31,7 @@
   }
 
   function appendStep(steps, definition) {
-    steps.push({
+    const step = {
       id: definition.id,
       label: definition.label,
       kind: definition.kind || "education",
@@ -41,12 +41,14 @@
       filterEducation: definition.filterEducation || null,
       position: copyPosition(definition.position),
       transition: definition.transition || null
-    });
+    };
+    steps.push(step);
+    return step;
   }
 
   function actualStep(steps, id, label, node, positions, description, filterEducation = null) {
-    if (!node) return;
-    appendStep(steps, {
+    if (!node) return null;
+    return appendStep(steps, {
       id,
       label,
       kind: "actual",
@@ -58,12 +60,12 @@
   }
 
   function runtimeStep(steps, id, label, component, displayModel, description) {
-    if (!component || !displayModel) return;
+    if (!component || !displayModel) return null;
     const itemId = (displayModel.runtimeComponentToItemIds && displayModel.runtimeComponentToItemIds[component.id] || [])[0];
     const item = itemId && displayModel.itemById && displayModel.itemById[itemId];
-    if (!item) return;
+    if (!item) return null;
     const bounds = item.bounds;
-    appendStep(steps, {
+    return appendStep(steps, {
       id,
       label,
       kind: "actual",
@@ -107,16 +109,10 @@
     const sourceItem = itemFor(source);
     const targetItem = itemFor(target);
     if (sourceItem && targetItem && sourceItem.cardId === targetItem.cardId) {
-      const relation = (displayModel.displayRelations || []).find((item) =>
-        !item.referenceOnly && item.sourceItemId === sourceItem.id && item.targetItemId === targetItem.id);
-      if (relation && sourceItem.bounds && targetItem.bounds) {
-        const center = (item) => ({ x: item.bounds.x + item.bounds.width / 2,
-          y: item.bounds.y + item.bounds.height / 2 });
-        const from = center(sourceItem);
-        const to = center(targetItem);
-        return { kind: "internal", from, to, sourceId: sourceItem.id, targetId: targetItem.id,
-          length: Math.hypot(to.x - from.x, to.y - from.y) };
-      }
+      const timelineTransition = (displayModel.timelineTransitions || []).find((item) =>
+        item.sourceItemId === sourceItem.id && item.targetItemId === targetItem.id);
+      return timelineTransition ? { kind: "internal", ...timelineTransition, sourceId: sourceItem.id,
+        targetId: targetItem.id, length: null } : null;
     }
     const routedRelations = displayModel && displayModel.displayRelationToSegmentIds || {};
     const relation = sourceItem && targetItem && (displayModel.displayRelations || []).find((item) =>
@@ -133,22 +129,6 @@
       projectionEdgeIds: (relation.projectionEdgeIds || []).slice(),
       length: null
     };
-    if (sourceItem && targetItem) {
-      const queue = [{ itemId: sourceItem.id, relationIds: [] }];
-      const visited = new Set([sourceItem.id]);
-      while (queue.length) {
-        const current = queue.shift();
-        for (const next of displayModel.displayRelations || []) {
-          if (next.referenceOnly || next.internalCardId || next.sourceItemId !== current.itemId
-            || !(routedRelations[next.id] || []).length || visited.has(next.targetItemId)) continue;
-          const relationIds = [...current.relationIds, next.id];
-          if (next.targetItemId === targetItem.id) return { kind: "display", relationIds,
-            relationId: relationIds[0], sourceId: sourceItem.id, targetId: targetItem.id, length: null };
-          visited.add(next.targetItemId);
-          queue.push({ itemId: next.targetItemId, relationIds });
-        }
-      }
-    }
     return null;
   }
 
@@ -303,18 +283,17 @@
     const servletStepRecords = [];
     let delegationIndex = -1;
     const addServletFilterStep = (component, graphNode, index) => {
-      const delegation = Boolean(executionByComponentId.get(component && component.id)?.delegating)
-        || /DelegatingFilterProxy|springSecurityFilterChain/i.test(`${component && component.className || ""} ${attributes(component).filterClass || ""} ${attributes(component).registrationName || ""} ${graphNode && graphNode.label || ""} ${attributes(graphNode).filterClass || ""}`);
+      const executionEntry = component && executionByComponentId.get(component.id);
+      const delegation = Boolean(executionEntry && executionEntry.status === "CONFIRMED" && executionEntry.delegating === true);
       const stepId = component ? `servlet-filter-${component.id}` : `servlet-filter-${graphNode.id}`;
-      if (component) runtimeStep(servletFilterSteps, stepId,
+      const step = component ? runtimeStep(servletFilterSteps, stepId,
         `확인된 Servlet Filter · ${text(attributes(component).filterClass || component.className || component.kind).split(".").pop()}`,
-        component, displayModel, `선택 API의 FilterMap 적용 순서 ${index + 1}입니다.`);
-      else actualStep(servletFilterSteps, stepId, `확인된 Servlet Filter · ${graphNode.label}`,
-        graphNode, positions, "GraphFlow가 확인한 Servlet Filter 순서입니다.");
-      const step = servletFilterSteps[servletFilterSteps.length - 1];
+        component, displayModel, `선택 API의 FilterMap 적용 순서 ${index + 1}입니다.`)
+        : actualStep(servletFilterSteps, stepId, `확인된 Servlet Filter · ${graphNode.label}`,
+          graphNode, positions, "GraphFlow가 확인한 Servlet Filter 순서입니다.");
       if (!step) return;
       servletStepRecords.push({ step, delegation });
-      if (delegation) delegationIndex = servletStepRecords.length - 1;
+      if (delegation && delegationIndex < 0) delegationIndex = servletStepRecords.length - 1;
     };
     const registrationByGraphNode = new Map();
     servletRegistrations.forEach((component) => (component.graphNodeIds || []).forEach((id) => {
@@ -357,6 +336,13 @@
     servletFilterSteps.forEach((step) => steps.push(step));
     const securityFlowAllowed = runtimeComponents.length === 0 && servletRegistrations.length === 0
       || (servletOrderConfirmed && delegationIndex >= 0);
+    const securityEvidencePresent = sourceNodes.some((node) => node.type === "SECURITY_CHAIN")
+      || runtimeComponents.some((component) => component.kind === "FILTER_CHAIN_PROXY");
+    if (securityEvidencePresent && servletRegistrations.length && servletOrderConfirmed && delegationIndex < 0) appendStep(steps, {
+      id: "security-delegation-uncertain",
+      label: "보안 위임 대상 확인 불가",
+      description: "Servlet Filter 적용 순서는 확인했지만 Runtime Bean 대응 근거가 없어 보안 처리와 이후 흐름을 연결하지 않습니다."
+    });
     const securityStepStart = steps.length;
     const delegationItemId = displayModel && displayModel.projectionToItemIds
       && displayModel.projectionToItemIds["education-delegating-filter-proxy"]
@@ -432,26 +418,38 @@
       });
     }
 
-    const policyEdge = chain && projection && (projection.edges || []).find((edge) =>
+    const policyEdge = securityFlowAllowed && chain && projection && (projection.edges || []).find((edge) =>
       edge.projectionKind === "authorization-policy" && edge.flowGroup === chain.id);
     const policy = policyEdge && nodes.get(policyEdge.targetId);
+    const policyKind = text(attributes(policy).policyKind).toUpperCase();
+    const requestDefinitelyDenied = Boolean(policy && ["DENY_ALL", "REJECT_ALL", "BLOCK_ALL"].includes(policyKind));
     if (policy) actualStep(steps, "authorization-policy", "인가 정책", policy, positions,
-      "선택 요청에 적용되는 접근 조건입니다. 인증 정보와 정책의 조건에 따라 요청이 제한될 수 있습니다.");
-
+      policyKind === "PERMIT_ALL"
+        ? "확인된 공개 허용 정책입니다. 이후 서블릿 필터와 MVC 단계는 처리가 계속되는 일반 흐름을 설명하는 교육용 표시이며 실제 요청 추적 결과는 아닙니다."
+        : requestDefinitelyDenied
+          ? "확인된 차단 정책에 따라 이 REQUEST는 여기서 종료됩니다. ERROR Dispatch는 별도 흐름이며 정상 요청처럼 다음 Servlet로 이어 그리지 않습니다."
+          : "Snapshot만으로 선택 요청의 인가 결과를 확정할 수 없습니다. 이후 서블릿 필터와 MVC 단계는 인가가 허용되어 처리가 계속되는 경우의 교육용 흐름이며 실제 결과나 ERROR Dispatch를 뜻하지 않습니다.");
+    else if (chain) appendStep(steps, {
+      id: "authorization-policy-uncertain",
+      label: "인가 결과 확인 불가",
+      description: "요청에 적용되는 인가 정책이나 판단 결과를 확정하지 못했습니다. 이후 단계는 인가가 허용되어 처리가 계속되는 경우의 교육용 흐름이며 실제 요청 결과나 ERROR Dispatch를 뜻하지 않습니다."
+    });
     const securityStepEnd = steps.length;
     if (servletStepRecords.length && delegationIndex >= 0 && securityFlowAllowed) {
       const filterStart = steps.findIndex((step) => step === servletStepRecords[0].step);
       const prefix = steps.slice(0, filterStart);
       const securitySteps = steps.slice(securityStepStart, securityStepEnd);
-      const suffix = steps.slice(securityStepEnd);
+      const suffix = requestDefinitelyDenied ? [] : steps.slice(securityStepEnd);
       steps.length = 0;
       steps.push(...prefix,
         ...servletStepRecords.slice(0, delegationIndex).map((record) => record.step),
         servletStepRecords[delegationIndex].step,
         ...securitySteps,
-        ...servletStepRecords.slice(delegationIndex + 1).map((record) => record.step),
+        ...(requestDefinitelyDenied ? [] : servletStepRecords.slice(delegationIndex + 1).map((record) => record.step)),
         ...suffix);
     }
+
+    if (requestDefinitelyDenied) return connectSteps(steps, source, projection, displayModel, chain && chain.id);
 
     if ((!chain || match.status !== "CONFIRMED") && servletRegistrations.length === 0) appendStep(steps, {
       id: "servlet-next-target-uncertain",
