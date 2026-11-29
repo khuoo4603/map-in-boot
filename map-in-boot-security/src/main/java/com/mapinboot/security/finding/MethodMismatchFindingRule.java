@@ -5,6 +5,7 @@ import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Evidence;
+import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.finding.Finding;
@@ -21,8 +22,9 @@ final class MethodMismatchFindingRule {
     private static final String CHAIN_TYPE = "SECURITY_CHAIN";
     private static final String POLICY_TYPE = "URL_AUTHORIZATION";
     private static final String METHOD_TYPE = "METHOD_AUTHORIZATION";
-    private static final Set<String> URL_POLICIES = Set.of(
-            "PERMIT_ALL", "AUTHENTICATED", "AUTHORITY_REQUIRED", "DENY_ALL");
+    private static final Set<String> URL_POLICIES = Set.of("PERMIT_ALL", "AUTHENTICATED");
+    private static final Set<String> METHOD_EXPRESSIONS = Set.of("HAS_AUTHORITY", "HAS_ROLE");
+    private static final Set<String> METHOD_ANNOTATIONS = Set.of("PRE_AUTHORIZE");
 
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
@@ -43,11 +45,11 @@ final class MethodMismatchFindingRule {
             }
             for (Relation methodRelation : methodRelations(report, endpoint)) {
                 Fact method = methods.get(methodRelation.targetKey());
-                if (method == null || !confirmedMethod(methodRelation, method)
+                if (method == null || !supportedMethod(method)
                         || !hasEvidence(availableEvidence, methodEvidence(method, methodRelation))) {
                     continue;
                 }
-                if (!structuredBypass(methodRelation)) {
+                if (!structuredBypass(report, endpoint, method, methodRelation)) {
                     continue;
                 }
                 Finding finding = finding(endpoint, url, method, methodRelation);
@@ -69,7 +71,8 @@ final class MethodMismatchFindingRule {
                 && collection.get("security-chain") == AnalysisStatus.READY
                 && collection.get("security-method-authorization") != null
                 && collection.get("security-method-authorization") != AnalysisStatus.UNKNOWN
-                && analysis.get("security-endpoint-chain-matching") == AnalysisStatus.READY
+                && analysis.get("security-endpoint-chain-matching") != null
+                && analysis.get("security-endpoint-chain-matching") != AnalysisStatus.UNKNOWN
                 && analysis.get("security-method-authorization-analysis") != null
                 && analysis.get("security-method-authorization-analysis") != AnalysisStatus.UNKNOWN;
     }
@@ -91,12 +94,17 @@ final class MethodMismatchFindingRule {
         Relation matchedBy = matched.get(0);
         Fact chain = chains.get(matchedBy.targetKey());
         if (chain == null || !same(chain.attributes().get("chainKey"), matchedBy.attributes().get("chainKey"))
-                || !same(chain.attributes().get("chainOrder"), matchedBy.attributes().get("chainOrder"))) {
+                || !same(chain.attributes().get("chainOrder"), matchedBy.attributes().get("chainOrder"))
+                || endpoint.evidenceIds().isEmpty() || chain.evidenceIds().isEmpty()
+                || matchedBy.evidenceIds().isEmpty()
+                || !matchedBy.evidenceIds().containsAll(endpoint.evidenceIds())
+                || !matchedBy.evidenceIds().containsAll(chain.evidenceIds())) {
             return null;
         }
         List<Relation> secured = report.relations().stream()
                 .filter(relation -> relation.type() == EdgeType.SECURED_BY)
                 .filter(relation -> relation.confidence() == Confidence.CONFIRMED)
+                .filter(relation -> "AUTHORIZATION".equals(relation.attributes().get("securityKind")))
                 .filter(relation -> "URL".equals(relation.attributes().get("policySource")))
                 .filter(relation -> endpoint.attributes().get("handler").equals(relation.sourceKey()))
                 .filter(relation -> same(chain.attributes().get("chainKey"), relation.attributes().get("chainKey")))
@@ -114,7 +122,16 @@ final class MethodMismatchFindingRule {
                 || !"URL".equals(policy.attributes().get("policySource"))
                 || !same(chain.attributes().get("chainKey"), policy.attributes().get("chainKey"))
                 || !same(chain.attributes().get("chainOrder"), policy.attributes().get("chainOrder"))
-                || !same(policy.attributes().get("policyOrder"), securedBy.attributes().get("policyOrder"))) {
+                || !same(policy.attributes().get("proxyBeanName"), chain.attributes().get("proxyBeanName"))
+                || !same(policy.attributes().get("policyOrder"), securedBy.attributes().get("policyOrder"))
+                || !same(policy.attributes().get("policyKind"), securedBy.attributes().get("policyKind"))
+                || !same(policy.attributes().get("policySource"), securedBy.attributes().get("policySource"))
+                || !same(policy.attributes().get("policyMatcherType"),
+                        securedBy.attributes().get("policyMatcherType"))
+                || endpoint.evidenceIds().isEmpty() || chain.evidenceIds().isEmpty()
+                || policy.evidenceIds().isEmpty() || securedBy.evidenceIds().isEmpty()
+                || !securedBy.evidenceIds().containsAll(endpoint.evidenceIds())
+                || !securedBy.evidenceIds().containsAll(policy.evidenceIds())) {
             return null;
         }
         Set<String> evidenceIds = new TreeSet<>();
@@ -134,17 +151,37 @@ final class MethodMismatchFindingRule {
                 .toList();
     }
 
-    private boolean confirmedMethod(Relation relation, Fact method) {
-        return relation.confidence() == Confidence.CONFIRMED
-                && "CONFIRMED".equals(relation.attributes().get("proxyApplicability"))
-                && !isBlank(method.attributes().get("annotationType"))
+    private boolean supportedMethod(Fact method) {
+        return METHOD_ANNOTATIONS.contains(method.attributes().get("annotationType"))
                 && !isBlank(method.attributes().get("methodSecurityInfrastructure"))
-                && "true".equalsIgnoreCase(method.attributes().get("proxyDetected"));
+                && "true".equalsIgnoreCase(method.attributes().get("proxyDetected"))
+                && METHOD_EXPRESSIONS.contains(method.attributes().get("expressionKind"))
+                && isSingleAuthority(method.attributes().get("requiredAuthority"));
     }
 
-    private boolean structuredBypass(Relation relation) {
-        // 현재 Commit 2는 Self Invocation을 구조화 Relation으로 내보내지 않으므로 기본적으로 미생성
-        return "SELF_INVOCATION".equals(relation.attributes().get("invocationKind"));
+    private boolean structuredBypass(
+            AnalysisReport report,
+            Fact endpoint,
+            Fact method,
+            Relation relation
+    ) {
+        if (relation.confidence() != Confidence.UNKNOWN
+                || !"NOT_APPLICABLE".equals(relation.attributes().get("proxyApplicability"))
+                || !"SELF_INVOCATION".equals(relation.attributes().get("invocationKind"))
+                || !relation.evidenceIds().containsAll(endpoint.evidenceIds())
+                || !relation.evidenceIds().containsAll(method.evidenceIds())) {
+            return false;
+        }
+        return report.evidence().stream().anyMatch(evidence ->
+                EvidenceSource.CODE_PATTERN == evidence.source()
+                        && relation.evidenceIds().contains(evidence.id())
+                        && evidence.location().contains(endpoint.attributes().get("handler"))
+                        && evidence.location().contains(method.attributes().get("handler")));
+    }
+
+    private boolean isSingleAuthority(String authority) {
+        return authority != null && authority.matches("[A-Za-z0-9_.:-]+")
+                && !authority.isBlank();
     }
 
     private Finding finding(Fact endpoint, UrlProtection url, Fact method, Relation methodRelation) {
@@ -159,13 +196,13 @@ final class MethodMismatchFindingRule {
                         methodRelation.attributes().get("invocationKind"))),
                 "METHOD_MISMATCH",
                 "Method Security 보호 불일치",
-                httpMethod + " " + path + " Endpoint의 Method Security 호출 경로가 Self Invocation으로 확인되어 URL 정책("
-                        + policyKind + ")과 실효 Method 보호 경로가 일치하지 않습니다.",
-                Confidence.CONFIRMED,
+                httpMethod + " " + path + " Endpoint에서 Self Invocation 호출 근거가 확인되었습니다. URL 정책("
+                        + policyKind + ")보다 강한 Method Security 선언이 있지만 Proxy 보호 미적용 가능성이 있어 실제 권한 동작 확인이 필요합니다.",
+                Confidence.LIKELY,
                 List.of(),
                 List.of(),
                 List.copyOf(evidenceIds),
-                "Method Security Proxy 경유 호출인지 확인하고, Self Invocation 대신 Spring Bean Proxy를 통한 호출 구조를 점검합니다.");
+                "실행 환경에서 Method Security 적용 여부와 실제 호출 Receiver를 확인합니다.");
     }
 
     private Set<String> methodEvidence(Fact method, Relation relation) {

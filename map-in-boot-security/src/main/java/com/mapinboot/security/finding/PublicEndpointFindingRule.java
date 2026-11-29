@@ -34,7 +34,7 @@ final class PublicEndpointFindingRule {
         for (Fact endpoint : endpoints(report)) {
             Relation matchedBy = matchedBy(report, endpoint);
             Fact chain = matchedBy == null ? null : chains.get(matchedBy.targetKey());
-            if (!matchesChain(matchedBy, chain)) {
+            if (!matchesChain(matchedBy, chain, endpoint)) {
                 continue;
             }
             Fact policy = ChainOrderFindingRule.firstApplicablePolicy(endpoint, chain, policies);
@@ -70,7 +70,8 @@ final class PublicEndpointFindingRule {
         return report != null && report.collectionReport() != null
                 && report.collectionReport().statusByAdapter().get("starter-endpoint-mapping") == AnalysisStatus.READY
                 && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY
-                && report.statusByAdapter().get("security-endpoint-chain-matching") == AnalysisStatus.READY;
+                && report.statusByAdapter().get("security-endpoint-chain-matching") != null
+                && report.statusByAdapter().get("security-endpoint-chain-matching") != AnalysisStatus.UNKNOWN;
     }
 
     private List<Fact> endpoints(AnalysisReport report) {
@@ -98,11 +99,14 @@ final class PublicEndpointFindingRule {
         return relations.size() == 1 ? relations.get(0) : null;
     }
 
-    private boolean matchesChain(Relation relation, Fact chain) {
+    private boolean matchesChain(Relation relation, Fact chain, Fact endpoint) {
         return relation != null && chain != null
                 && same(relation.attributes().get("chainKey"), chain.attributes().get("chainKey"))
                 && same(relation.attributes().get("chainOrder"), chain.attributes().get("chainOrder"))
-                && hasText(chain.attributes().get("proxyBeanName"));
+                && hasText(chain.attributes().get("proxyBeanName"))
+                && !endpoint.evidenceIds().isEmpty() && !chain.evidenceIds().isEmpty()
+                && relation.evidenceIds().containsAll(endpoint.evidenceIds())
+                && relation.evidenceIds().containsAll(chain.evidenceIds());
     }
 
     private boolean matchesPolicy(Fact chain, Fact policy) {

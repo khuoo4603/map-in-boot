@@ -343,6 +343,22 @@ class SecurityRuleEngineTest {
     }
 
     @Test
+    void evaluatesConfirmedPublicEndpointWhenAnUnrelatedEndpointMakesMatchingPartial() {
+        Fact endpoint = endpoint("customers", "/api/customers/search");
+        Fact unrelated = endpoint("unresolved", "/api/{invalid");
+        Fact chain = chain("customers", 1, "/api/**");
+        Fact policy = policy("customers-policy", chain, "PERMIT_ALL", "/api/customers/search", null);
+        Fact objectAuthorization = objectAuthorization("customers", endpoint);
+
+        List<Finding> findings = evaluate(List.of(endpoint, unrelated, chain, policy, objectAuthorization),
+                readyStatuses(), List.of(objectAuthorizationRelation(endpoint, objectAuthorization)));
+
+        Finding finding = findings.stream().filter(item -> "PUBLIC_ENDPOINT".equals(item.ruleId())
+                && item.evidenceIds().contains("endpoint-evidence-customers")).findFirst().orElse(null);
+        assertEquals(Confidence.LIKELY, finding == null ? null : finding.confidence());
+    }
+
+    @Test
     void doesNotCreatePublicEndpointForNormalOrUncertainPolicies() {
         Fact endpoint = endpoint("customers", "/api/customers/search");
         Fact chain = chain("customers", 1, "/api/customers/**");
