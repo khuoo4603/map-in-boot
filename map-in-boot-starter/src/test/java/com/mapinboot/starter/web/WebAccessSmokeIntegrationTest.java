@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Enumeration;
 import java.util.HashSet;
@@ -127,9 +128,12 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/app.css"))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.valueOf("text/css")));
-            mvc.perform(get("/mapinboot/app.js"))
+            MvcResult appJs = mvc.perform(get("/mapinboot/app.js"))
                     .andExpect(status().isOk())
-                    .andExpect(content().contentTypeCompatibleWith(MediaType.valueOf("text/javascript")));
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.valueOf("text/javascript")))
+                    .andReturn();
+            assertTrue(new String(appJs.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8)
+                    .contains("현재 실행 결과와 다른 보존 Snapshot"));
             mvc.perform(get("/mapinboot/spotlight.js"))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.valueOf("text/javascript")))
@@ -980,7 +984,7 @@ class WebAccessSmokeIntegrationTest {
     }
 
     @Test
-    void persistedSnapshotAndCurrentPartialStatusRemainSeparate() throws Exception {
+    void incompatiblePreviousSnapshotIsPreservedButNotReusedForCurrentPartialStatus() throws Exception {
         Path directory = tempDirectory.resolve("partial-snapshots");
         Snapshot previous = previousSnapshot();
         new LocalSnapshotStore(directory, 7, new com.mapinboot.starter.snapshot.SnapshotJsonCodec())
@@ -994,18 +998,27 @@ class WebAccessSmokeIntegrationTest {
                         "mapinboot.web.enabled", "true",
                         "mapinboot.snapshot.directory", directory.toString()))) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
-            await(() -> bootstrap.snapshot() != null || bootstrap.failureCode() != null);
+            await(() -> "PARTIAL".equals(bootstrap.executionPhase())
+                    || "FAILED".equals(bootstrap.executionPhase()));
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
 
             mvc.perform(get("/mapinboot/api/status").with(principal(true)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.analysisStatuses.analyzer").value("PARTIAL"))
                     .andExpect(jsonPath("$.diagnostics[0].summary").value("분석 대상 경로의 일부를 확인하지 못함"))
+                    .andExpect(jsonPath("$.currentSnapshotId").value(bootstrap.snapshot().snapshotId()))
+                    .andExpect(jsonPath("$.currentCapturedAt").value(bootstrap.snapshot().capturedAt().toString()))
+                    .andExpect(jsonPath("$.currentSdkVersion").value(bootstrap.snapshot().sdkVersion()))
+                    .andExpect(jsonPath("$.currentInstanceId").value(bootstrap.snapshot().instanceId()))
                     .andExpect(jsonPath("$.persistedSnapshotPresent").value(true))
-                    .andExpect(jsonPath("$.persistedSnapshotId").value(previous.snapshotId()));
+                    .andExpect(jsonPath("$.persistedSnapshotId").value(bootstrap.persistedSnapshot().snapshotId()))
+                    .andExpect(jsonPath("$.persistedSnapshotSdkVersion").value(bootstrap.snapshot().sdkVersion()))
+                    .andExpect(jsonPath("$.persistedSnapshotInstanceId").value(bootstrap.snapshot().instanceId()));
             mvc.perform(get("/mapinboot/api/snapshot").with(principal(true)))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.snapshotId").value(previous.snapshotId()));
+                    .andExpect(jsonPath("$.snapshotId").value(bootstrap.snapshot().snapshotId()))
+                    .andExpect(jsonPath("$.sdkVersion").value(bootstrap.snapshot().sdkVersion()))
+                    .andExpect(jsonPath("$.instanceId").value(bootstrap.snapshot().instanceId()));
             mvc.perform(get("/mapinboot/test/api/report").with(principal(true)))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
@@ -1016,9 +1029,12 @@ class WebAccessSmokeIntegrationTest {
                     .andExpect(jsonPath("$.diagnostics[0].summary").value("분석 대상 경로의 일부를 확인하지 못함"))
                     .andExpect(jsonPath("$.currentSnapshotPresent").value(true))
                     .andExpect(jsonPath("$.currentSnapshot.snapshotId").value(bootstrap.snapshot().snapshotId()))
+                    .andExpect(jsonPath("$.currentSnapshot.sdkVersion").value(bootstrap.snapshot().sdkVersion()))
                     .andExpect(jsonPath("$.persistedSnapshotPresent").value(true))
-                    .andExpect(jsonPath("$.persistedSnapshot.snapshotId").value(previous.snapshotId()))
-                    .andExpect(jsonPath("$.persistedSnapshot.capturedAt").value(previous.capturedAt().toString()));
+                    .andExpect(jsonPath("$.persistedSnapshot.snapshotId").value(bootstrap.snapshot().snapshotId()))
+                    .andExpect(jsonPath("$.persistedSnapshot.capturedAt")
+                            .value(bootstrap.snapshot().capturedAt().toString()));
+            assertEquals(2, managedFileCount(directory));
         }
     }
 
@@ -1462,8 +1478,8 @@ class WebAccessSmokeIntegrationTest {
                 collection, result.relations(), List.of(evidence), Map.of("analyzer", AnalysisStatus.READY), List.of());
         Snapshot assembled = new SnapshotAssembler(List.of())
                 .assemble(analysis, "partial-host", "previous-instance", "test", com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler.unknown());
-        return new Snapshot(assembled.snapshotId(), Instant.parse("2026-10-30T00:00:00Z"), assembled.schemaVersion(),
-                assembled.sdkVersion(), assembled.serviceId(), assembled.instanceId(), assembled.applicationVersion(),
+        return new Snapshot(assembled.snapshotId(), Instant.now().minus(1, ChronoUnit.DAYS), assembled.schemaVersion(),
+                "0.1.0-SNAPSHOT", assembled.serviceId(), assembled.instanceId(), assembled.applicationVersion(),
                 assembled.graphFingerprint(), assembled.nodes(), assembled.edges(), assembled.evidence(), assembled.findings(),
                 assembled.analysisStatus(), assembled.evidenceDisplayCodes(), assembled.runtimeArchitecture());
     }

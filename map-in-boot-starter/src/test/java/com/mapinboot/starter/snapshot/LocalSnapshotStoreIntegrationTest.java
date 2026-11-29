@@ -12,6 +12,8 @@ import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.snapshot.Snapshot;
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture;
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -111,6 +113,49 @@ class LocalSnapshotStoreIntegrationTest {
         LocalSnapshotStore firstPartialStore = new LocalSnapshotStore(firstPartialDirectory, 7, new SnapshotJsonCodec());
         assertEquals(partial.snapshotId(), firstPartialStore.save(partial, false).orElseThrow().snapshotId());
         assertEquals(1, fileCount(firstPartialDirectory));
+    }
+
+    @Test
+    void partialResultDoesNotReuseSnapshotFromAnotherSdkVersion() throws Exception {
+        LocalSnapshotStore store = store(new SnapshotJsonCodec(), 7);
+        Instant capturedAt = Instant.now();
+        Snapshot previous = withSdkVersion(snapshot(
+                capturedAt.minus(1, ChronoUnit.DAYS), AnalysisStatus.READY, "/previous"), "0.1.0-SNAPSHOT");
+        Snapshot current = withSdkVersion(snapshot(
+                capturedAt, AnalysisStatus.PARTIAL, "/current"), "0.1.2-SNAPSHOT");
+
+        store.save(previous, true);
+        Snapshot persisted = store.save(current, false).orElseThrow();
+
+        assertEquals(current.snapshotId(), persisted.snapshotId());
+        assertEquals(current.snapshotId(), store.loadLatest("service").orElseThrow().snapshotId());
+        assertEquals(2, managedFiles().size());
+        assertTrue(managedFiles().stream().anyMatch(path -> {
+            try {
+                return Files.readString(path).contains(previous.snapshotId());
+            } catch (Exception exception) {
+                throw new AssertionError(exception);
+            }
+        }));
+    }
+
+    @Test
+    void partialResultDoesNotReuseSnapshotFromAnotherRuntime() throws Exception {
+        LocalSnapshotStore store = store(new SnapshotJsonCodec(), 7);
+        Instant capturedAt = Instant.now();
+        Snapshot previous = withRuntimeServer(
+                snapshot(capturedAt.minus(1, ChronoUnit.DAYS), AnalysisStatus.READY, "/previous"),
+                "MOCK", "org.springframework.mock.web.MockServletContext");
+        Snapshot current = withRuntimeServer(
+                snapshot(capturedAt, AnalysisStatus.PARTIAL, "/current"),
+                "TOMCAT", "org.apache.catalina.core.StandardContext");
+
+        store.save(previous, true);
+        Snapshot persisted = store.save(current, false).orElseThrow();
+
+        assertEquals(current.snapshotId(), persisted.snapshotId());
+        assertEquals(current.snapshotId(), store.loadLatest("service").orElseThrow().snapshotId());
+        assertEquals(2, managedFiles().size());
     }
 
     @Test
@@ -254,6 +299,28 @@ class LocalSnapshotStoreIntegrationTest {
                 snapshot.serviceId(), snapshot.instanceId(), applicationVersion, snapshot.graphFingerprint(),
                 snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
                 snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
+    }
+
+    private Snapshot withSdkVersion(Snapshot snapshot, String sdkVersion) {
+        return new Snapshot(snapshot.snapshotId(), snapshot.capturedAt(), snapshot.schemaVersion(), sdkVersion,
+                snapshot.serviceId(), snapshot.instanceId(), snapshot.applicationVersion(), snapshot.graphFingerprint(),
+                snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
+                snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
+    }
+
+    private Snapshot withRuntimeServer(Snapshot snapshot, String serverKind, String serverClassName) {
+        RuntimeArchitecture current = snapshot.runtimeArchitecture();
+        RuntimeArchitecture.RuntimeEnvironment environment = new RuntimeArchitecture.RuntimeEnvironment(
+                RuntimeArchitecture.WebApplicationType.SERVLET, serverKind, serverClassName,
+                RuntimeArchitecture.DeploymentMode.EMBEDDED, Map.of());
+        RuntimeArchitecture changed = new RuntimeArchitecture(environment, current.components(),
+                current.relationships(), current.coverage(), current.evidence(), "pending");
+        changed = new RuntimeArchitecture(changed.environment(), changed.components(), changed.relationships(),
+                changed.coverage(), changed.evidence(), RuntimeArchitectureAssembler.fingerprint(changed));
+        return new Snapshot(snapshot.snapshotId(), snapshot.capturedAt(), snapshot.schemaVersion(), snapshot.sdkVersion(),
+                snapshot.serviceId(), snapshot.instanceId(), snapshot.applicationVersion(), snapshot.graphFingerprint(),
+                snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
+                snapshot.evidenceDisplayCodes(), changed);
     }
 
     private Snapshot withEvidenceSummary(Snapshot snapshot, String summary) {

@@ -229,6 +229,22 @@ class ObjectAuthorizationAnalysisTest {
     }
 
     @Test
+    void keepsUnrelatedBusinessBranchesAndStringFormattingOutsideObjectAuthorizationPartial() {
+        try (AnnotationConfigApplicationContext context = context(AuthorizationNoiseConfiguration.class)) {
+            CollectionReport collection = new CollectionProvider().execute(
+                    new CollectionContext(context, "authorization-noise", "instance"),
+                    List.of(new EndpointMappingCollectorAdapter(), new ObjectAuthorizationCollectorAdapter()));
+
+            assertEquals(com.mapinboot.core.common.status.AnalysisStatus.READY,
+                    collection.statusByAdapter().get("security-object-authorization"),
+                    () -> collection.diagnostics().toString());
+            assertTrue(collection.facts().stream().anyMatch(fact ->
+                    "OBJECT_AUTHORIZATION".equals(fact.type())
+                            && "OWNER_MATCH_WITH_DENY".equals(fact.attributes().get("checkKind"))));
+        }
+    }
+
+    @Test
     void followsConcreteServiceAndRepositoryOwnershipCheck() {
         try (AnnotationConfigApplicationContext context = context(InterClassConfiguration.class)) {
             CollectionReport collection = new CollectionProvider().execute(
@@ -427,6 +443,20 @@ class ObjectAuthorizationAnalysisTest {
         @Bean
         PathBoundaryController pathBoundaryController() {
             return new PathBoundaryController(new BoundaryRepository(), new BoundaryAuditService());
+        }
+
+        @Bean
+        RequestMappingHandlerMapping requestMappingHandlerMapping() {
+            return new RequestMappingHandlerMapping();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class AuthorizationNoiseConfiguration {
+
+        @Bean
+        AuthorizationNoiseController authorizationNoiseController() {
+            return new AuthorizationNoiseController(new BoundaryRepository());
         }
 
         @Bean
@@ -897,6 +927,37 @@ class ObjectAuthorizationAnalysisTest {
                 return ResponseEntity.notFound().build();
             }
             if (id.startsWith("checked") && !account.getOwnerId().equals(jwt.getSubject())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
+            return ResponseEntity.ok(account);
+        }
+    }
+
+    @RestController
+    static class AuthorizationNoiseController {
+        private final BoundaryRepository repository;
+
+        AuthorizationNoiseController(BoundaryRepository repository) {
+            this.repository = repository;
+        }
+
+        @GetMapping("/authorization-noise/{id}")
+        @RequiresObjectAuthorization(
+                kind = "OWNER", resourceType = Account.class, principalSource = "JWT_SUBJECT")
+        ResponseEntity<?> read(@PathVariable String id, Jwt jwt) {
+            if (id.isBlank()) {
+                String ignored = "empty-" + id;
+            }
+            try {
+                Integer.parseInt("not-a-number");
+            } catch (NumberFormatException ignored) {
+                String message = "invalid-" + id;
+            }
+            Account account = repository.findById(id).orElse(null);
+            if (account == null) {
+                return ResponseEntity.notFound().build();
+            }
+            if (!account.getOwnerId().equals(jwt.getSubject())) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
             }
             return ResponseEntity.ok(account);

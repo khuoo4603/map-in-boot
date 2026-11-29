@@ -453,6 +453,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
     private enum ValueKind {
         UNKNOWN,
         INPUT,
+        FIELD,
         JWT,
         AUTHENTICATION,
         HEADER,
@@ -482,6 +483,10 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
         private static Value input() {
             return new Value(ValueKind.INPUT, null, null, null, null, null, null);
+        }
+
+        private static Value field(String name) {
+            return new Value(ValueKind.FIELD, null, name, null, null, null, null);
         }
 
         private static Value jwt() {
@@ -570,6 +575,12 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
     ) {
     }
 
+    private record TryCatchBlock(Label start, Label end) {
+    }
+
+    private record ConditionalBranch(Label target, int eventIndex) {
+    }
+
     private final class BytecodeAnalyzer {
         private final Class<?> targetClass;
         private final Class<?> requiredResourceType;
@@ -651,6 +662,9 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             private final Set<String> protectedResourceAccesses = new LinkedHashSet<>();
             private final Set<String> returnedResourceIdentities = new LinkedHashSet<>();
             private final Map<Label, Integer> labels = new HashMap<>();
+            private final Set<Integer> authorizationEvents = new HashSet<>();
+            private final List<TryCatchBlock> tryCatchBlocks = new ArrayList<>();
+            private final List<ConditionalBranch> conditionalBranches = new ArrayList<>();
             private boolean found;
             private boolean uncertain;
             private boolean denialConstructed;
@@ -702,7 +716,19 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 List<Check> pathChecks = new ArrayList<>(localChecks);
                 pathChecks.addAll(nestedPathChecks);
                 boolean effectiveDenial = instructions.stream().anyMatch(Instruction::denial);
-                return new ScanOutcome(true, uncertain || (denialConstructed && !effectiveDenial),
+                boolean relatedException = tryCatchBlocks.stream().anyMatch(block -> {
+                    Integer start = labels.get(block.start());
+                    Integer end = labels.get(block.end());
+                    return start != null && end != null && authorizationEvents.stream()
+                            .anyMatch(event -> event >= start && event < end);
+                });
+                boolean relatedBranch = conditionalBranches.stream().anyMatch(branch -> {
+                    Integer target = labels.get(branch.target());
+                    return target != null && authorizationEvents.stream()
+                            .anyMatch(event -> event > branch.eventIndex() && event < target);
+                });
+                return new ScanOutcome(true, uncertain || relatedException || relatedBranch
+                        || (denialConstructed && !effectiveDenial),
                         checks, pathChecks, accessedTypes, accessLocations, protectedAccessTypes,
                         protectedResourceAccesses, returnedResourceIdentities);
             }
@@ -818,7 +844,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                             && HTTP_STATUS.equals(owner) && "FORBIDDEN".equals(name);
                     if (opcode == Opcodes.GETFIELD) {
                         popValue();
-                        stack.push(Value.other());
+                        stack.push(Value.field(name));
                     } else if (opcode == Opcodes.GETSTATIC) {
                         stack.push(denial ? Value.forbidden() : Value.other());
                     } else if (opcode == Opcodes.PUTFIELD) {
@@ -841,6 +867,11 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     recordAccess(receiver);
                     boolean resourceUse = isResourceValue(receiver)
                             || arguments.stream().anyMatch(this::isResourceValue);
+                    boolean authorizationValueUse = isAuthorizationValue(receiver)
+                            || arguments.stream().anyMatch(this::isAuthorizationValue);
+                    if (resourceUse || authorizationValueUse) {
+                        authorizationEvents.add(instructions.size());
+                    }
                     boolean helperCall = isHelperCall(owner, name, descriptor, opcode, receiver)
                             && !isOwnerGetter(name, descriptor);
                     if (!helperCall && isUnresolvedResourceCall(owner, name, descriptor)) {
@@ -858,6 +889,9 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                         uncertain = true;
                     }
                     denialConstructed |= isForbiddenStatusCall(owner, name, arguments);
+                    if (isAccessDeniedConstructor(owner, name) || isForbiddenStatusCall(owner, name, arguments)) {
+                        authorizationEvents.add(instructions.size());
+                    }
                     addInstruction(opcode, null, false, false);
 
                     String returnedResourceIdentity = null;
@@ -925,8 +959,12 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 @Override
                 public void visitInvokeDynamicInsn(String name, String descriptor,
                                                     Handle bootstrapMethodHandle, Object... bootstrapMethodArguments) {
-                    arguments(descriptor).forEach(UsageMethodVisitor.this::recordAccess);
-                    uncertain = true;
+                    List<Value> arguments = arguments(descriptor);
+                    arguments.forEach(UsageMethodVisitor.this::recordAccess);
+                    if (arguments.stream().anyMatch(this::isAuthorizationValue)) {
+                        uncertain = true;
+                        authorizationEvents.add(instructions.size());
+                    }
                     addInstruction(Opcodes.INVOKEDYNAMIC, null, false, false);
                     if (!Type.VOID_TYPE.equals(Type.getReturnType(descriptor))) {
                         stack.push(Value.unknown());
@@ -943,8 +981,13 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                         popValue();
                         condition = popValue();
                     }
-                    if (condition.kind() == ValueKind.UNKNOWN || condition.kind() == ValueKind.OTHER) {
+                    if ((condition.kind() == ValueKind.UNKNOWN || condition.kind() == ValueKind.OTHER
+                            || condition.kind() == ValueKind.FIELD)
+                            && isAuthorizationValue(condition)) {
                         uncertain = true;
+                        authorizationEvents.add(instructions.size());
+                    } else if (condition.kind() == ValueKind.UNKNOWN || condition.kind() == ValueKind.OTHER) {
+                        conditionalBranches.add(new ConditionalBranch(label, instructions.size()));
                     }
                     int current = addInstruction(opcode, label, false, false);
                     if ((opcode == Opcodes.IFEQ || opcode == Opcodes.IFNE)
@@ -1051,7 +1094,13 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
                 @Override
                 public void visitTryCatchBlock(Label start, Label end, Label handler, String type) {
-                    uncertain = true;
+                    tryCatchBlocks.add(new TryCatchBlock(start, end));
+                }
+
+                private boolean isAuthorizationValue(Value value) {
+                    return value != null && (value.resourceType() != null || Set.of(ValueKind.JWT,
+                            ValueKind.AUTHENTICATION, ValueKind.HEADER, ValueKind.SUBJECT, ValueKind.FIELD,
+                            ValueKind.CHECK, ValueKind.FORBIDDEN).contains(value.kind()));
                 }
 
                 private Value returnValue(

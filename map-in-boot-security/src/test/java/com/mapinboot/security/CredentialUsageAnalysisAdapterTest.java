@@ -124,6 +124,21 @@ class CredentialUsageAnalysisAdapterTest {
     }
 
     @Test
+    void preservesInjectedReceiverAndJwtParameterAcrossUnrelatedBranch() {
+        Fact endpoint = endpoint("branch-service-path", BranchedCredentialControllerFixture.class,
+                "handle", Jwt.class, boolean.class);
+        Fact jwtRead = usage("branch-service-path-read", "JWT_USAGE", "READ",
+                location(CredentialServiceFixture.class, "read", Jwt.class),
+                "org.springframework.security.oauth2.jwt.Jwt", "getSubject", "()Ljava/lang/String;", 0);
+
+        AnalysisReport report = execute(List.of(endpoint, jwtRead));
+
+        assertTrue(report.relations().stream().anyMatch(relation ->
+                relation.type() == EdgeType.READS_SECURITY_DATA
+                        && relation.targetKey().equals(jwtRead.subjectKey())));
+    }
+
+    @Test
     void followsJwtParameterThroughInjectedServiceReceiver() {
         Fact endpoint = endpoint("service-path", CredentialControllerFixture.class, "handle", Jwt.class);
         Fact jwtRead = usage("service-path-read", "JWT_USAGE", "READ",
@@ -186,6 +201,40 @@ class CredentialUsageAnalysisAdapterTest {
                         && relation.targetKey().equals(jwtRead.subjectKey())));
         assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
                 diagnostic.summary().contains("Receiver") || diagnostic.summary().contains("경로")));
+    }
+
+    @Test
+    void doesNotMarkUnrelatedAbstractMethodAsCredentialPathUnknown() {
+        Fact endpoint = endpoint("unrelated-abstract-method", UnrelatedRepositoryControllerFixture.class, "handle");
+        Fact jwtRead = usage("unrelated-abstract-method-read", "JWT_USAGE", "READ",
+                location(CredentialServiceFixture.class, "read", Jwt.class),
+                "org.springframework.security.oauth2.jwt.Jwt", "getSubject", "()Ljava/lang/String;", 0);
+
+        AnalysisReport report = execute(List.of(endpoint, jwtRead));
+
+        assertEquals(AnalysisStatus.READY, status(report));
+        assertTrue(report.relations().isEmpty());
+        assertTrue(report.diagnostics().isEmpty());
+    }
+
+    @Test
+    void reportsOneUncertainPathDiagnosticForDuplicateHandlerMappings() {
+        Fact firstEndpoint = endpoint("duplicate-handler-one", UnrelatedCredentialControllerFixture.class,
+                "handle", Jwt.class);
+        Fact secondEndpoint = endpoint("duplicate-handler-two", UnrelatedCredentialControllerFixture.class,
+                "handle", Jwt.class);
+        Fact jwtRead = usage("duplicate-handler-read", "JWT_USAGE", "READ",
+                location(CredentialServiceFixture.class, "read", Jwt.class),
+                "org.springframework.security.oauth2.jwt.Jwt", "getSubject", "()Ljava/lang/String;", 0);
+
+        AnalysisReport report = execute(List.of(firstEndpoint, secondEndpoint, jwtRead));
+
+        List<String> pathDiagnostics = report.diagnostics().stream()
+                .map(diagnostic -> diagnostic.summary())
+                .filter(summary -> summary.contains("호출 경로") || summary.contains("호출 Receiver"))
+                .toList();
+        assertEquals(1, pathDiagnostics.size(), report.diagnostics()::toString);
+        assertTrue(pathDiagnostics.get(0).contains(UnrelatedCredentialControllerFixture.class.getSimpleName()));
     }
 
     @Test
@@ -703,6 +752,20 @@ class CredentialUsageAnalysisAdapterTest {
         }
     }
 
+    static class BranchedCredentialControllerFixture {
+        private final CredentialServiceFixture service = new CredentialServiceFixture();
+
+        public String handle(Jwt jwt, boolean condition) {
+            if (condition) {
+                audit();
+            }
+            return service.read(jwt);
+        }
+
+        private void audit() {
+        }
+    }
+
     static class UnrelatedCredentialControllerFixture {
         private final CredentialServiceFixture service = new CredentialServiceFixture();
         private final Jwt cached = null;
@@ -710,6 +773,22 @@ class CredentialUsageAnalysisAdapterTest {
         public String handle(Jwt jwt) {
             return service.read(cached);
         }
+    }
+
+    static class UnrelatedRepositoryControllerFixture {
+        private final ProjectRepositoryFixture repository = new ProjectRepositoryFixture() {
+            @Override
+            public void findProjectsForUpdate() {
+            }
+        };
+
+        public void handle() {
+            repository.findProjectsForUpdate();
+        }
+    }
+
+    interface ProjectRepositoryFixture {
+        void findProjectsForUpdate();
     }
 
     static class ReturnedCredentialControllerFixture {

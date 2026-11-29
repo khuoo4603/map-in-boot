@@ -63,11 +63,18 @@ public class StatusController {
             boolean persistedSnapshotPresent,
             String persistedSnapshotId,
             Instant persistedCapturedAt,
-            String errorCode
+            String errorCode,
+            String currentSnapshotId,
+            Instant currentCapturedAt,
+            String currentSdkVersion,
+            String currentInstanceId,
+            String persistedSnapshotSdkVersion,
+            String persistedSnapshotInstanceId
     ) {
         static StatusResponse from(MapInBootBootstrap bootstrap) {
             CollectionReport collection = bootstrap.collectionReport();
             AnalysisReport analysis = bootstrap.analysisReport();
+            Snapshot current = bootstrap.snapshot();
             Snapshot persisted = bootstrap.persistedSnapshot();
             List<DiagnosticResponse> diagnostics = new ArrayList<>();
             if (collection != null) {
@@ -85,7 +92,13 @@ public class StatusController {
                     persisted != null,
                     persisted == null ? null : persisted.snapshotId(),
                     persisted == null ? null : persisted.capturedAt(),
-                    bootstrap.failureCode());
+                    bootstrap.failureCode(),
+                    current == null ? null : current.snapshotId(),
+                    current == null ? null : current.capturedAt(),
+                    current == null ? null : current.sdkVersion(),
+                    current == null ? null : current.instanceId(),
+                    persisted == null ? null : persisted.sdkVersion(),
+                    persisted == null ? null : persisted.instanceId());
         }
 
         public static List<DiagnosticResponse> toDiagnostics(List<AdapterDiagnostic> diagnostics) {

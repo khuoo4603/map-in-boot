@@ -122,7 +122,8 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                 }
                 if (path.kind() == PathKind.UNKNOWN) {
                     partial = true;
-                    diagnostics.add(diagnostic("인증정보 호출 Receiver 또는 호출 경로 확인 불가"));
+                    diagnostics.add(diagnostic("인증정보 호출 Receiver 또는 호출 경로 확인 불가: "
+                            + path.uncertainty()));
                     continue;
                 }
                 Set<String> evidenceIds = validEvidence(fact, evidenceById, diagnostics);
@@ -151,8 +152,9 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         List<Relation> relations = relationData.values().stream()
                 .map(data -> data.relation(context.serviceId(), idGenerator))
                 .toList();
+        List<AdapterDiagnostic> uniqueDiagnostics = List.copyOf(new LinkedHashSet<>(diagnostics));
         return result(relations, partial ? AnalysisStatus.PARTIAL : AnalysisStatus.READY,
-                diagnostics, List.copyOf(additionalEvidence.values()));
+                uniqueDiagnostics, List.copyOf(additionalEvidence.values()));
     }
 
     @Override
@@ -266,17 +268,19 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         }
         ScanResult scan = scan(sourceLocation, scanCache);
         if (!scan.available() || !scan.found()) {
-            return PathResult.unknown();
+            return PathResult.unknown(sourceLocation.value() + " (Authority 바이트코드 조회 불가)");
         }
         MethodCall mappingCall = scan.calls().stream()
                 .filter(call -> matchesFact(call, authority))
                 .findFirst()
                 .orElse(null);
         if (mappingCall == null) {
-            return scan.uncertain() ? PathResult.unknown() : PathResult.none();
+            return scan.uncertain()
+                    ? PathResult.unknown(sourceLocation.value() + " (Authority 입력 위치 확인 불가)")
+                    : PathResult.none();
         }
         if (mappingCall.argumentsUncertain()) {
-            return PathResult.unknown();
+            return PathResult.unknown(sourceLocation.value() + " (Authority 입력 값 확인 불가)");
         }
         if (!argumentContainsSource(mappingCall, source)) {
             return PathResult.none();
@@ -305,11 +309,11 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         Set<String> roots = new LinkedHashSet<>();
         roots.add(applicationRoot(start.className()));
         roots.add(applicationRoot(target.className()));
-        Set<Integer> targetReceiverParameters = targetReceiverParameters(target, usage, scanCache);
+        TargetParameters targetParameters = targetReceiverParameters(target, usage, scanCache);
         Deque<PathNode> pending = new ArrayDeque<>();
         pending.add(new PathNode(start, 0, null, parameterOrigins(start)));
         Set<PathStateKey> visited = new LinkedHashSet<>();
-        boolean unknown = false;
+        Set<String> unknownReasons = new LinkedHashSet<>();
         PathResult confirmed = null;
 
         while (!pending.isEmpty()) {
@@ -319,15 +323,20 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             }
             ScanResult scan = scan(current.location(), scanCache);
             if (!scan.available() || !scan.found()) {
-                unknown = true;
+                if (!scan.available() || hasCredentialArgument(current, start, usage)) {
+                    String reason = scan.available() ? "메서드 구현 확인 불가" : "바이트코드 조회 불가";
+                    unknownReasons.add(current.location().value() + " -> " + target.value()
+                            + " (" + reason + ")");
+                }
                 continue;
             }
             for (MethodCall call : scan.calls()) {
                 String ownerClass = call.owner().replace('/', '.');
                 if (targetCall(call, ownerClass, target)) {
-                    if (receiverAllowed(call, current, target, start)
-                            && targetArgumentsAllowed(call, current, start, target, usage,
-                            targetReceiverParameters)) {
+                    boolean receiverConfirmed = receiverAllowed(call, current, target, start);
+                    boolean sourceConfirmed = receiverConfirmed && targetArgumentsAllowed(
+                            call, current, start, target, usage, targetParameters);
+                    if (sourceConfirmed) {
                         String location = current.firstCallLocation() == null
                                 ? current.location().value() : current.firstCallLocation();
                         PathResult candidate = PathResult.callPath(location);
@@ -335,14 +344,28 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                             confirmed = candidate;
                         }
                     } else {
-                        unknown = true;
+                        String reason = receiverConfirmed
+                                ? "인증정보 Argument 흐름 확인 불가" : "호출 Receiver 확인 불가";
+                        unknownReasons.add(current.location().value() + " -> " + target.value()
+                                + " (" + reason + ")");
                     }
                     continue;
                 }
-                if (current.depth() >= MAX_CALL_DEPTH || !isApplicationClass(ownerClass, roots)) {
+                if (!isApplicationClass(ownerClass, roots)) {
                     continue;
                 }
                 if (!receiverCanTraverse(call, current.location().className())) {
+                    if (carriesSecurityParameter(call, current, start)) {
+                        unknownReasons.add(current.location().value() + " -> " + ownerClass + "#" + call.name()
+                                + " (호출 Receiver 또는 다음 경로 확인 불가)");
+                    }
+                    continue;
+                }
+                if (current.depth() >= MAX_CALL_DEPTH) {
+                    if (carriesSecurityParameter(call, current, start)) {
+                        unknownReasons.add(current.location().value() + " -> " + ownerClass + "#" + call.name()
+                                + " (호출 경로 깊이 제한)");
+                    }
                     continue;
                 }
                 Map<Integer, Integer> parameterOrigins = forwardedParameters(call, current.parameterOrigins());
@@ -355,27 +378,60 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             }
         }
 
-        PathResult result = confirmed != null
-                ? confirmed : (unknown ? PathResult.unknown() : PathResult.none());
+        PathResult result = confirmed != null ? confirmed
+                : unknownReasons.isEmpty() ? PathResult.none()
+                : PathResult.unknown(String.join("; ", unknownReasons));
         pathCache.put(key, result);
         return result;
     }
 
-    private Set<Integer> targetReceiverParameters(
+    // 시작 메서드의 인증정보 인자 전달 여부 확인
+    private boolean hasCredentialArgument(PathNode current, MethodLocation start, Fact usage) {
+        Type[] currentParameters = Type.getArgumentTypes(current.location().descriptor());
+        Type[] startParameters = Type.getArgumentTypes(start.descriptor());
+        String targetOwner = usage.attributes().get("apiOwner");
+        if (isBlank(targetOwner)) {
+            return false;
+        }
+
+        for (Map.Entry<Integer, Integer> origin : current.parameterOrigins().entrySet()) {
+            int currentIndex = origin.getKey();
+            int startIndex = origin.getValue();
+            if (currentIndex >= currentParameters.length || startIndex >= startParameters.length) {
+                continue;
+            }
+            String sourceType = startParameters[startIndex].getClassName();
+            if (isSecurityDataType(sourceType)
+                    && (isSecurityDataType(targetOwner) || relatedTypes(sourceType, targetOwner.replace('/', '.')))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean carriesSecurityParameter(MethodCall call, PathNode current, MethodLocation start) {
+        Type[] startParameters = Type.getArgumentTypes(start.descriptor());
+        return forwardedParameters(call, current.parameterOrigins()).values().stream()
+                .anyMatch(index -> index < startParameters.length
+                        && isSecurityDataType(startParameters[index].getClassName()));
+    }
+
+    private TargetParameters targetReceiverParameters(
             MethodLocation target,
             Fact usage,
             Map<MethodLocation, ScanResult> scanCache
     ) {
         ScanResult scan = scan(target, scanCache);
         if (!scan.available() || !scan.found()) {
-            return Set.of();
+            return new TargetParameters(false, Set.of());
         }
-        return scan.calls().stream()
+        Set<Integer> receiverParameters = scan.calls().stream()
                 .filter(call -> matchesFact(call, usage))
                 .flatMap(call -> call.receiverOrigins().stream())
                 .map(Origin::parameterIndex)
                 .filter(index -> index >= 0)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return new TargetParameters(true, receiverParameters);
     }
 
     private boolean targetArgumentsAllowed(
@@ -384,14 +440,17 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             MethodLocation start,
             MethodLocation target,
             Fact usage,
-            Set<Integer> targetReceiverParameters
+            TargetParameters targetParameters
     ) {
-        if (targetReceiverParameters.isEmpty()) {
+        if (!targetParameters.confirmed()) {
+            return false;
+        }
+        if (targetParameters.receiverParameterIndexes().isEmpty()) {
             return true;
         }
         Map<Integer, Integer> forwarded = forwardedParameters(call, current.parameterOrigins());
         String sourceOwner = usage.attributes().get("apiOwner");
-        for (int targetParameter : targetReceiverParameters) {
+        for (int targetParameter : targetParameters.receiverParameterIndexes()) {
             Integer sourceParameter = forwarded.get(targetParameter);
             Class<?> sourceType = sourceParameter == null ? null : parameterType(start, sourceParameter);
             Class<?> targetType = parameterType(target, targetParameter);
@@ -1124,21 +1183,21 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     private record PathKey(MethodLocation start, MethodLocation target, String usageKey) {
     }
 
-    private record PathResult(PathKind kind, String location) {
+    private record PathResult(PathKind kind, String location, String uncertainty) {
         private static PathResult direct() {
-            return new PathResult(PathKind.DIRECT, null);
+            return new PathResult(PathKind.DIRECT, null, null);
         }
 
         private static PathResult callPath(String location) {
-            return new PathResult(PathKind.CALL_PATH, location);
+            return new PathResult(PathKind.CALL_PATH, location, null);
         }
 
         private static PathResult none() {
-            return new PathResult(PathKind.NONE, null);
+            return new PathResult(PathKind.NONE, null, null);
         }
 
-        private static PathResult unknown() {
-            return new PathResult(PathKind.UNKNOWN, null);
+        private static PathResult unknown(String uncertainty) {
+            return new PathResult(PathKind.UNKNOWN, null, uncertainty);
         }
     }
 
@@ -1152,6 +1211,12 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     private record PathStateKey(MethodLocation location, Map<Integer, Integer> parameterOrigins) {
         private PathStateKey {
             parameterOrigins = Map.copyOf(parameterOrigins);
+        }
+    }
+
+    private record TargetParameters(boolean confirmed, Set<Integer> receiverParameterIndexes) {
+        private TargetParameters {
+            receiverParameterIndexes = Set.copyOf(receiverParameterIndexes);
         }
     }
 
@@ -1325,6 +1390,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             private final Map<Integer, StackValue> locals = new LinkedHashMap<>();
             private final Set<Label> controlFlowTargets = new LinkedHashSet<>();
             private final Set<Label> exceptionHandlers = new LinkedHashSet<>();
+        private final Map<Label, List<Map<Integer, StackValue>>> incomingLocals = new HashMap<>();
             private final String methodDescriptor;
             private int globalOccurrence;
             private int securityOccurrence;
@@ -1360,6 +1426,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                 } else if (opcode >= Opcodes.ILOAD && opcode <= Opcodes.DLOAD) {
                     stack.push(StackValue.other());
                 } else {
+                    stack.clear();
                     markUncertain();
                 }
             }
@@ -1463,7 +1530,10 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                     }
                     case Opcodes.NOP -> {
                     }
-                    default -> markUncertain();
+                    default -> {
+                        stack.clear();
+                        markUncertain();
+                    }
                 }
             }
 
@@ -1478,6 +1548,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                     popValue();
                     stack.push(StackValue.other());
                 } else {
+                    stack.clear();
                     markUncertain();
                 }
             }
@@ -1498,10 +1569,8 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             @Override
             public void visitJumpInsn(int opcode, Label label) {
                 controlFlowTargets.add(label);
+                incomingLocals.computeIfAbsent(label, ignored -> new ArrayList<>()).add(Map.copyOf(locals));
                 stack.clear();
-                if (opcode == Opcodes.GOTO || opcode == Opcodes.JSR) {
-                    locals.clear();
-                }
                 markUncertain();
             }
 
@@ -1509,8 +1578,11 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             public void visitLookupSwitchInsn(Label defaultHandler, int[] keys, Label... labels) {
                 controlFlowTargets.add(defaultHandler);
                 controlFlowTargets.addAll(Arrays.asList(labels));
+                Map<Integer, StackValue> localState = Map.copyOf(locals);
+                incomingLocals.computeIfAbsent(defaultHandler, ignored -> new ArrayList<>()).add(localState);
+                Arrays.stream(labels).forEach(label -> incomingLocals.computeIfAbsent(label,
+                        ignored -> new ArrayList<>()).add(localState));
                 stack.clear();
-                locals.clear();
                 markUncertain();
             }
 
@@ -1518,8 +1590,11 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             public void visitTableSwitchInsn(int min, int max, Label defaultHandler, Label... labels) {
                 controlFlowTargets.add(defaultHandler);
                 controlFlowTargets.addAll(Arrays.asList(labels));
+                Map<Integer, StackValue> localState = Map.copyOf(locals);
+                incomingLocals.computeIfAbsent(defaultHandler, ignored -> new ArrayList<>()).add(localState);
+                Arrays.stream(labels).forEach(label -> incomingLocals.computeIfAbsent(label,
+                        ignored -> new ArrayList<>()).add(localState));
                 stack.clear();
-                locals.clear();
                 markUncertain();
             }
 
@@ -1532,10 +1607,27 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             public void visitLabel(Label label) {
                 if (exceptionHandlers.contains(label)) {
                     markUncertain();
+                    stack.clear();
                     stack.push(StackValue.unknown());
                 } else if (controlFlowTargets.contains(label)) {
                     stack.clear();
-                    locals.clear();
+                    mergeLocalState(label);
+                }
+            }
+
+            private void mergeLocalState(Label label) {
+                List<Map<Integer, StackValue>> states = incomingLocals.getOrDefault(label, List.of());
+                if (states.isEmpty()) return;
+                List<Map<Integer, StackValue>> candidates = new ArrayList<>(states);
+                candidates.add(Map.copyOf(locals));
+                Set<Integer> variables = new LinkedHashSet<>();
+                candidates.forEach(state -> variables.addAll(state.keySet()));
+                locals.clear();
+                for (int variable : variables) {
+                    StackValue value = candidates.get(0).get(variable);
+                    boolean consistent = value != null && candidates.stream()
+                            .allMatch(state -> value.equals(state.get(variable)));
+                    locals.put(variable, consistent ? value : StackValue.unknown());
                 }
             }
 
@@ -1563,8 +1655,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
             private void markUncertain() {
                 uncertain = true;
-                stack.clear();
-                locals.clear();
                 MethodBytecodeVisitor.this.uncertain = true;
             }
         }

@@ -4,7 +4,7 @@ plugins {
     id 'base'
 }
 
-def sdkVersion = providers.gradleProperty('releaseVersion').getOrElse('0.1.1-SNAPSHOT')
+def sdkVersion = providers.gradleProperty('releaseVersion').getOrElse('0.1.2-SNAPSHOT')
 def semverPattern = ~/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
 
 if (!(sdkVersion ==~ semverPattern)) {
@@ -34,7 +34,7 @@ if (centralBundleRequested && (!project.hasProperty('releaseVersion') || sdkVers
 
 allprojects {
     group = 'com.mapinboot'
-    version = '0.1.1-SNAPSHOT'
+    version = '0.1.2-SNAPSHOT'
 
     repositories {
         if (demoSdkMode == 'local') {

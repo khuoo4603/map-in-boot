@@ -315,12 +315,19 @@
     if (!transition) return null;
     const pending = [graphEdges, graphNodes, graphFlowProjection].filter(Boolean);
     const paths = [];
+    const timelineLines = [];
     while (pending.length) {
       const element = pending.shift();
       if (element.tagName === "path") paths.push(element);
+      if (element.tagName === "line" && element.getAttribute("data-source-item-id")) timelineLines.push(element);
       pending.push(...Array.from(element.children || []));
     }
     const displayModel = state.layout && state.layout.plan && state.layout.plan.displayModel;
+    if (transition.kind === "internal") {
+      const line = timelineLines.find((item) => item.getAttribute("data-source-item-id") === transition.sourceItemId
+        && item.getAttribute("data-target-item-id") === transition.targetItemId);
+      return line && typeof line.getTotalLength === "function" && typeof line.getPointAtLength === "function" ? line : null;
+    }
     if (transition.kind !== "display") return null;
     const routing = state.layout && state.layout.plan && state.layout.plan.overviewRouting;
     const relationIds = transition.relationIds || [transition.relationId];
@@ -376,10 +383,6 @@
     let point = path && requestFlowClient && requestFlowClient.pathPointAt
       ? requestFlowClient.pathPointAt(path, currentState.progress, transition.length,
         requestFlowDot && requestFlowDot.parentNode) : null;
-    if (currentState.phase === "EDGE_TRAVEL" && transition && transition.kind === "internal") {
-      point = { x: transition.from.x + (transition.to.x - transition.from.x) * currentState.progress,
-        y: transition.from.y + (transition.to.y - transition.from.y) * currentState.progress };
-    }
     if ((currentState.phase === "NODE_HOLD" || currentState.phase === "COMPLETE") && step) point = step.position;
     const isPathMissing = currentState.phase === "EDGE_TRAVEL" && !point;
     const pathUnavailable = currentState.phase === "PATH_UNAVAILABLE" || isPathMissing;
@@ -527,7 +530,7 @@
       displayModel
     });
     steps.forEach((step) => {
-      if (!step.transition || step.transition.kind === "internal") return;
+      if (!step.transition) return;
       const path = requestFlowPath(step.transition);
       if (!path) return;
       try {
@@ -1275,7 +1278,12 @@
 
   function snapshotLabel() {
     if (state.statusError) return requestMessage(state.statusError.status, "status");
-    if (state.snapshotState === "loaded") return "보존 Snapshot 있음";
+    if (state.snapshotState === "loaded") {
+      const currentSnapshotId = state.status && state.status.currentSnapshotId;
+      if (!currentSnapshotId) return "보존 Snapshot 있음";
+      return state.snapshot && currentSnapshotId === state.snapshot.snapshotId
+        ? "현재 실행 Snapshot 있음" : "현재 실행 결과와 다른 보존 Snapshot 있음";
+    }
     if (state.snapshotState === "missing") return "보존 Snapshot 없음";
     if (state.snapshotState === "loading") return "Snapshot 조회 중";
     if (state.snapshotState === "server-error") return "Snapshot 서버 오류";
@@ -1294,7 +1302,23 @@
     viewState.dataset.state = phaseCode;
     graphCanvas.dataset.graphState = state.snapshotState;
     if (state.snapshotState === "loaded") {
-      graphStateMessage.textContent = "보존 Snapshot 조회 완료 · Graph 표시 준비 중.";
+      const snapshot = state.snapshot;
+      const status = state.status || {};
+      const isCurrent = status.currentSnapshotId && snapshot
+        && status.currentSnapshotId === snapshot.snapshotId;
+      if (!status.currentSnapshotId) {
+        graphStateMessage.textContent = "보존 Snapshot 조회 완료 · Graph 표시 준비 중.";
+      } else if (isCurrent) {
+        graphStateMessage.textContent = `현재 실행 Snapshot · SDK ${snapshot.sdkVersion || "확인 불가"}`
+          + ` · instance ${snapshot.instanceId || "확인 불가"} · Graph 표시 준비 중.`;
+      } else {
+        graphStateMessage.textContent = `현재 실행 결과와 다른 보존 Snapshot 표시 중 · SDK ${snapshot.sdkVersion || "확인 불가"}`
+          + ` · instance ${snapshot.instanceId || "확인 불가"}`
+          + ` · 수집 ${snapshot.capturedAt ? capturedTime(snapshot.capturedAt) : "확인 불가"}.`
+          + ` 현재 실행은 SDK ${status.currentSdkVersion || "확인 불가"}`
+          + ` · instance ${status.currentInstanceId || "확인 불가"}`
+          + ` · ${executionPhaseLabel(status.phase)}.`;
+      }
       return;
     }
     if (state.snapshotError) {
