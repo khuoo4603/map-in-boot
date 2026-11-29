@@ -334,6 +334,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
     private List<Value> parameterOrigins(Method method, String location) {
         List<Value> origins = new ArrayList<>();
+        int index = 0;
         for (Parameter parameter : method.getParameters()) {
             String typeName = parameter.getType().getName();
             String headerName = headerName(parameter);
@@ -345,8 +346,9 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             } else if (AUTHENTICATION.replace('/', '.').equals(typeName)) {
                 origins.add(Value.authentication());
             } else {
-                origins.add(Value.input());
+                origins.add(Value.input(location + "|parameter:" + index));
             }
+            index++;
         }
         return List.copyOf(origins);
     }
@@ -432,7 +434,8 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             Set<String> accessLocations,
             Set<String> protectedAccesses,
             Set<String> protectedResourceAccesses,
-            Set<String> returnedResourceIdentities
+            Set<String> returnedResourceIdentities,
+            Map<String, Set<String>> resourceLookupInputs
     ) {
         private ScanOutcome {
             checks = List.copyOf(checks);
@@ -442,11 +445,13 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             protectedAccesses = Set.copyOf(protectedAccesses);
             protectedResourceAccesses = Set.copyOf(protectedResourceAccesses);
             returnedResourceIdentities = Set.copyOf(returnedResourceIdentities);
+            resourceLookupInputs = resourceLookupInputs.entrySet().stream().collect(Collectors.toUnmodifiableMap(
+                    Map.Entry::getKey, entry -> Set.copyOf(entry.getValue())));
         }
 
         private static ScanOutcome unavailable() {
             return new ScanOutcome(false, true, List.of(), List.of(), Set.of(), Set.of(),
-                    Set.of(), Set.of(), Set.of());
+                    Set.of(), Set.of(), Set.of(), Map.of());
         }
     }
 
@@ -475,14 +480,24 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             String repositoryCall,
             CheckCandidate candidate,
             Integer integer,
-            String resourceType
+            String resourceType,
+            Set<String> inputKeys
     ) {
+        private Value(ValueKind kind, SourceRef source, String ownerGetter, String repositoryCall,
+                      CheckCandidate candidate, Integer integer, String resourceType) {
+            this(kind, source, ownerGetter, repositoryCall, candidate, integer, resourceType, Set.of());
+        }
+
+        private Value {
+            inputKeys = inputKeys == null ? Set.of() : Set.copyOf(inputKeys);
+        }
+
         private static Value unknown() {
             return new Value(ValueKind.UNKNOWN, null, null, null, null, null, null);
         }
 
-        private static Value input() {
-            return new Value(ValueKind.INPUT, null, null, null, null, null, null);
+        private static Value input(String inputKey) {
+            return new Value(ValueKind.INPUT, null, null, null, null, null, null, Set.of(inputKey));
         }
 
         private static Value field(String name) {
@@ -501,17 +516,17 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             return new Value(ValueKind.HEADER, source, null, null, null, null, null);
         }
 
-        private static Value optional(String call, String resourceType) {
-            return new Value(ValueKind.OPTIONAL, null, null, call, null, null, resourceType);
+        private static Value optional(String call, String resourceType, Set<String> inputKeys) {
+            return new Value(ValueKind.OPTIONAL, null, null, call, null, null, resourceType, inputKeys);
         }
 
-        private static Value object(String call, String resourceType) {
-            return new Value(ValueKind.OBJECT, null, null, call, null, null, resourceType);
+        private static Value object(String call, String resourceType, Set<String> inputKeys) {
+            return new Value(ValueKind.OBJECT, null, null, call, null, null, resourceType, inputKeys);
         }
 
         private static Value owner(Value object, String getter) {
             return new Value(ValueKind.OWNER, null, getter, object.repositoryCall(), null, null,
-                    object.resourceType());
+                    object.resourceType(), object.inputKeys());
         }
 
         private static Value subject(SourceRef source) {
@@ -541,7 +556,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
         private static Value derived(Value source) {
             return new Value(ValueKind.OTHER, null, source.ownerGetter(), source.repositoryCall(),
-                    null, null, source.resourceType());
+                    null, null, source.resourceType(), source.inputKeys());
         }
 
         private static Value integer(int value) {
@@ -550,7 +565,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
         private Value withResourceType(String type) {
             return new Value(kind, source, ownerGetter, repositoryCall, candidate, integer,
-                    type == null || type.isBlank() ? resourceType : type.replace('/', '.'));
+                    type == null || type.isBlank() ? resourceType : type.replace('/', '.'), inputKeys);
         }
     }
 
@@ -602,7 +617,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     + parameterOrigins.stream().map(value -> value.kind().name()).collect(Collectors.joining(","));
             if (!visited.add(key) || depth > MAX_HELPER_DEPTH) {
                 return new ScanOutcome(true, true, List.of(), List.of(), Set.of(), Set.of(),
-                        Set.of(), Set.of(), Set.of());
+                        Set.of(), Set.of(), Set.of(), Map.of());
             }
 
             String resourceName = targetClass.getName().replace('.', '/') + ".class";
@@ -661,6 +676,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             private final Set<String> protectedAccessTypes = new LinkedHashSet<>();
             private final Set<String> protectedResourceAccesses = new LinkedHashSet<>();
             private final Set<String> returnedResourceIdentities = new LinkedHashSet<>();
+            private final Map<String, Set<String>> resourceLookupInputs = new LinkedHashMap<>();
             private final Map<Label, Integer> labels = new HashMap<>();
             private final Set<Integer> authorizationEvents = new HashSet<>();
             private final List<TryCatchBlock> tryCatchBlocks = new ArrayList<>();
@@ -730,7 +746,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 return new ScanOutcome(true, uncertain || relatedException || relatedBranch
                         || (denialConstructed && !effectiveDenial),
                         checks, pathChecks, accessedTypes, accessLocations, protectedAccessTypes,
-                        protectedResourceAccesses, returnedResourceIdentities);
+                        protectedResourceAccesses, returnedResourceIdentities, resourceLookupInputs);
             }
 
             private boolean mismatchBranchHasDenial(Branch branch) {
@@ -908,6 +924,12 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                             accessLocations.addAll(nested.accessLocations());
                             protectedAccessTypes.addAll(nested.protectedAccesses());
                             protectedResourceAccesses.addAll(nested.protectedResourceAccesses());
+                            nested.resourceLookupInputs().forEach((identity, inputs) ->
+                                    resourceLookupInputs.merge(identity, inputs, (first, second) -> {
+                                        Set<String> combined = new LinkedHashSet<>(first);
+                                        combined.addAll(second);
+                                        return combined;
+                                    }));
                             if (!nested.available()) {
                                 uncertain = true;
                             } else if (Type.VOID_TYPE.equals(Type.getReturnType(descriptor))) {
@@ -934,7 +956,8 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
                     Value returned = returnValue(owner, name, descriptor, receiver, arguments);
                     if (returnedResourceIdentity != null) {
-                        returned = Value.object(returnedResourceIdentity, requiredResourceType.getName());
+                        returned = Value.object(returnedResourceIdentity, requiredResourceType.getName(),
+                                resourceLookupInputs.getOrDefault(returnedResourceIdentity, Set.of()));
                     }
                     if (isForbiddenStatusCall(owner, name, arguments)
                             || isForbiddenBuilder(owner, name, receiver)) {
@@ -1126,14 +1149,24 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                         return Value.authenticationCheck();
                     }
                     if (isOptionalResult(descriptor) && !isFrameworkOwner(owner)) {
-                        return Value.optional(owner + "#" + name + descriptor + "@call:"
+                        Value optional = Value.optional(owner + "#" + name + descriptor + "@call:"
                                         + location(method) + ":" + eventIndex,
-                                optionalResourceType(owner, name, descriptor));
+                                optionalResourceType(owner, name, descriptor),
+                                arguments.stream().flatMap(value -> value.inputKeys().stream())
+                                        .collect(Collectors.toSet()));
+                        String identity = resourceIdentity(optional);
+                        if (identity != null && !optional.inputKeys().isEmpty()) {
+                            resourceLookupInputs.put(identity, optional.inputKeys());
+                        }
+                        return optional;
                     }
                     if (OPTIONAL.equals(owner) && ("orElse".equals(name) || "orElseGet".equals(name)
-                            || "get".equals(name))
+                            || "get".equals(name) || "isEmpty".equals(name) || "isPresent".equals(name))
                             && receiver.kind() == ValueKind.OPTIONAL) {
-                        return Value.object(receiver.repositoryCall(), receiver.resourceType());
+                        if ("isEmpty".equals(name) || "isPresent".equals(name)) {
+                            return Value.other();
+                        }
+                        return Value.object(receiver.repositoryCall(), receiver.resourceType(), receiver.inputKeys());
                     }
                     if (isResourceValue(receiver) && isOwnerGetter(name, descriptor)) {
                         return Value.owner(receiver, name);
@@ -1176,8 +1209,11 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     }
                     if (isAssignmentCheck(owner, name, descriptor, receiver, arguments)) {
                         SourceRef source = assignmentSource(arguments);
+                        String repositoryCall = linkedResourceLookup(arguments.get(1));
                         CheckCandidate candidate = new CheckCandidate(
-                                "ASSIGNMENT_DENY", location(method), source, null, null, null);
+                                "ASSIGNMENT_DENY", location(method), source, null, repositoryCall,
+                                repositoryCall == null || requiredResourceType == null
+                                        ? null : requiredResourceType.getName());
                         candidates.add(candidate);
                         return Value.check(candidate);
                     }
@@ -1192,6 +1228,20 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     return (source.kind() == ValueKind.SUBJECT || source.kind() == ValueKind.HEADER)
                             ? new SourceMatch(source.source(), receiver.ownerGetter(), receiver.repositoryCall())
                             : null;
+                }
+
+                private String linkedResourceLookup(Value resourceId) {
+                    if (requiredResourceType == null || resourceId.inputKeys().isEmpty()) {
+                        return null;
+                    }
+                    String prefix = requiredResourceType.getName() + "|";
+                    List<String> matches = resourceLookupInputs.entrySet().stream()
+                            .filter(entry -> entry.getKey().startsWith(prefix))
+                            .filter(entry -> entry.getValue().stream().anyMatch(resourceId.inputKeys()::contains))
+                            .map(entry -> entry.getKey().substring(prefix.length()))
+                            .distinct()
+                            .toList();
+                    return matches.size() == 1 ? matches.get(0) : null;
                 }
 
                 private boolean isHelperCall(
@@ -1305,7 +1355,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                                                     Value receiver, List<Value> arguments) {
                     return isProtectedTarget(owner, name, descriptor, arguments)
                             || (OPTIONAL.equals(owner) && receiver.kind() == ValueKind.OPTIONAL
-                            && Set.of("orElse", "orElseGet", "get").contains(name))
+                            && Set.of("orElse", "orElseGet", "get", "isPresent", "isEmpty").contains(name))
                             || isHelperCall(owner, name, descriptor, Opcodes.INVOKEVIRTUAL, receiver)
                             || isOwnerGetter(name, descriptor)
                             || isResourceAccessor(name, descriptor)

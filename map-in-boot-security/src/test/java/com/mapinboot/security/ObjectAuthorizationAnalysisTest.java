@@ -299,6 +299,64 @@ class ObjectAuthorizationAnalysisTest {
     }
 
     @Test
+    void distinguishesJwtAndHeaderAssignmentForTheSameObjectAccessPath() {
+        try (AnnotationConfigApplicationContext context = context(AssignmentConfiguration.class)) {
+            CollectionReport collection = new CollectionProvider().execute(
+                    new CollectionContext(context, "assignment-boundary", "instance"),
+                    List.of(new EndpointMappingCollectorAdapter(), new JwtUsageCollectorAdapter(),
+                            new HeaderUsageCollectorAdapter(), new ObjectAuthorizationCollectorAdapter()));
+
+            List<Fact> paths = collection.facts().stream()
+                    .filter(fact -> "OBJECT_ACCESS_PATH".equals(fact.type()))
+                    .toList();
+            assertEquals("UNRESOLVED", pathOutcome(paths, "jwtAssignment"));
+            assertEquals("UNRESOLVED", pathOutcome(paths, "headerAssignment"));
+
+            List<Fact> assignmentChecks = collection.facts().stream()
+                    .filter(fact -> "OBJECT_AUTHORIZATION".equals(fact.type()))
+                    .filter(fact -> "ASSIGNMENT_DENY".equals(fact.attributes().get("checkKind")))
+                    .toList();
+            assertTrue(assignmentChecks.stream().anyMatch(fact ->
+                    fact.attributes().getOrDefault("handler", "").contains("#jwtAssignment(")
+                            && "JWT_SUBJECT".equals(fact.attributes().get("credentialSource"))));
+            assertTrue(assignmentChecks.stream().anyMatch(fact ->
+                    fact.attributes().getOrDefault("handler", "").contains("#headerAssignment(")
+                            && "REQUEST_HEADER".equals(fact.attributes().get("credentialSource"))));
+
+            AnalysisReport analysis = new AnalysisProvider().execute(
+                    new AnalysisContext(collection, "assignment-boundary"),
+                    List.of(new AuthorizationAnalysisAdapter()));
+            List<com.mapinboot.core.finding.Finding> findings = new ObjectBindingFindingRule().evaluate(analysis);
+
+            assertEquals(1, findings.size());
+            assertEquals("OBJECT_BINDING", findings.get(0).ruleId());
+            assertEquals(com.mapinboot.core.common.status.Confidence.LIKELY, findings.get(0).confidence());
+            Fact headerRequirement = collection.facts().stream()
+                    .filter(fact -> "OBJECT_AUTHORIZATION_REQUIREMENT".equals(fact.type()))
+                    .filter(fact -> fact.attributes().getOrDefault("handler", "").contains("#headerAssignment("))
+                    .findFirst().orElseThrow();
+            Fact headerCheck = assignmentChecks.stream()
+                    .filter(fact -> fact.attributes().getOrDefault("handler", "").contains("#headerAssignment("))
+                    .findFirst().orElseThrow();
+            Fact jwtRequirement = collection.facts().stream()
+                    .filter(fact -> "OBJECT_AUTHORIZATION_REQUIREMENT".equals(fact.type()))
+                    .filter(fact -> fact.attributes().getOrDefault("handler", "").contains("#jwtAssignment("))
+                    .findFirst().orElseThrow();
+            Fact jwtCheck = assignmentChecks.stream()
+                    .filter(fact -> fact.attributes().getOrDefault("handler", "").contains("#jwtAssignment("))
+                    .findFirst().orElseThrow();
+            assertTrue(findings.get(0).evidenceIds().containsAll(headerRequirement.evidenceIds()));
+            assertTrue(findings.get(0).evidenceIds().containsAll(headerCheck.evidenceIds()));
+            assertTrue(findings.get(0).evidenceIds().stream()
+                    .noneMatch(id -> jwtRequirement.evidenceIds().contains(id) || jwtCheck.evidenceIds().contains(id)));
+            assertTrue(findings.get(0).description().contains("동일성")
+                    && findings.get(0).description().contains("확정되지"));
+            assertTrue(findings.get(0).evidenceIds().stream()
+                    .allMatch(id -> analysis.evidence().stream().anyMatch(item -> item.id().equals(id))));
+        }
+    }
+
+    @Test
     void analyzesRegisteredExternalHandlersOnlyWhenAuthorizationIsDeclared(@TempDir Path temporaryDirectory)
             throws Exception {
         Path externalJar = temporaryDirectory.resolve(
@@ -401,6 +459,14 @@ class ObjectAuthorizationAnalysisTest {
                 () -> method + " path=" + paths.get(0) + " diagnostics=" + collection.diagnostics());
     }
 
+    private String pathOutcome(List<Fact> paths, String method) {
+        return paths.stream()
+                .filter(fact -> fact.attributes().getOrDefault("handler", "").contains("#" + method + "("))
+                .map(fact -> fact.attributes().get("pathOutcome"))
+                .findFirst()
+                .orElse(null);
+    }
+
     private AnnotationConfigApplicationContext context(Class<?>... configurations) {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.register(configurations);
@@ -434,6 +500,67 @@ class ObjectAuthorizationAnalysisTest {
         @Bean
         RequestMappingHandlerMapping requestMappingHandlerMapping() {
             return new RequestMappingHandlerMapping();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class AssignmentConfiguration {
+
+        @Bean
+        AssignmentController assignmentController() {
+            return new AssignmentController(new AssignmentResourceRepository(), new AssignmentCheckService());
+        }
+    }
+
+    @RestController
+    static class AssignmentController {
+        private final AssignmentResourceRepository repository;
+        private final AssignmentCheckService assignments;
+
+        AssignmentController(AssignmentResourceRepository repository, AssignmentCheckService assignments) {
+            this.repository = repository;
+            this.assignments = assignments;
+        }
+
+        @GetMapping("/assignment/{id}/jwt")
+        @RequiresObjectAuthorization(kind = "ASSIGNMENT", resourceType = AssignmentTarget.class,
+                principalSource = "JWT_SUBJECT")
+        ResponseEntity<?> jwtAssignment(@PathVariable String id, Jwt jwt) {
+            return contact(id, jwt.getSubject());
+        }
+
+        @GetMapping("/assignment/{id}/header")
+        @RequiresObjectAuthorization(kind = "ASSIGNMENT", resourceType = AssignmentTarget.class,
+                principalSource = "JWT_SUBJECT")
+        ResponseEntity<?> headerAssignment(@PathVariable String id,
+                @RequestHeader("X-Staff-Id") String staffId) {
+            return contact(id, staffId);
+        }
+
+        private ResponseEntity<?> contact(String id, String staffId) {
+            Optional<AssignmentTarget> resource = repository.findById(id);
+            if (resource.isEmpty()) {
+                return ResponseEntity.notFound().build();
+            }
+            if (!assignments.isAssigned(staffId, id)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
+            return ResponseEntity.ok(resource.get());
+        }
+    }
+
+    static class AssignmentTarget {
+    }
+
+    static class AssignmentResourceRepository {
+        Optional<AssignmentTarget> findById(String id) {
+            return Optional.of(new AssignmentTarget());
+        }
+    }
+
+    static class AssignmentCheckService {
+        boolean isAssigned(String staffId, String resourceId) {
+            return false;
         }
     }
 

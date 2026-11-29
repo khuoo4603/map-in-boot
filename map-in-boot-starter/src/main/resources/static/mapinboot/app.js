@@ -2181,14 +2181,19 @@
 
   function updateHeader() {
     const persistedTime = state.status && state.status.persistedCapturedAt;
+    const currentTime = state.status && state.status.currentCapturedAt;
     const snapshot = state.snapshot;
     const serviceId = snapshot && snapshot.serviceId
       ? snapshot.serviceId
       : state.status && state.status.serviceId;
     document.querySelector("#service-name").textContent = serviceId || "서비스 미확인";
-    const time = state.snapshotState === "loaded" && snapshot ? snapshot.capturedAt || persistedTime : null;
+    const time = currentTime || (state.snapshotState === "loaded" && snapshot ? snapshot.capturedAt || persistedTime : null);
     const validTime = time && !Number.isNaN(new Date(time).getTime());
-    document.querySelector("#snapshot-time").textContent = `Snapshot 버전: ${validTime ? capturedTime(time) : "확인 불가"}`;
+    const persistedSnapshotTime = snapshot && snapshot.capturedAt || persistedTime;
+    const validPersistedTime = persistedSnapshotTime && !Number.isNaN(new Date(persistedSnapshotTime).getTime());
+    const snapshotTime = document.querySelector("#snapshot-time");
+    snapshotTime.textContent = `최근 분석: ${validTime ? capturedTime(time) : "확인 불가"}`;
+    snapshotTime.title = `화면에 표시 중인 Snapshot 수집 시각: ${validPersistedTime ? capturedTime(persistedSnapshotTime) : "확인 불가"}`;
   }
 
   async function fetchJson(url, resource) {

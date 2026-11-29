@@ -8580,17 +8580,25 @@ test("화면 전환 후 상세 취약점 선택을 유지함", () => {
   }
 });
 
-test("Snapshot 시간은 단일 버전 문구로 표시함", async () => {
+test("최신 분석 시각과 화면에 표시 중인 보존 Snapshot 시각을 구분함", async () => {
   const snapshot = graphFixture();
   snapshot.capturedAt = "2026-11-19T03:00:00Z";
   const responses = [
-    { ok: true, json: async () => ({ phase: "PARTIAL", persistedSnapshotPresent: true }) },
+    { ok: true, json: async () => ({
+      phase: "PARTIAL",
+      persistedSnapshotPresent: true,
+      persistedCapturedAt: snapshot.capturedAt,
+      currentCapturedAt: "2026-11-20T05:00:00Z"
+    }) },
     { ok: true, json: async () => snapshot }
   ];
   const { elements } = loadUi({ fetchImpl: () => Promise.resolve(responses.shift()) });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(textOf(elements.get("snapshot-time")), /^Snapshot 버전: /);
+  assert.equal(textOf(elements.get("snapshot-time")),
+    `최근 분석: ${new Date("2026-11-20T05:00:00Z").toLocaleString("ko-KR")}`);
+  assert.equal(elements.get("snapshot-time").title,
+    `화면에 표시 중인 Snapshot 수집 시각: ${new Date(snapshot.capturedAt).toLocaleString("ko-KR")}`);
   assert.doesNotMatch(indexHtml.match(/<span class="view-state"[^>]*>/)?.[0] || "", /class="view-state"/);
 });
 
@@ -8977,7 +8985,7 @@ test("속성이 없는 노드도 구조 ID와 JVM Descriptor를 제목으로 노
   }
 });
 
-test("Snapshot 버전은 실제 조회 결과의 유효한 시각만 표시함", async () => {
+test("최근 분석 시각은 유효한 시각만 표시함", async () => {
   const snapshot = graphFixture();
   snapshot.capturedAt = "invalid-time";
   const responses = [
@@ -8987,7 +8995,7 @@ test("Snapshot 버전은 실제 조회 결과의 유효한 시각만 표시함",
   const { elements } = loadUi({ fetchImpl: () => Promise.resolve(responses.shift()) });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(textOf(elements.get("snapshot-time")), "Snapshot 버전: 확인 불가");
+  assert.equal(textOf(elements.get("snapshot-time")), "최근 분석: 확인 불가");
 });
 
 test("API 선택 목록에 구조 ID가 이름으로 노출되지 않음", () => {
