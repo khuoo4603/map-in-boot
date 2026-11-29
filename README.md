@@ -45,7 +45,7 @@ Starter는 호스트 애플리케이션이 제공하는 Spring MVC Servlet 런�
 
 ## 설치
 
-현재 공개 버전은 `0.1.0`이며, `0.1.1`은 다음 후보 버전입니다. Maven Central 설치 예제에는 공개된 `0.1.0`을 사용합니다.
+현재 공개 버전은 `0.1.1`이며, 이번 릴리즈 버전은 `0.1.2`입니다. Maven Central 설치 예제에는 공개된 `0.1.1`을 사용합니다.
 
 ### Gradle Groovy
 
@@ -56,11 +56,11 @@ repositories {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-webmvc:4.0.9'
-    implementation 'io.github.khuoo4603:map-in-boot-starter:0.1.0'
+    implementation 'io.github.khuoo4603:map-in-boot-starter:0.1.1'
 
     // Spring Security 구조 분석이 필요한 경우에만 추가
     implementation 'org.springframework.boot:spring-boot-starter-security:4.0.9'
-    implementation 'io.github.khuoo4603:map-in-boot-security:0.1.0'
+    implementation 'io.github.khuoo4603:map-in-boot-security:0.1.1'
 }
 ```
 
@@ -88,7 +88,7 @@ Security 분석을 사용하지 않을 때는 주석 처리한 두 의존성을 
   <dependency>
     <groupId>io.github.khuoo4603</groupId>
     <artifactId>map-in-boot-starter</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
   </dependency>
 
   <!-- Spring Security 구조 분석이 필요한 경우에만 추가 -->
@@ -99,7 +99,7 @@ Security 분석을 사용하지 않을 때는 주석 처리한 두 의존성을 
   <dependency>
     <groupId>io.github.khuoo4603</groupId>
     <artifactId>map-in-boot-security</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
   </dependency>
 </dependencies>
 ```
@@ -119,7 +119,7 @@ Security 분석이 필요하지 않으면 주석으로 표시한 두 의존성�
 | `mapinboot.web.anonymous-preview` | `false` | 레거시 익명 Preview 호환 설정 |
 | `mapinboot.web.login.password` | 미설정 | `PASSWORD` 모드에서 필요한 비밀번호 |
 | `mapinboot.web.login.session-timeout` | `30m` | SDK 로그인 세션 유효 시간, 양수 |
-| `mapinboot.snapshot.directory` | `0.1.0`: `./mapinboot-data/snapshots`; `0.1.1` 후보: 미설정 시 실행 위치에서 결정 | Snapshot 저장 경로. 상대 경로는 실행 위치 기준 |
+| `mapinboot.snapshot.directory` | `0.1.0`: `./mapinboot-data/snapshots`; `0.1.1` 이후: 미설정 시 실행 위치에서 결정 | Snapshot 저장 경로. 상대 경로는 실행 위치 기준 |
 | `mapinboot.snapshot.retention-days` | `7` | Snapshot 보관 기간, 1~90일 |
 
 SDK를 분석에 사용하고 호스트 역할로 보호하는 기본 예제입니다. 호스트 포트와 `server.servlet.context-path`를 사용한다면 그 값을 포함한 URL로 접속합니다.
@@ -216,9 +216,9 @@ mapinboot:
 
 Snapshot 보관 기간은 `1`~`90`일이며 기본값은 `7`일입니다. `mapinboot.enabled=false`는 SDK 분석을 중지하고, `mapinboot.web.enabled=false`는 WEB만 비활성화해 분석은 계속합니다. 저장 경로를 명시하지 않으면 실행 중인 작업 디렉터리에 있는 빌드 표식 하나를 기준으로 정합니다.
 
-이 경로 선택 방식은 `0.1.1` 후보에 적용됩니다. 공개된 `0.1.0`은 설정하지 않으면 `./mapinboot-data/snapshots`에 저장합니다. `0.1.1` 후보는 현재 작업 디렉터리의 Gradle 또는 Maven 빌드 표식에 따라 아래 경로를 선택합니다.
+이 경로 선택 방식은 `0.1.1` 이후 버전에 적용됩니다. `0.1.0`은 설정하지 않으면 `./mapinboot-data/snapshots`에 저장합니다. `0.1.1` 이후 버전은 현재 작업 디렉터리의 Gradle 또는 Maven 빌드 표식에 따라 아래 경로를 선택합니다.
 
-| `0.1.1` 후보의 실행 위치 | 기본 저장 경로 |
+| `0.1.1` 이후 버전의 실행 위치 | 기본 저장 경로 |
 | --- | --- |
 | `build.gradle` 또는 `build.gradle.kts`가 있는 Gradle 프로젝트 | `./build/mapinboot-data/snapshots` |
 | `pom.xml`이 있는 Maven 프로젝트 | `./target/mapinboot-data/snapshots` |
@@ -354,7 +354,7 @@ build.gradle            세 SDK 모듈의 Maven Publication 및 Central Bundle
 
 ## 릴리즈 발행
 
-유지관리자는 공개 버전을 Maven Central과 GitHub Releases에서 각각 확인합니다. `0.1.0`은 공개된 기준 버전이며 `0.1.1` 후보는 발행 전까지 Maven Central 설치 예제에 사용하지 않습니다. 후보 검증 결과와 남은 제한은 [Release Notes](RELEASE_NOTES.md)에 기록합니다.
+유지관리자는 공개 버전을 Maven Central과 GitHub Releases에서 각각 확인합니다. `0.1.1`은 공개된 버전이며 이번 릴리즈 버전은 `0.1.2`입니다. Maven Central 설치 예제에는 실제 공개된 버전만 사용합니다. 발행 검증 결과와 남은 제한은 [Release Notes](RELEASE_NOTES.md)에 기록합니다.
 
 1. `feature/*`에서 `develop`으로 Squash Merge하고 통합 검증을 마칩니다. `develop`에서 `main`으로 Merge Commit합니다.
 2. `main`에서 발행할 정확한 Commit을 확인하고 그 Commit에 해당 버전 Tag를 생성합니다. Tag는 테스트·발행 대상 Commit과 일치해야 합니다.
@@ -362,11 +362,11 @@ build.gradle            세 SDK 모듈의 Maven Publication 및 Central Bundle
    ```bash
    git switch main
    git rev-parse HEAD
-   git tag v0.1.1
+   git tag v0.1.2 <최종-main-commit-SHA>
    ```
 
-3. 해당 소스에서 `./gradlew clean build --stacktrace`와 JavaScript 테스트를 실행합니다. Starter 단독 및 Security 포함 Maven 소비 호환성은 임시 소비 앱으로 확인합니다.
-4. `./gradlew centralBundle -PreleaseVersion=0.1.1`을 실행합니다. Gradle은 세 SDK의 JAR·Sources·Javadoc·POM·Module Metadata와 Checksum·GPG 서명을 검증하고 `build/distributions/map-in-boot-0.1.1-central.zip`을 생성합니다. GPG 키는 유지관리자 환경에서만 사용합니다.
+3. 해당 소스에서 `./gradlew clean build -PreleaseVersion=0.1.2 --stacktrace`와 JavaScript 테스트를 실행합니다. Starter 단독 및 Security 포함 Maven 소비 호환성은 임시 소비 앱으로 확인합니다.
+4. `./gradlew centralBundle -PreleaseVersion=0.1.2`를 실행합니다. Gradle은 세 SDK의 JAR·Sources·Javadoc·POM·Module Metadata와 Checksum·GPG 서명을 검증하고 `build/distributions/map-in-boot-0.1.2-central.zip`을 생성합니다. GPG 키는 유지관리자 환경에서만 사용합니다.
 5. Central Portal에서 Bundle을 수동 업로드하고 검증을 거쳐 공개 발행합니다. Portal 절차는 [Sonatype Central Portal 사용자 가이드](https://central.sonatype.org/publish/publish-portal-upload/)를 따릅니다.
 6. Maven Central의 실제 `io.github.khuoo4603` 좌표로 설치를 검증합니다.
 7. 같은 Tag를 기준으로 [GitHub Releases](https://github.com/khuoo4603/map-in-boot/releases)에 Release Notes를 등록합니다. Central Bundle에서 사용한 것과 동일한 Binary JAR 3개만 첨부하며 Sources·Javadoc JAR 및 Bundle ZIP은 첨부하지 않습니다.
