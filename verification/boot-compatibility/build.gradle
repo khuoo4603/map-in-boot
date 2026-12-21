@@ -1,0 +1,100 @@
+plugins {
+    id 'java'
+    id 'war'
+    id 'org.springframework.boot' version '4.0.9'
+}
+
+group = 'verification'
+version = '1.0.0'
+
+def sdkVersion = providers.gradleProperty('sdkVersion').getOrElse('0.1.2-SNAPSHOT')
+def sdkRepository = providers.gradleProperty('sdkRepository')
+        .map { uri(it) }
+        .orElse(layout.projectDirectory.dir('../../build/repository').asFile.toURI())
+def bootcompatOutput = providers.gradleProperty('bootcompatOutputDir')
+        .map { layout.projectDirectory.dir(it) }
+        .orElse(layout.projectDirectory.dir('../../build/boot-compatibility/gradle'))
+def sdkStarter = providers.gradleProperty('sdkStarter').map(Boolean::parseBoolean).getOrElse(false)
+def sdkSecurity = providers.gradleProperty('sdkSecurity').map(Boolean::parseBoolean).getOrElse(false)
+def hostSecurity = providers.gradleProperty('hostSecurity').map(Boolean::parseBoolean).getOrElse(false)
+
+layout.buildDirectory.set(bootcompatOutput)
+if (hostSecurity) {
+    sourceSets.main.java.srcDir('src/host-security/java')
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'bootcompatSdk'
+                url = sdkRepository.get()
+            }
+        }
+        filter {
+            includeGroup 'io.github.khuoo4603'
+        }
+    }
+    mavenCentral()
+}
+
+dependencies {
+    implementation platform('org.springframework.boot:spring-boot-dependencies:4.0.9')
+    providedRuntime platform('org.springframework.boot:spring-boot-dependencies:4.0.9')
+    implementation('org.springframework.boot:spring-boot-starter-webmvc') {
+        exclude group: 'org.springframework.boot', module: 'spring-boot-starter-tomcat'
+    }
+    implementation 'org.springframework.boot:spring-boot-tomcat'
+    compileOnly 'jakarta.servlet:jakarta.servlet-api'
+    providedRuntime 'org.apache.tomcat.embed:tomcat-embed-core'
+    providedRuntime 'org.apache.tomcat.embed:tomcat-embed-el'
+    providedRuntime 'org.apache.tomcat.embed:tomcat-embed-websocket'
+    providedRuntime 'org.apache.tomcat.embed:tomcat-embed-jasper'
+    providedRuntime 'jakarta.servlet.jsp.jstl:jakarta.servlet.jsp.jstl-api'
+    runtimeOnly 'org.glassfish.web:jakarta.servlet.jsp.jstl'
+
+    if (sdkStarter || sdkSecurity) {
+        implementation "io.github.khuoo4603:map-in-boot-starter:${sdkVersion}"
+    }
+    if (sdkSecurity) {
+        implementation "io.github.khuoo4603:map-in-boot-security:${sdkVersion}"
+    }
+    if (hostSecurity) {
+        implementation 'org.springframework.boot:spring-boot-starter-security'
+    }
+}
+
+springBoot {
+    mainClass = 'verification.bootcompatibility.CompatibilityApplication'
+}
+
+tasks.named('bootWar') {
+    archiveBaseName = 'boot-compatibility-consumer'
+    archiveVersion = ''
+    archiveClassifier = 'exec'
+}
+
+tasks.named('war') {
+    archiveBaseName = 'boot-compatibility-consumer'
+    archiveVersion = ''
+    archiveClassifier = ''
+}
+
+tasks.register('printSdkProvenance') {
+    doLast {
+        configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts
+                .findAll { it.moduleVersion.id.group == 'io.github.khuoo4603' }
+                .sort { it.name }
+                .each { artifact ->
+                    byte[] digest = java.security.MessageDigest.getInstance('SHA-256').digest(artifact.file.bytes)
+                    String hash = digest.collect { String.format('%02x', it) }.join()
+                    println "SDK_ARTIFACT ${artifact.moduleVersion.id} ${hash}"
+                }
+    }
+}
