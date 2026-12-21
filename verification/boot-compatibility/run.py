@@ -335,6 +335,18 @@ class Run:
             raise VerificationError(f"SDK 수집 상태가 비어 있음: {latest}")
         return latest
 
+    @staticmethod
+    def wait_for_snapshot(snapshot_dir: Path, deadline_seconds: int = 120) -> dict:
+        deadline = time.monotonic() + deadline_seconds
+        while time.monotonic() < deadline:
+            snapshots = sorted(snapshot_dir.rglob("snapshot-*.json"))
+            if snapshots:
+                snapshot = json.loads(snapshots[-1].read_text(encoding="utf-8"))
+                if snapshot.get("instanceId") and snapshot.get("analysisStatus"):
+                    return snapshot
+            time.sleep(1)
+        raise VerificationError("SDK 비웹 구성의 Snapshot 저장 대기 시간 초과")
+
     def stop_owned_container(self, name: str, label: str) -> None:
         container_id, _ = self.container_identity(name)
         self.save_container_logs(name, label)
@@ -358,6 +370,38 @@ class Run:
         finally:
             self.stop_owned_container(name, "embedded-control")
 
+        host_security_control = self.output / "maven" / "host-security" / "boot-compatibility-consumer-exec.war"
+        name, port, _ = self.start_embedded(host_security_control, sdk_enabled=False, web_enabled=False,
+                                            host_security=True, context_path="",
+                                            snapshot_dir=self.output / "snapshots" / "host-security-control",
+                                            label="embedded-host-security-control")
+        try:
+            self.verify_host_http(port, "", host_security=True,
+                                  username=username, password=password)
+            api_status, _, _ = self.http_request(
+                f"http://127.0.0.1:{port}/mapinboot/api/status", username, password)
+            if api_status != 404:
+                raise VerificationError(f"SDK 미포함 Host Security 대조군 API 상태 불일치: {api_status}")
+        finally:
+            self.stop_owned_container(name, "embedded-host-security-control")
+
+        sdk_without_host = self.output / "maven" / "security" / "boot-compatibility-consumer-exec.war"
+        no_host_snapshots = self.output / "snapshots" / "embedded-security-without-host"
+        name, port, _ = self.start_embedded(sdk_without_host, sdk_enabled=True, web_enabled=False,
+                                            host_security=False, context_path="",
+                                            snapshot_dir=no_host_snapshots,
+                                            label="embedded-security-without-host")
+        try:
+            self.verify_host_http(port, "", host_security=False)
+            api_status, _, _ = self.http_request(f"http://127.0.0.1:{port}/mapinboot/api/status")
+            if api_status != 404:
+                raise VerificationError(f"SDK Security·Host Security 미포함 API 상태 불일치: {api_status}")
+            snapshot = self.wait_for_snapshot(no_host_snapshots)
+            print(f"OPTIONAL_SECURITY_PASS host_security=false sdk_security=true "
+                  f"instance={snapshot['instanceId']} persisted=true")
+        finally:
+            self.stop_owned_container(name, "embedded-security-without-host")
+
         sdk_snapshots = self.output / "snapshots" / f"embedded-sdk-{uuid.uuid4().hex[:8]}"
         for attempt in ("first", "second"):
             name, port, _ = self.start_embedded(secured, sdk_enabled=True, web_enabled=True,
@@ -369,6 +413,14 @@ class Run:
                 status = self.read_analysis_status(port, "", username=username, password=password)
                 snapshot_url = f"http://127.0.0.1:{port}/mapinboot/api/snapshot"
                 snapshot_status, snapshot_body, _ = self.http_request(snapshot_url, username, password)
+                if snapshot_status != 200:
+                    raise VerificationError(f"보존 Snapshot API 상태 불일치: {snapshot_status}")
+                snapshot = json.loads(snapshot_body)
+                evidence_count = self.verify_principal_snapshot(snapshot)
+                if status.get("collectionStatuses", {}).get("security-principal-usage") != "READY":
+                    raise VerificationError("Java21 Principal 수집 상태가 READY가 아님")
+                print(f"JAVA21_ANALYSIS_PASS attempt={attempt} class=Java21PrincipalCallSite "
+                      f"apis=4 evidence_refs={evidence_count}")
                 print(f"SDK_ANALYSIS_PASS attempt={attempt} phase={status['phase']} "
                       f"current={status.get('currentInstanceId')} persisted={status.get('persistedSnapshotInstanceId')} "
                       f"snapshot_http={snapshot_status}")
@@ -381,9 +433,6 @@ class Run:
                         raise VerificationError("보존 Snapshot의 이전 실행 Instance ID 불일치")
                     if status.get("currentInstanceId") == status.get("persistedSnapshotInstanceId"):
                         raise VerificationError("현재 실행과 복원 Snapshot Instance ID 구분 실패")
-                    if snapshot_status != 200:
-                        raise VerificationError(f"보존 Snapshot API 상태 불일치: {snapshot_status}")
-                    snapshot = json.loads(snapshot_body)
                     if snapshot.get("instanceId") != status.get("persistedSnapshotInstanceId"):
                         raise VerificationError("Snapshot API와 상태 API의 보존본 식별자 불일치")
             finally:
@@ -528,12 +577,9 @@ class Run:
         print(f"SDK_PUBLICATION_METADATA_PASS version={SDK_VERSION} artifacts=3 "
               f"starter-version-resource=true source={destination}")
 
-    def build_maven(self, variant: str, starter: bool, security: bool, host: bool) -> None:
-        target = self.output / "maven" / variant
-        target.mkdir(parents=True, exist_ok=True)
-        docker_root = ROOT.as_posix()
-        docker_target = target.as_posix().replace(docker_root, "/workspace", 1)
-        docker_repository = self.repository.as_posix().replace(docker_root, "/workspace", 1)
+    @staticmethod
+    def profiles_for(variant: str) -> list[str]:
+        starter, security, host = VARIANTS[variant]
         profiles = []
         if security:
             profiles.append("sdk-security")
@@ -541,6 +587,86 @@ class Run:
             profiles.append("sdk-starter")
         if host:
             profiles.append("host-security")
+        return profiles
+
+    def dependency_reports(self) -> None:
+        report_dir = self.output / "dependency-reports"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        docker_root = ROOT.as_posix()
+        docker_repository = self.repository.as_posix().replace(docker_root, "/workspace", 1)
+        report_root = report_dir.as_posix().replace(docker_root, "/workspace", 1)
+        gradle_home = self.output / "gradle-home"
+        gradle_env = os.environ.copy()
+        gradle_env["GRADLE_USER_HOME"] = str(gradle_home)
+        gradle = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
+        gradle_base = [str(gradle), "--no-daemon", "--console=plain", "-p", str(FIXTURE),
+                       f"-PsdkVersion={SDK_VERSION}", f"-PsdkRepository={self.repository.as_uri()}"]
+        insight_targets = {
+            "control": [("runtimeClasspath", "spring-boot-autoconfigure"),
+                        ("runtimeClasspath", "spring-context"),
+                        ("runtimeClasspath", "jackson-databind"),
+                        ("providedRuntime", "tomcat-embed-core"),
+                        ("compileClasspath", "jakarta.servlet-api")],
+            "host-security": [("runtimeClasspath", "spring-security-web")],
+            "starter": [("runtimeClasspath", "spring-boot-autoconfigure"),
+                        ("runtimeClasspath", "spring-context"),
+                        ("runtimeClasspath", "jackson-databind")],
+            "starter-host-security": [("runtimeClasspath", "spring-security-web")],
+            "security": [("compileClasspath", "spring-security-web"),
+                         ("runtimeClasspath", "asm"),
+                         ("runtimeClasspath", "classgraph"),
+                         ("runtimeClasspath", "easy-rules-core")],
+            "security-host-security": [("runtimeClasspath", "spring-security-web"),
+                                       ("runtimeClasspath", "asm"),
+                                       ("runtimeClasspath", "classgraph"),
+                                       ("runtimeClasspath", "easy-rules-core")],
+        }
+        for variant in VARIANTS:
+            profiles = self.profiles_for(variant)
+            profile_args = ["-P" + ",".join(profiles)] if profiles else []
+            effective = f"{report_root}/maven-effective-{variant}.xml"
+            tree = f"{report_root}/maven-tree-{variant}.txt"
+            docker_args = ["run", "--rm", "--network", self.network,
+                           "--label", f"mapinboot.test.run={self.run_id}",
+                           "--label", "mapinboot.test.owner=boot-compatibility-fixture",
+                           "--mount", f"type=bind,source={docker_root},target=/workspace",
+                           "--mount", f"type=volume,source={self.maven_cache},target=/root/.m2/repository",
+                           "--workdir", "/workspace", "--entrypoint", "mvn", IMAGES["maven"],
+                           "-B", "-ntp", "-U", "-f", "/workspace/verification/boot-compatibility/pom.xml",
+                           f"-Dsdk.version={SDK_VERSION}", f"-Dsdk.repository=file://{docker_repository}",
+                           "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom",
+                           f"-Doutput={effective}",
+                           "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree",
+                           "-DoutputType=text", f"-DoutputFile={tree}", *profile_args]
+            self.docker(f"maven-deps-{variant}", docker_args)
+            for report in (report_dir / f"maven-effective-{variant}.xml",
+                           report_dir / f"maven-tree-{variant}.txt"):
+                if not report.is_file() or report.stat().st_size == 0:
+                    raise VerificationError(f"Maven {variant} 의존성 보고서가 비어 있음: {report.name}")
+
+            starter, security, host = VARIANTS[variant]
+            properties = [f"-PsdkStarter={str(starter or security).lower()}",
+                          f"-PsdkSecurity={str(security).lower()}",
+                          f"-PhostSecurity={str(host).lower()}"]
+            for configuration in ("compileClasspath", "runtimeClasspath", "providedRuntime"):
+                self.command(f"gradle-deps-{variant}-{configuration}",
+                             [*gradle_base, "dependencies", "--configuration", configuration, *properties],
+                             cwd=ROOT, env=gradle_env)
+            for configuration, dependency in insight_targets[variant]:
+                self.command(f"gradle-insight-{variant}-{dependency}",
+                             [*gradle_base, "dependencyInsight", "--dependency", dependency,
+                              "--configuration", configuration, *properties],
+                             cwd=ROOT, env=gradle_env)
+        print(f"DEPENDENCY_REPORTS_PASS variants={','.join(VARIANTS)} "
+              f"maven=effective-pom+tree gradle=compile+runtime+provided+dependencyInsight")
+
+    def build_maven(self, variant: str, starter: bool, security: bool, host: bool) -> None:
+        target = self.output / "maven" / variant
+        target.mkdir(parents=True, exist_ok=True)
+        docker_root = ROOT.as_posix()
+        docker_target = target.as_posix().replace(docker_root, "/workspace", 1)
+        docker_repository = self.repository.as_posix().replace(docker_root, "/workspace", 1)
+        profiles = self.profiles_for(variant)
         args = ["run", "--rm", "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
@@ -637,14 +763,43 @@ class Run:
             raise VerificationError(f"{label}: Host Security 독립 토글 불일치, present={has_security}")
 
     def verify_class_major(self, war: zipfile.ZipFile, tool: str, variant: str) -> None:
-        class_name = "verification/bootcompatibility/HostController.class"
-        path = next((name for name in war.namelist() if name.endswith("/" + class_name)), None)
-        if path is None:
-            raise VerificationError(f"{tool}/{variant}: 소비자 Class가 WAR에 없음")
-        data = war.read(path)
-        major = int.from_bytes(data[6:8], "big")
-        if major != 65:
-            raise VerificationError(f"{tool}/{variant}: Java class major {major}, 예상 65")
+        class_names = ["verification/bootcompatibility/HostController.class"]
+        if "host-security" in variant:
+            class_names.append("verification/bootcompatibility/Java21PrincipalCallSite.class")
+        entries = war.namelist()
+        for class_name in class_names:
+            path = next((name for name in entries if name.endswith("/" + class_name)), None)
+            if path is None:
+                raise VerificationError(f"{tool}/{variant}: 소비자 Class가 WAR에 없음: {class_name}")
+            data = war.read(path)
+            major = int.from_bytes(data[6:8], "big")
+            if major != 65:
+                raise VerificationError(f"{tool}/{variant}: {class_name} class major {major}, 예상 65")
+
+    @staticmethod
+    def verify_principal_snapshot(snapshot: dict) -> int:
+        if snapshot.get("analysisStatus", {}).get("security-principal-usage") != "READY":
+            raise VerificationError("Java21 Principal 수집 Adapter가 READY가 아님")
+        evidence_ids = {item.get("id") for item in snapshot.get("evidence", [])}
+        expected = {"getPrincipal", "getName", "getAuthorities", "getAuthentication"}
+        found = set()
+        evidence_count = 0
+        for node in snapshot.get("nodes", []):
+            attributes = node.get("attributes", {})
+            api_name = attributes.get("apiName")
+            location = attributes.get("codeLocation", "")
+            if (node.get("type") != "SECURITY_DATA" or api_name not in expected
+                    or "Java21PrincipalCallSite#matchesCurrentPrincipal" not in location):
+                continue
+            references = set(node.get("evidenceIds", []))
+            if not references or not references.issubset(evidence_ids):
+                raise VerificationError(f"Java21 Principal Fact의 Evidence 참조 불일치: {api_name}")
+            found.add(api_name)
+            evidence_count += len(references)
+        missing = expected - found
+        if missing:
+            raise VerificationError(f"Java21 Principal 호출 Fact 누락: {sorted(missing)}")
+        return evidence_count
 
     @staticmethod
     def verify_sdk_hashes(war: zipfile.ZipFile, entries: set[str], tool: str, variant: str,
@@ -667,7 +822,7 @@ class Run:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Boot 호환성 소비 앱 검증")
     parser.add_argument("--mode", choices=("baseline", "strict"), default="baseline")
-    parser.add_argument("--scenario", choices=("preflight", "build", "runtime", "cleanup"), default="preflight")
+    parser.add_argument("--scenario", choices=("preflight", "build", "dependencies", "runtime", "cleanup"), default="preflight")
     parser.add_argument("--tool", choices=("maven", "gradle", "all"), default="all")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--skip-publish", action="store_true")
@@ -697,6 +852,10 @@ def main() -> int:
                 if args.tool in ("gradle", "all"):
                     run.build_gradle(variant, starter, security, host)
             print(f"BUILD_MATRIX_PASS mode={args.mode} variants={','.join(variants)} tool={args.tool}")
+        elif args.scenario == "dependencies":
+            run.ensure_images(("maven",))
+            run.publish_sdk(skip_publish=args.skip_publish)
+            run.dependency_reports()
         elif args.scenario == "runtime":
             run.ensure_images(("maven", "tomcat"))
             run.runtime_smoke()

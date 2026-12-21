@@ -10,6 +10,7 @@
 python verification/boot-compatibility/run.py --scenario preflight --run-id bootcompat-local-20261222-01
 python verification/boot-compatibility/run.py --mode baseline --scenario build --tool all --run-id bootcompat-local-20261222-01
 python verification/boot-compatibility/run.py --mode strict --scenario build --tool all --run-id bootcompat-local-20261222-01 --skip-publish
+python verification/boot-compatibility/run.py --mode strict --scenario dependencies --run-id bootcompat-local-20261222-01 --skip-publish
 python verification/boot-compatibility/run.py --mode strict --scenario runtime --run-id bootcompat-local-20261222-01
 python verification/boot-compatibility/run.py --scenario cleanup --run-id bootcompat-local-20261222-01
 ```
@@ -43,6 +44,8 @@ Windows Git Bash에서는 Docker가 `/workspace` 같은 컨테이너 경로를 W
 SDK는 기존 `publishAllPublicationsToBuildLocalRepository` task와 `releaseVersion=0.1.2-SNAPSHOT`으로 게시한다. 소비자는 SDK Group만 run별 로컬 파일 Repository에서 찾는다. Maven 로컬 Repository는 이번 실행에서만 쓰고 Snapshot을 갱신한다. Gradle은 `exclusiveContent`로 같은 Group의 외부 Repository 조회를 차단한다. Maven은 해당 파일 Repository에서만 Snapshot을 허용하며 Maven Central의 기본 Snapshot 비활성 설정을 유지한다. 실행별 산출물의 SHA-256과 소비 WAR 내부 SDK JAR을 비교한다.
 
 plain WAR와 실행 WAR의 WEB-INF 라이브러리 구성을 확인한다. Java class major 65, 외부 WAR의 Tomcat/Servlet API 부재, 실행 WAR의 `WEB-INF/lib-provided`, JSP 리소스를 검사한다. `runtime` 시나리오는 Java 21 실행 컨테이너와 Tomcat 11에서 REST/JSP 표식, Host Security 인증, 현재 분석 상태 및 이전 실행에서 복원한 Snapshot을 확인한다. `cleanup`은 기록된 실행 Label이 다시 일치하는 컨테이너·네트워크·Maven 캐시만 제거하고 이미지는 보존한다.
+
+`dependencies` 시나리오는 여섯 조합의 Maven effective POM·dependency tree와 Gradle compile/runtime/provided 그래프를 저장한다. 주요 라이브러리의 `dependencyInsight` 선택 이유도 개별 로그에 남긴다. Java21 Host Security 호출 지점의 SDK Fact와 Evidence 연결은 `runtime` 시나리오에서 확인한다.
 
 ## 결과와 정리
 
