@@ -1,7 +1,6 @@
 package com.mapinboot.security.finding;
 
 import com.mapinboot.core.analysis.model.AnalysisReport;
-import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Fact;
@@ -13,7 +12,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 
 // 선행 PermitAll Chain에 가려진 후속 보호 Chain 판정
@@ -25,15 +23,15 @@ final class ChainOrderFindingRule {
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
     List<Finding> evaluate(AnalysisReport report) {
-        if (!ready(report)) {
+        if (!FindingData.chainAnalysisReady(report)) {
             return List.of();
         }
-        Map<String, Fact> chains = factsBySubject(report, CHAIN_TYPE);
+        Map<String, Fact> chains = FindingData.factsBySubject(report, CHAIN_TYPE);
         List<Fact> policies = report.collectionReport().facts().stream()
                 .filter(fact -> POLICY_TYPE.equals(fact.type()))
                 .toList();
         List<Finding> findings = new ArrayList<>();
-        for (Fact endpoint : endpoints(report)) {
+        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
             Relation matchedBy = matchedBy(report, endpoint);
             if (matchedBy == null) {
                 continue;
@@ -108,29 +106,6 @@ final class ChainOrderFindingRule {
                 List.of(),
                 List.copyOf(evidenceIds),
                 "FilterChainProxy 등록 순서와 선행 Chain의 Matcher·URL 인가 정책을 점검하고, 후속 보호 Chain이 선택되지 않는 이유와 의도된 보호 요구를 대조하세요.");
-    }
-
-    private boolean ready(AnalysisReport report) {
-        return report != null && report.collectionReport() != null
-                && report.collectionReport().statusByAdapter().get("starter-endpoint-mapping") == AnalysisStatus.READY
-                && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY
-                && report.statusByAdapter().get("security-endpoint-chain-matching") == AnalysisStatus.READY;
-    }
-
-    private List<Fact> endpoints(AnalysisReport report) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> ENDPOINT_TYPE.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
-    }
-
-    private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
-        Map<String, Fact> facts = new TreeMap<>();
-        report.collectionReport().facts().stream()
-                .filter(fact -> type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::id))
-                .forEach(fact -> facts.putIfAbsent(fact.subjectKey(), fact));
-        return facts;
     }
 
     private Relation matchedBy(AnalysisReport report, Fact endpoint) {

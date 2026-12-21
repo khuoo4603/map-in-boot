@@ -1,7 +1,6 @@
 package com.mapinboot.security.finding;
 
 import com.mapinboot.core.analysis.model.AnalysisReport;
-import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Fact;
@@ -19,7 +18,7 @@ final class ChainMissingFindingRule {
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
     List<Finding> evaluate(AnalysisReport report) {
-        if (!ready(report)) {
+        if (!FindingData.chainAnalysisReady(report)) {
             return List.of();
         }
         List<Fact> chains = report.collectionReport().facts().stream()
@@ -29,7 +28,7 @@ final class ChainMissingFindingRule {
             return List.of();
         }
         List<Finding> findings = new ArrayList<>();
-        for (Fact endpoint : endpoints(report)) {
+        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
             List<AccessControlRequirement> requirements = AccessControlRequirement.forEndpoint(report, endpoint);
             if (requirements.isEmpty() || hasMatchedChain(report, endpoint)) {
                 continue;
@@ -51,20 +50,6 @@ final class ChainMissingFindingRule {
                     "SecurityFilterChain 적용 범위와 의도된 공개 API 여부를 확인하고, 보호가 필요하면 Chain Matcher와 인가 설정을 점검하세요."));
         }
         return findings.stream().sorted(Comparator.comparing(Finding::id)).toList();
-    }
-
-    private boolean ready(AnalysisReport report) {
-        return report != null && report.collectionReport() != null
-                && report.collectionReport().statusByAdapter().get("starter-endpoint-mapping") == AnalysisStatus.READY
-                && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY
-                && report.statusByAdapter().get("security-endpoint-chain-matching") == AnalysisStatus.READY;
-    }
-
-    private List<Fact> endpoints(AnalysisReport report) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> ENDPOINT_TYPE.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
     }
 
     private boolean hasMatchedChain(AnalysisReport report, Fact endpoint) {

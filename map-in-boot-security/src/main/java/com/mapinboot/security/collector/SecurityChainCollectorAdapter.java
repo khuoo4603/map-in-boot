@@ -72,14 +72,14 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
 
         ApplicationContext applicationContext = context.applicationContext();
         Map<String, FilterChainProxy> proxies = new TreeMap<>(
                 applicationContext.getBeansOfType(FilterChainProxy.class));
         if (proxies.isEmpty()) {
-            return unavailable("FilterChainProxy 미등록");
+            return CollectorResults.unavailable(id(), "FilterChainProxy 미등록");
         }
 
         List<Fact> facts = new ArrayList<>();
@@ -776,10 +776,6 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
         }
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

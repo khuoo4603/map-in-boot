@@ -259,6 +259,20 @@ class WebAccessSmokeIntegrationTest {
         }
     }
 
+    private record AuthSession(MockHttpSession session, String csrfToken) {
+    }
+
+    private AuthSession authSession(MockMvc mvc) throws Exception {
+        MvcResult result = mvc.perform(get("/mapinboot/api/auth/status"))
+                .andExpect(status().isOk())
+                .andReturn();
+        MockHttpSession session = (MockHttpSession) result.getRequest().getSession(false);
+        String csrfToken = JsonMapper.builder().build()
+                .readTree(result.getResponse().getContentAsString())
+                .get("csrfToken").asText();
+        return new AuthSession(session, csrfToken);
+    }
+
     @Test
     void passwordUiUsesSdkEntryPathAndProtectsApiAndSdkResources() throws Exception {
         try (ConfigurableApplicationContext context = start(
@@ -282,13 +296,9 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/login.css")).andExpect(status().isOk());
             mvc.perform(get("/mapinboot/login.js")).andExpect(status().isOk());
 
-            MvcResult statusResult = mvc.perform(get("/mapinboot/api/auth/status"))
-                    .andExpect(status().isOk())
-                    .andReturn();
-            MockHttpSession session = (MockHttpSession) statusResult.getRequest().getSession(false);
-            String csrfToken = JsonMapper.builder().build()
-                    .readTree(statusResult.getResponse().getContentAsString())
-                    .get("csrfToken").asText();
+            AuthSession auth = authSession(mvc);
+            MockHttpSession session = auth.session();
+            String csrfToken = auth.csrfToken();
             mvc.perform(post("/mapinboot/api/auth/login")
                             .session(session)
                             .header("X-MapInBoot-CSRF", csrfToken)
@@ -454,13 +464,9 @@ class WebAccessSmokeIntegrationTest {
                         "mapinboot.web.login.password", "test-secret",
                         "mapinboot.snapshot.directory", tempDirectory.resolve("password-errors").toString()))) {
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
-            MvcResult statusResult = mvc.perform(get("/mapinboot/api/auth/status"))
-                    .andExpect(status().isOk())
-                    .andReturn();
-            MockHttpSession session = (MockHttpSession) statusResult.getRequest().getSession(false);
-            String csrfToken = JsonMapper.builder().build()
-                    .readTree(statusResult.getResponse().getContentAsString())
-                    .get("csrfToken").asText();
+            AuthSession auth = authSession(mvc);
+            MockHttpSession session = auth.session();
+            String csrfToken = auth.csrfToken();
 
             mvc.perform(post("/mapinboot/api/auth/login")
                             .session(session)
@@ -508,13 +514,9 @@ class WebAccessSmokeIntegrationTest {
                         "mapinboot.web.login.session-timeout", "300ms",
                         "mapinboot.snapshot.directory", tempDirectory.resolve("password-expiry").toString()))) {
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
-            MvcResult statusResult = mvc.perform(get("/mapinboot/api/auth/status"))
-                    .andExpect(status().isOk())
-                    .andReturn();
-            MockHttpSession session = (MockHttpSession) statusResult.getRequest().getSession(false);
-            String csrfToken = JsonMapper.builder().build()
-                    .readTree(statusResult.getResponse().getContentAsString())
-                    .get("csrfToken").asText();
+            AuthSession auth = authSession(mvc);
+            MockHttpSession session = auth.session();
+            String csrfToken = auth.csrfToken();
             mvc.perform(post("/mapinboot/api/auth/login")
                             .session(session)
                             .header("X-MapInBoot-CSRF", csrfToken)
@@ -767,13 +769,9 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/api/snapshot").with(principal(true)))
                     .andExpect(status().isUnauthorized());
 
-            MvcResult statusResult = mvc.perform(get("/mapinboot/api/auth/status"))
-                    .andExpect(status().isOk())
-                    .andReturn();
-            MockHttpSession session = (MockHttpSession) statusResult.getRequest().getSession(false);
-            String csrfToken = JsonMapper.builder().build()
-                    .readTree(statusResult.getResponse().getContentAsString())
-                    .get("csrfToken").asText();
+            AuthSession auth = authSession(mvc);
+            MockHttpSession session = auth.session();
+            String csrfToken = auth.csrfToken();
             mvc.perform(post("/mapinboot/api/auth/login")
                             .session(session)
                             .header("X-MapInBoot-CSRF", csrfToken)

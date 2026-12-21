@@ -52,11 +52,11 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부족");
+            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부족");
         }
         ApplicationContext applicationContext = context.applicationContext();
         if (!(applicationContext instanceof org.springframework.context.ConfigurableApplicationContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectorResults.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
@@ -423,7 +423,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                         if (target != null) {
                             pending.add(target);
                         }
-                    } else if (isConditional(instruction.opcode())) {
+                    } else if (BytecodeUsageScanner.isConditional(instruction.opcode())) {
                         Integer target = labels.get(instruction.target());
                         if (target != null) {
                             pending.add(target);
@@ -434,11 +434,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                     }
                 }
                 return false;
-            }
-
-            private boolean isConditional(int opcode) {
-                return (opcode >= Opcodes.IFEQ && opcode <= Opcodes.IF_ACMPNE)
-                        || opcode == Opcodes.IFNULL || opcode == Opcodes.IFNONNULL;
             }
 
             private final class UsageVisitor extends MethodVisitor {
@@ -652,7 +647,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                 private boolean isBusinessCall(String owner, String name, int opcode, StateValue receiver) {
                     return opcode != Opcodes.INVOKESTATIC
                             && receiver.kind() != StateValueKind.UNKNOWN
-                            && !isFrameworkOwner(owner)
+                            && !BytecodeUsageScanner.isFrameworkOwner(owner)
                             && owner.endsWith("Repository")
                             && Set.of("save", "persist", "insert", "update", "delete").contains(name);
                 }
@@ -700,10 +695,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
 
-        private boolean isFrameworkOwner(String owner) {
-            return owner.startsWith("java/") || owner.startsWith("javax/")
-                    || owner.startsWith("jakarta/") || owner.startsWith("org/springframework/");
-        }
     }
 
     private List<Method> declarationMethods(Class<?> targetClass) {
@@ -740,10 +731,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         return targetClass.getName() + "#" + method.getName() + "(" + parameters + ")";
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

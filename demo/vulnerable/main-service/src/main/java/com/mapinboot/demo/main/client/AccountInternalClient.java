@@ -39,23 +39,7 @@ public class AccountInternalClient {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
 
-        try {
-            return restClient.get()
-                    .uri(path)
-                    .headers(headers -> {
-                        headers.setBasicAuth(serviceUsername, serviceSecret);
-                        headers.set("X-Authenticated-User", userId);
-                    })
-                    .retrieve()
-                    .toEntity(new ParameterizedTypeReference<>() { });
-        } catch (RestClientResponseException exception) {
-            if (exception.getStatusCode().value() == HttpStatus.UNAUTHORIZED.value()) {
-                return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
-            }
-            return ResponseEntity.status(exception.getStatusCode()).build();
-        } catch (RestClientException exception) {
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
-        }
+        return request(path, userId);
     }
 
     /**
@@ -66,10 +50,18 @@ public class AccountInternalClient {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
 
+        return request(path, null);
+    }
+
+    // 내부 계좌 조회 요청 및 응답 상태 처리
+    private ResponseEntity<Map<String, Object>> request(String path, String userId) {
         try {
             return restClient.get()
                     .uri(path)
-                    .headers(headers -> headers.setBasicAuth(serviceUsername, serviceSecret))
+                    .headers(headers -> {
+                        headers.setBasicAuth(serviceUsername, serviceSecret);
+                        if (userId != null) headers.set("X-Authenticated-User", userId);
+                    })
                     .retrieve()
                     .toEntity(new ParameterizedTypeReference<>() { });
         } catch (RestClientResponseException exception) {

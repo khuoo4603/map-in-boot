@@ -99,7 +99,7 @@ class HeaderUsageCollectorAdapterTest {
 
     @Test
     void keepsUnsupportedContextReadyWithoutFacts() {
-        try (AnnotationConfigApplicationContext context = emptyContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(EmptyConfiguration.class)) {
             var result = new HeaderUsageCollectorAdapter().collect(
                     new CollectionContext(context, "empty", "instance"));
 
@@ -138,13 +138,6 @@ class HeaderUsageCollectorAdapterTest {
         if (configurations.length > 0) {
             context.register(configurations);
         }
-        context.refresh();
-        return context;
-    }
-
-    private AnnotationConfigApplicationContext emptyContext() {
-        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-        context.register(EmptyConfiguration.class);
         context.refresh();
         return context;
     }

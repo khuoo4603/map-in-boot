@@ -83,9 +83,9 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         CollectionReport report = context.collectionReport();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Map<String, Evidence> evidenceById = evidenceById(report.evidence());
-        List<Fact> endpoints = facts(report, ENDPOINT_TYPE);
+        List<Fact> endpoints = AnalysisData.facts(report, ENDPOINT_TYPE);
         List<Fact> credentialFacts = credentialFacts(report);
-        List<Fact> authorityFacts = facts(report, AUTHORITY_TYPE);
+        List<Fact> authorityFacts = AnalysisData.facts(report, AUTHORITY_TYPE);
         List<Fact> authorizationFacts = authorizationFacts(report);
         boolean partial = collectionStatus(report, endpoints, credentialFacts, authorityFacts, diagnostics);
         Map<RelationKey, RelationData> relationData = new TreeMap<>(relationKeyComparator());
@@ -95,7 +95,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         List<ResolvedUsage> resolvedUsages = new ArrayList<>();
 
         for (Fact endpoint : endpoints) {
-            HandlerSignature handler = parseHandler(endpoint.attributes().get("handler"));
+            HandlerSignature handler = HandlerSignature.parse(endpoint.attributes().get("handler"));
             MethodLocation handlerLocation = handlerLocation(handler);
             if (handlerLocation == null) {
                 partial = true;
@@ -872,12 +872,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                 .toList();
     }
 
-    private List<Fact> facts(CollectionReport report, String type) {
-        return report.facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .toList();
-    }
-
     private Map<String, Evidence> evidenceById(List<Evidence> evidence) {
         Map<String, Evidence> values = new LinkedHashMap<>();
         for (Evidence item : evidence) {
@@ -984,21 +978,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         } catch (ClassNotFoundException exception) {
             throw new IllegalArgumentException("Handler parameter type 확인 실패", exception);
         }
-    }
-
-    private HandlerSignature parseHandler(String value) {
-        if (isBlank(value)) {
-            return null;
-        }
-        int separator = value.indexOf('#');
-        int open = value.indexOf('(', separator + 1);
-        int close = value.lastIndexOf(')');
-        if (separator <= 0 || open <= separator || close < open) {
-            return null;
-        }
-        String parameters = value.substring(open + 1, close);
-        List<String> parameterTypes = parameters.isBlank() ? List.of() : List.of(parameters.split(",", -1));
-        return new HandlerSignature(value.substring(0, separator), value.substring(separator + 1, open), parameterTypes);
     }
 
     private MethodLocation parseLocation(String value) {
@@ -1166,9 +1145,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         STATIC,
         OTHER,
         UNKNOWN
-    }
-
-    private record HandlerSignature(String className, String methodName, List<String> parameterTypes) {
     }
 
     private record MethodLocation(String className, String methodName, String descriptor) {
@@ -1569,18 +1545,16 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
             @Override
             public void visitLookupSwitchInsn(Label defaultHandler, int[] keys, Label... labels) {
-                controlFlowTargets.add(defaultHandler);
-                controlFlowTargets.addAll(Arrays.asList(labels));
-                Map<Integer, StackValue> localState = Map.copyOf(locals);
-                incomingLocals.computeIfAbsent(defaultHandler, ignored -> new ArrayList<>()).add(localState);
-                Arrays.stream(labels).forEach(label -> incomingLocals.computeIfAbsent(label,
-                        ignored -> new ArrayList<>()).add(localState));
-                stack.clear();
-                markUncertain();
+                visitSwitch(defaultHandler, labels);
             }
 
             @Override
             public void visitTableSwitchInsn(int min, int max, Label defaultHandler, Label... labels) {
+                visitSwitch(defaultHandler, labels);
+            }
+
+            // Switch 분기별 지역 상태와 불확실성 기록
+            private void visitSwitch(Label defaultHandler, Label... labels) {
                 controlFlowTargets.add(defaultHandler);
                 controlFlowTargets.addAll(Arrays.asList(labels));
                 Map<Integer, StackValue> localState = Map.copyOf(locals);

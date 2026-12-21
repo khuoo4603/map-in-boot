@@ -32,18 +32,18 @@ public final class ObjectBindingFindingRule {
         Set<String> availableEvidence = evidenceById.keySet();
         Map<String, Fact> requirements = factsBySubject(report, REQUIREMENT_TYPE);
         Map<String, Fact> paths = factsBySubject(report, PATH_TYPE);
-        List<Fact> checks = facts(report, "OBJECT_AUTHORIZATION");
+        List<Fact> checks = FindingData.facts(report, "OBJECT_AUTHORIZATION");
         Map<String, Finding> findings = new LinkedHashMap<>();
 
         for (Fact requirement : requirements.values()) {
-            if (!hasEvidence(requirement, availableEvidence)) {
+            if (!FindingData.hasEvidence(requirement, availableEvidence)) {
                 continue;
             }
             for (Fact path : paths.values()) {
                 if (!matches(requirement, path)
                         || !POSITIVE_OUTCOMES.contains(path.attributes().get("pathOutcome"))
                         || !"COMPLETE_SUPPORTED_PATH".equals(path.attributes().get("coverage"))
-                        || !hasEvidence(path, availableEvidence)) {
+                        || !FindingData.hasEvidence(path, availableEvidence)) {
                     continue;
                 }
                 Set<String> evidenceIds = new TreeSet<>(requirement.evidenceIds());
@@ -81,9 +81,9 @@ public final class ObjectBindingFindingRule {
         Map<String, List<Fact>> byHandler = checks.stream()
                 .filter(fact -> "ASSIGNMENT_DENY".equals(fact.attributes().get("checkKind")))
                 .filter(fact -> !isBlank(fact.attributes().get("handler")))
-                .filter(fact -> hasEvidence(fact, availableEvidence))
+                .filter(fact -> FindingData.hasEvidence(fact, availableEvidence))
                 .collect(Collectors.groupingBy(fact -> fact.attributes().get("handler")));
-        Map<String, List<Fact>> requirementsByHandler = facts(report, REQUIREMENT_TYPE).stream()
+        Map<String, List<Fact>> requirementsByHandler = FindingData.facts(report, REQUIREMENT_TYPE).stream()
                 .filter(fact -> !isBlank(fact.attributes().get("handler")))
                 .collect(Collectors.groupingBy(fact -> fact.attributes().get("handler")));
         Set<String> confirmedRequirements = new java.util.HashSet<>();
@@ -160,16 +160,9 @@ public final class ObjectBindingFindingRule {
     }
 
 
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
-    }
-
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
         Map<String, Fact> factsBySubject = new LinkedHashMap<>();
-        for (Fact fact : facts(report, type)) {
+        for (Fact fact : FindingData.facts(report, type)) {
             Fact existing = factsBySubject.putIfAbsent(fact.subjectKey(), fact);
             if (existing != null && !existing.equals(fact)) {
                 throw new MapInBootException(ErrorCode.INVALID_STATE,
@@ -183,12 +176,6 @@ public final class ObjectBindingFindingRule {
         return same(requirement.attributes().get("handler"), path.attributes().get("handler"))
                 && same(requirement.attributes().get("resourceType"), path.attributes().get("resourceType"))
                 && same(requirement.subjectKey(), path.attributes().get("requirementKey"));
-    }
-
-    private boolean hasEvidence(Fact fact, Set<String> availableEvidence) {
-        return fact != null && !fact.evidenceIds().isEmpty()
-                && fact.evidenceIds().stream().allMatch(id -> !isBlank(id))
-                && availableEvidence.containsAll(fact.evidenceIds());
     }
 
     private Map<String, Evidence> evidenceById(AnalysisReport report) {

@@ -27,12 +27,12 @@ final class PublicEndpointFindingRule {
         if (!ready(report)) {
             return List.of();
         }
-        Map<String, Fact> chains = factsBySubject(report, CHAIN_TYPE);
+        Map<String, Fact> chains = FindingData.factsBySubject(report, CHAIN_TYPE);
         List<Fact> policies = report.collectionReport().facts().stream()
                 .filter(fact -> POLICY_TYPE.equals(fact.type()))
                 .toList();
         List<Finding> findings = new ArrayList<>();
-        for (Fact endpoint : endpoints(report)) {
+        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
             Relation matchedBy = matchedBy(report, endpoint);
             Fact chain = matchedBy == null ? null : chains.get(matchedBy.targetKey());
             if (!matchesChain(matchedBy, chain, endpoint)) {
@@ -82,7 +82,7 @@ final class PublicEndpointFindingRule {
             Map<String, Fact> chains,
             List<Fact> policies
     ) {
-        return endpoints(report).stream()
+        return FindingData.facts(report, ENDPOINT_TYPE).stream()
                 .filter(candidate -> !candidate.subjectKey().equals(endpoint.subjectKey()))
                 .filter(candidate -> sameController(endpoint, candidate))
                 .filter(candidate -> sharesSpecificRoutePrefix(endpoint, candidate))
@@ -188,22 +188,6 @@ final class PublicEndpointFindingRule {
                 && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY
                 && report.statusByAdapter().get("security-endpoint-chain-matching") != null
                 && report.statusByAdapter().get("security-endpoint-chain-matching") != AnalysisStatus.UNKNOWN;
-    }
-
-    private List<Fact> endpoints(AnalysisReport report) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> ENDPOINT_TYPE.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
-    }
-
-    private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
-        Map<String, Fact> facts = new TreeMap<>();
-        report.collectionReport().facts().stream()
-                .filter(fact -> type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::id))
-                .forEach(fact -> facts.putIfAbsent(fact.subjectKey(), fact));
-        return facts;
     }
 
     private Relation matchedBy(AnalysisReport report, Fact endpoint) {

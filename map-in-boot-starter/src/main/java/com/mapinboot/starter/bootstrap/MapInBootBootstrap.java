@@ -20,6 +20,7 @@ import com.mapinboot.starter.snapshot.LocalSnapshotStore;
 import com.mapinboot.starter.snapshot.SnapshotAssembler;
 import com.mapinboot.starter.snapshot.SnapshotJsonCodec;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -142,7 +143,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 log.warn("Map in Boot 분석에 필요한 Adapter가 등록되지 않았습니다.");
                 return;
             }
-            if (hasIncompleteStatus(collected) || hasIncompleteStatus(analyzed)) {
+            if (hasIncompleteStatus(collected.statusByAdapter()) || hasIncompleteStatus(analyzed.statusByAdapter())) {
                 log.warn("Map in Boot 분석이 부분 상태로 완료되었습니다.");
                 return;
             }
@@ -200,14 +201,9 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         }
     }
 
-    private boolean hasIncompleteStatus(CollectionReport report) {
-        return report.statusByAdapter().containsValue(AnalysisStatus.PARTIAL)
-                || report.statusByAdapter().containsValue(AnalysisStatus.UNKNOWN);
-    }
-
-    private boolean hasIncompleteStatus(AnalysisReport report) {
-        return report.statusByAdapter().containsValue(AnalysisStatus.PARTIAL)
-                || report.statusByAdapter().containsValue(AnalysisStatus.UNKNOWN);
+    // PARTIAL·UNKNOWN 상태 포함 여부 확인
+    private boolean hasIncompleteStatus(Map<String, AnalysisStatus> statuses) {
+        return statuses.containsValue(AnalysisStatus.PARTIAL) || statuses.containsValue(AnalysisStatus.UNKNOWN);
     }
 
     private boolean isComplete(CollectionReport collection, AnalysisReport analysis) {
@@ -238,7 +234,8 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 .map(com.mapinboot.core.evidence.Fact::type)
                 .collect(java.util.stream.Collectors.toSet());
         return collectedFactTypes.containsAll(requiredFactTypes)
-                && !hasIncompleteStatus(collection) && !hasIncompleteStatus(analysis);
+                && !hasIncompleteStatus(collection.statusByAdapter())
+                && !hasIncompleteStatus(analysis.statusByAdapter());
     }
 
     private Set<String> activeIds(List<?> adapters) {
@@ -332,7 +329,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         if (!persistenceComplete.get()) {
             return "ANALYZING";
         }
-        if (hasIncompleteStatus(collected) || hasIncompleteStatus(analyzed)) {
+        if (hasIncompleteStatus(collected.statusByAdapter()) || hasIncompleteStatus(analyzed.statusByAdapter())) {
             return "PARTIAL";
         }
         if (!currentExecutionComplete.get() || persistenceSkipped.get()) {

@@ -1009,6 +1009,18 @@
     return viewGraph;
   }
 
+  function applyPreparedView(key, graph) {
+    cacheSet(state.viewGraphCache, key, graph, 12);
+    if (currentViewGraphKey() !== key) {
+      if (state.preparingViewKey === key) state.preparingViewKey = null;
+      return;
+    }
+    state.preparingViewKey = null;
+    state.viewGraph = graph;
+    renderGraphView("initial");
+    if (graph.nodes.length > 0) void layoutGraph();
+  }
+
   function requestPreparedView(key, task, endpointId) {
     if (state.pendingViewPreparations.has(key) || !layoutClient || !layoutClient.prepareGraph) return;
     const generation = state.snapshotGeneration;
@@ -1024,30 +1036,14 @@
         return;
       }
       const graph = hydratePreparedView(result);
-      cacheSet(state.viewGraphCache, key, graph, 12);
-      if (currentViewGraphKey() !== key) {
-        if (state.preparingViewKey === key) state.preparingViewKey = null;
-        return;
-      }
-      state.preparingViewKey = null;
-      state.viewGraph = graph;
-      renderGraphView("initial");
-      if (graph.nodes.length > 0) void layoutGraph();
+      applyPreparedView(key, graph);
     }).catch(() => {
       state.pendingViewPreparations.delete(key);
       if (generation !== state.snapshotGeneration) return;
       const graph = task === "connectedGraph"
         ? flowClient.deriveConnectedGraph(state.graph, state.flowIndex)
         : flowClient.deriveEndpointGraph(state.graph, endpointId, state.flowIndex);
-      cacheSet(state.viewGraphCache, key, graph, 12);
-      if (currentViewGraphKey() !== key) {
-        if (state.preparingViewKey === key) state.preparingViewKey = null;
-        return;
-      }
-      state.preparingViewKey = null;
-      state.viewGraph = graph;
-      renderGraphView("initial");
-      if (graph.nodes.length > 0) void layoutGraph();
+      applyPreparedView(key, graph);
     });
   }
 

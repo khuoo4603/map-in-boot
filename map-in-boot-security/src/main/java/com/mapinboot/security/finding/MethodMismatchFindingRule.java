@@ -34,11 +34,11 @@ final class MethodMismatchFindingRule {
         }
         Map<String, Fact> chains = factsBySubject(report, CHAIN_TYPE);
         Map<String, Fact> methods = factsBySubject(report, METHOD_TYPE);
-        List<Fact> policies = facts(report, POLICY_TYPE);
+        List<Fact> policies = FindingData.facts(report, POLICY_TYPE);
         Set<String> availableEvidence = evidenceIds(report.evidence());
         Map<String, Finding> findings = new LinkedHashMap<>();
 
-        for (Fact endpoint : facts(report, ENDPOINT_TYPE)) {
+        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
             UrlProtection url = urlProtection(report, endpoint, chains, policies);
             if (url == null || !hasEvidence(availableEvidence, url.evidenceIds())) {
                 continue;
@@ -213,17 +213,10 @@ final class MethodMismatchFindingRule {
 
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
         Map<String, Fact> facts = new LinkedHashMap<>();
-        facts(report, type).stream()
+        FindingData.facts(report, type).stream()
                 .sorted(Comparator.comparing(Fact::id))
                 .forEach(fact -> facts.putIfAbsent(fact.subjectKey(), fact));
         return facts;
-    }
-
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
     }
 
     private Set<String> evidenceIds(List<Evidence> evidence) {

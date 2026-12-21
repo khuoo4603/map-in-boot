@@ -1687,26 +1687,6 @@
         return card;
     }
 
-    async function renderMyHome(root, requestId) {
-        if (!await ensureCustomerAccess(root, requestId)) {
-            return;
-        }
-        root.replaceChildren();
-        renderHeading(root, "내 계좌", "내 계좌", "보유 계좌와 거래내역을 확인합니다.");
-        try {
-            const accounts = await accountRequest("/api/my/accounts");
-            if (!isCurrentScreen(root, requestId)) {
-                return;
-            }
-            if (!Array.isArray(accounts)) {
-                throw new Error("계좌 응답 형식 오류");
-            }
-            renderAccountList(root, accounts, requestId);
-        } catch (error) {
-            handleScreenError(root, error, requestId);
-        }
-    }
-
     async function renderAccounts(root, requestId) {
         if (!await ensureCustomerAccess(root, requestId)) {
             return;
@@ -4852,7 +4832,7 @@
         }
         const root = screenRoot();
         const screen = {
-            "/demo/my/index.html": ["나의 금융", renderMyHome],
+            "/demo/my/index.html": ["나의 금융", renderAccounts],
             "/demo/accounts/index.html": ["내 계좌", renderAccounts],
             "/demo/accounts/detail.html": ["계좌 상세", renderAccountDetail],
             "/demo/savings/index.html": ["예적금 상품", renderSavingsList],

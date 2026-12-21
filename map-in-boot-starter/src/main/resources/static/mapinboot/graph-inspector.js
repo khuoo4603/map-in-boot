@@ -940,13 +940,15 @@
         && adapterIds.includes(component.parentId));
       if (!entries.length) return;
       appendHeading(parent, "등록된 MVC 처리 구성");
-      entries.forEach((component) => {
-        const block = appendElement(parent, "div", "inspector-relation");
-        appendRow(block, "구성 유형", component.kind);
-        appendRow(block, "구현 클래스", component.className || "확인 불가");
-        appendAttributes(block, component.attributes);
-        appendRuntimeEvidence(block, snapshot, component.evidenceIds);
-      });
+      entries.forEach((component) => appendComponentDetails(parent, snapshot, component));
+    }
+
+    function appendComponentDetails(parent, snapshot, component) {
+      const block = appendElement(parent, "div", "inspector-relation");
+      appendRow(block, "구성 유형", component.kind);
+      appendRow(block, "구현 클래스", component.className || "확인 불가");
+      appendAttributes(block, component.attributes);
+      appendRuntimeEvidence(block, snapshot, component.evidenceIds);
     }
 
     function appendHostConfigurationDetails(parent, snapshot, item) {
@@ -956,13 +958,7 @@
         && (!item.contextId || component.contextId === item.contextId));
       if (!related.length) return;
       appendHeading(parent, "웹 서버 내부 구성");
-      related.forEach((component) => {
-        const block = appendElement(parent, "div", "inspector-relation");
-        appendRow(block, "구성 유형", component.kind);
-        appendRow(block, "구현 클래스", component.className || "확인 불가");
-        appendAttributes(block, component.attributes);
-        appendRuntimeEvidence(block, snapshot, component.evidenceIds);
-      });
+      related.forEach((component) => appendComponentDetails(parent, snapshot, component));
     }
 
     function appendNodeButton(parent, node, direction) {

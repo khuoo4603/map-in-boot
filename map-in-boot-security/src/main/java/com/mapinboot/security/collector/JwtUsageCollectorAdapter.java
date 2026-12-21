@@ -58,10 +58,10 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         if (!(context.applicationContext() instanceof ConfigurableApplicationContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectorResults.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
@@ -151,10 +151,6 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
         }
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

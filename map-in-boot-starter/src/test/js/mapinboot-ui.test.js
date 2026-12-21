@@ -339,6 +339,67 @@ function loadUi({ fetchImpl, authStatusImpl, timers, animationClock, clipboard, 
   };
 }
 
+function completedStatus() {
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ phase: "COMPLETED", persistedSnapshotPresent: false })
+  });
+}
+
+function assertFilterRows(ordered) {
+  const rows = new Map();
+  ordered.forEach((position) => {
+    const row = rows.get(position.y) || [];
+    row.push(position);
+    rows.set(position.y, row);
+  });
+  assert.ok(Array.from(rows.values()).every((row) => row.length <= 4));
+  assert.ok(Array.from(rows.values()).every((row) => row.every((position, index) =>
+    index === 0 || position.x > row[index - 1].x)));
+}
+
+function graphLayers(elements) {
+  return {
+    svg: elements.get("graph-svg"),
+    viewport: elements.get("graph-viewport"),
+    areaLayer: elements.get("graph-areas"),
+    projectionLayer: elements.get("graph-flow-projection"),
+    guideLayer: elements.get("graph-guides"),
+    edgeLayer: elements.get("graph-edges"),
+    nodeLayer: elements.get("graph-nodes"),
+    findingLayer: elements.get("graph-finding-sections"),
+    findingTitleLayer: elements.get("graph-finding-section-titles")
+  };
+}
+
+function addIdentityFilters(graph, count) {
+  for (let index = 0; index < count; index += 1) {
+    graph.nodes.push({
+      id: `identity-filter-${index}`,
+      type: "FILTER",
+      serviceId: "identity",
+      label: `Identity Filter ${index}`,
+      attributes: {
+        registrationKind: "SECURITY",
+        filterClass: "com.example.IdentityFilter",
+        chainKey: "chain-b",
+        filterOrder: String(index + 1)
+      },
+      evidenceIds: []
+    });
+    graph.edges.push({
+      id: `identity-filtered-${index}`,
+      sourceId: "chain-b",
+      targetId: `identity-filter-${index}`,
+      type: "FILTERED_BY",
+      attributes: { registrationKind: "SECURITY", filterOrder: String(index + 1) },
+      confidence: "CONFIRMED",
+      evidenceIds: []
+    });
+  }
+}
+
 test("로그인 Form은 JavaScript가 실행되지 않아도 비밀번호를 URL에 넣지 않음", () => {
   const form = loginHtml.match(/<form\b[^>]*>/i)?.[0] || "";
   assert.match(form, /\bmethod="post"/i);
@@ -355,11 +416,7 @@ test("일시적인 인증 상태 조회 실패는 PASSWORD 모드와 로그아�
   });
   const { ui, elements, window, setAuthStatus } = loadUi({
     authStatusImpl: authStatus,
-    fetchImpl: () => Promise.resolve({
-      ok: true,
-      status: 200,
-      json: async () => ({ phase: "COMPLETED", persistedSnapshotPresent: false })
-    })
+    fetchImpl: completedStatus
   });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -380,11 +437,7 @@ test("페이지 복귀 중 인증 상태 네트워크 오류는 로그아웃 처
       status: 200,
       json: async () => ({ mode: "PASSWORD", authenticated: true, csrfToken: "csrf-token" })
     }),
-    fetchImpl: () => Promise.resolve({
-      ok: true,
-      status: 200,
-      json: async () => ({ phase: "COMPLETED", persistedSnapshotPresent: false })
-    })
+    fetchImpl: completedStatus
   });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -406,11 +459,7 @@ test("다른 탭 로그아웃 후 문서 복귀 시 Snapshot·Graph·Finding을 
       status: 200,
       json: async () => ({ mode: "PASSWORD", authenticated, csrfToken: "csrf-token" })
     }),
-    fetchImpl: () => Promise.resolve({
-      ok: true,
-      status: 200,
-      json: async () => ({ phase: "COMPLETED", persistedSnapshotPresent: false })
-    })
+    fetchImpl: completedStatus
   });
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -4265,30 +4314,7 @@ test("상세 MAP의 실제 READS·USES 관계와 표준 Filter 판정을 분리 
 test("Edge가 적은 Graph와 다른 Chain의 대량 Filter에서도 상세 ELK 입력 범위를 제한함", async () => {
   const { ui, layoutCalls } = loadUi();
   const graph = detailGraphFixture();
-  for (let index = 0; index < 61; index += 1) {
-    graph.nodes.push({
-      id: `identity-filter-${index}`,
-      type: "FILTER",
-      serviceId: "identity",
-      label: `Identity Filter ${index}`,
-      attributes: {
-        registrationKind: "SECURITY",
-        filterClass: "com.example.IdentityFilter",
-        chainKey: "chain-b",
-        filterOrder: String(index + 1)
-      },
-      evidenceIds: []
-    });
-    graph.edges.push({
-      id: `identity-filtered-${index}`,
-      sourceId: "chain-b",
-      targetId: `identity-filter-${index}`,
-      type: "FILTERED_BY",
-      attributes: { registrationKind: "SECURITY", filterOrder: String(index + 1) },
-      confidence: "CONFIRMED",
-      evidenceIds: []
-    });
-  }
+  addIdentityFilters(graph, 61);
 
   ui.renderGraph(graph);
   ui.openEndpointDetail("endpoint-a");
@@ -5351,25 +5377,7 @@ test("[T14] Identity형 103 Node·83 Edge·61 FILTERED_BY Graph를 ELK·MiniMap�
   const { ui, elements, layoutCalls } = loadUi();
   const graph = detailGraphFixture();
   ui.state.includeUnconnectedNodes = true;
-  for (let index = 0; index < 58; index += 1) {
-    graph.nodes.push({
-      id: `identity-filter-${index}`,
-      type: "FILTER",
-      serviceId: "identity",
-      label: `Identity Filter ${index}`,
-      attributes: { registrationKind: "SECURITY", filterClass: "com.example.IdentityFilter", chainKey: "chain-b", filterOrder: String(index + 1) },
-      evidenceIds: []
-    });
-    graph.edges.push({
-      id: `identity-filtered-${index}`,
-      sourceId: "chain-b",
-      targetId: `identity-filter-${index}`,
-      type: "FILTERED_BY",
-      attributes: { registrationKind: "SECURITY", filterOrder: String(index + 1) },
-      confidence: "CONFIRMED",
-      evidenceIds: []
-    });
-  }
+  addIdentityFilters(graph, 58);
   while (graph.nodes.length < 103) {
     const index = graph.nodes.length;
     graph.nodes.push({
@@ -5615,17 +5623,7 @@ test("겹치는 Edge 라벨은 선택·Hover해도 Node 위에 강제 표시하�
   snapshot.edges = [{ id: "secured-edge", sourceId: "source", targetId: "target", type: "SECURED_BY", confidence: "CONFIRMED", evidenceIds: [] }];
   snapshot.findings = [];
   const graph = window.MapInBootGraph.normalize(snapshot);
-  const layers = {
-    svg: elements.get("graph-svg"),
-    viewport: elements.get("graph-viewport"),
-    areaLayer: elements.get("graph-areas"),
-    projectionLayer: elements.get("graph-flow-projection"),
-    guideLayer: elements.get("graph-guides"),
-    edgeLayer: elements.get("graph-edges"),
-    nodeLayer: elements.get("graph-nodes"),
-    findingLayer: elements.get("graph-finding-sections"),
-    findingTitleLayer: elements.get("graph-finding-section-titles")
-  };
+  const layers = graphLayers(elements);
   const positions = { source: { x: 0, y: 0 }, target: { x: 400, y: 0 }, blocker: { x: 300, y: 0 } };
   let clickedEdgeId = "";
   const render = (selection = null) => window.MapInBootGraph.render(graph, layers, {
@@ -5667,13 +5665,7 @@ test("같은 구간의 선택·Hover Edge 라벨은 서로 겹치지 않는 후�
   ];
   snapshot.findings = [];
   const graph = window.MapInBootGraph.normalize(snapshot);
-  const layers = {
-    svg: elements.get("graph-svg"), viewport: elements.get("graph-viewport"),
-    areaLayer: elements.get("graph-areas"), projectionLayer: elements.get("graph-flow-projection"),
-    guideLayer: elements.get("graph-guides"), edgeLayer: elements.get("graph-edges"),
-    nodeLayer: elements.get("graph-nodes"), findingLayer: elements.get("graph-finding-sections"),
-    findingTitleLayer: elements.get("graph-finding-section-titles")
-  };
+  const layers = graphLayers(elements);
   window.MapInBootGraph.render(graph, layers, {
     positions: { source: { x: 0, y: 0 }, target: { x: 500, y: 0 } },
     selection: { kind: "edge", id: "secured-edge" },
@@ -5854,15 +5846,7 @@ test("Chain별 Security Filter 순서와 4열 줄바꿈이 안정적이며 실�
     assert.ok(ordered.every((position, index) => index === 0
       || position.y > ordered[index - 1].y
       || position.x > ordered[index - 1].x));
-    const rows = new Map();
-    ordered.forEach((position) => {
-      const row = rows.get(position.y) || [];
-      row.push(position);
-      rows.set(position.y, row);
-    });
-    assert.ok(Array.from(rows.values()).every((row) => row.length <= 4));
-    assert.ok(Array.from(rows.values()).every((row) => row.every((position, index) =>
-      index === 0 || position.x > row[index - 1].x)));
+    assertFilterRows(ordered);
   });
   const lanes = ui.state.layout.plan.lanes;
   lanes.slice(0, -1).forEach((lane, index) => {
@@ -5912,15 +5896,7 @@ test("Security Filter는 동일 Chain의 동일 수평 대역에서 filterOrder 
       .filter((edge) => edge.type === "FILTERED_BY" && edge.sourceId === chainId)
       .sort((left, right) => Number(left.attributes.filterOrder) - Number(right.attributes.filterOrder));
     const ordered = relations.map((edge) => positions[edge.targetId]);
-    const rows = new Map();
-    ordered.forEach((position) => {
-      const row = rows.get(position.y) || [];
-      row.push(position);
-      rows.set(position.y, row);
-    });
-    assert.ok(Array.from(rows.values()).every((row) => row.length <= 4));
-    assert.ok(Array.from(rows.values()).every((row) => row.every((position, index) =>
-      index === 0 || position.x > row[index - 1].x)));
+    assertFilterRows(ordered);
   });
   assert.equal(ui.state.layout.plan.routeDiagnostics.nodeOverlaps, 0, JSON.stringify(ui.state.layout.positions));
   assert.equal(ui.state.layout.plan.routeDiagnostics.edgeNodeIntersections, 0);
@@ -7197,17 +7173,7 @@ test("세 개 이상 Chain의 기술 영역은 행마다 나뉘지 않고 전체
 test("Finding에 연결된 Edge는 강조 상태가 없을 때도 Finding 식별을 유지함", () => {
   const { window, elements } = loadUi();
   const graph = window.MapInBootGraph.normalize(graphFixture());
-  const layers = {
-    svg: elements.get("graph-svg"),
-    viewport: elements.get("graph-viewport"),
-    areaLayer: elements.get("graph-areas"),
-    projectionLayer: elements.get("graph-flow-projection"),
-    guideLayer: elements.get("graph-guides"),
-    edgeLayer: elements.get("graph-edges"),
-    nodeLayer: elements.get("graph-nodes"),
-    findingLayer: elements.get("graph-finding-sections"),
-    findingTitleLayer: elements.get("graph-finding-section-titles")
-  };
+  const layers = graphLayers(elements);
   const positions = Object.fromEntries(graph.nodes.map((node, index) => [node.id, { x: index * 320, y: 0 }]));
   window.MapInBootGraph.render(graph, layers, {
     positions,
@@ -10205,13 +10171,7 @@ test("보안 복합 카드는 원본 유형 색상과 항목 접근성 정보를
   );
   const normalizedGraph = ui.normalizeGraph(graph);
   const layoutResult = layoutApi.semanticLayout(normalizedGraph, { positions: {} });
-  const layers = {
-    svg: elements.get("graph-svg"), viewport: elements.get("graph-viewport"),
-    areaLayer: elements.get("graph-areas"), projectionLayer: elements.get("graph-flow-projection"),
-    guideLayer: elements.get("graph-guides"), edgeLayer: elements.get("graph-edges"),
-    nodeLayer: elements.get("graph-nodes"), findingLayer: elements.get("graph-finding-sections"),
-    findingTitleLayer: elements.get("graph-finding-section-titles")
-  };
+  const layers = graphLayers(elements);
   window.MapInBootGraph.render(normalizedGraph, layers, {
     positions: layoutResult.positions, bounds: { width: layoutResult.width, height: layoutResult.height },
     layoutPlan: layoutResult.plan, findings: []

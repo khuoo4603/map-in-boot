@@ -4,7 +4,6 @@ import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.graph.StableIdGenerator;
-import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.CoverageState;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeComponent;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeCoverage;
@@ -43,7 +42,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
 
     @Override
     public RuntimeArchitectureContribution collect(String serviceId, CollectionReport collectionReport) {
-        String contextId = contextScope(applicationContext);
+        String contextId = RuntimeData.contextScope(applicationContext);
         List<RuntimeComponent> components = new ArrayList<>();
         List<RuntimeRelationship> relationships = new ArrayList<>();
         List<RuntimeCoverage> coverage = new ArrayList<>();
@@ -71,7 +70,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
         String serverId = serverId(serviceId, contextId);
         TomcatCollection tomcat = collectTomcat(serviceId, contextId, servletContext, serverId,
                 components, relationships, evidence);
-        String containerId = componentId(serviceId, contextId, "SERVLET_CONTEXT", contextPath, className);
+        String containerId = RuntimeData.componentId(serviceId, contextId, "SERVLET_CONTEXT", contextPath, className);
         Map<String, String> contextAttributes = new TreeMap<>();
         contextAttributes.put("contextPath", value(contextPath));
         contextAttributes.put("serverInfo", value(serverInfo));
@@ -80,7 +79,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 contextId, tomcat.servletContextParentId() == null
                 ? serverId == null ? rootId : serverId : tomcat.servletContextParentId(),
                 contextAttributes, List.of(), List.of(containerId)));
-        relationships.add(relationship(serviceId, contextId, tomcat.servletContextParentId() == null
+        relationships.add(RuntimeData.relationship(serviceId, contextId, tomcat.servletContextParentId() == null
                         ? serverId == null ? rootId : serverId : tomcat.servletContextParentId(),
                 containerId, "CONTAINS"));
 
@@ -111,7 +110,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 List<String> mappings = registration.getMappings().stream().sorted().toList();
                 String servletClass = registration.getClassName();
                 String kind = DISPATCHER_SERVLET.equals(servletClass) ? "DISPATCHER_SERVLET" : "SERVLET_REGISTRATION";
-                String id = componentId(serviceId, contextId, kind, name, String.join("|", mappings) + "|" + servletClass);
+                String id = RuntimeData.componentId(serviceId, contextId, kind, name, String.join("|", mappings) + "|" + servletClass);
                 List<String> graphNodeIds = facts.stream()
                         .filter(fact -> "SERVLET_REGISTRATION".equals(fact.type())
                                 && name.equals(fact.attributes().get("servletName")))
@@ -124,7 +123,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 addEvidence(evidence, id, "servlet:" + name, "실제 Servlet 등록");
                 components.add(new RuntimeComponent(id, kind, servletClass, name, contextId, containerId,
                         attributes, graphNodeIds, List.of(id)));
-                relationships.add(relationship(serviceId, contextId, containerId, id, "REGISTERED_IN"));
+                relationships.add(RuntimeData.relationship(serviceId, contextId, containerId, id, "REGISTERED_IN"));
             } catch (RuntimeException exception) { partial = true; }
         }
         return partial;
@@ -144,7 +143,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 String name = entry.getKey();
                 FilterRegistration registration = entry.getValue();
                 String filterClass = registration.getClassName();
-                String id = componentId(serviceId, contextId, "SERVLET_FILTER_REGISTRATION", name, filterClass);
+                String id = RuntimeData.componentId(serviceId, contextId, "SERVLET_FILTER_REGISTRATION", name, filterClass);
                 List<String> graphNodeIds = facts.stream()
                         .filter(fact -> "FILTER_REGISTRATION".equals(fact.type())
                                 && "SERVLET".equals(fact.attributes().get("registrationKind"))
@@ -159,7 +158,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 addEvidence(evidence, id, "filter:" + name, "실제 Servlet Filter 등록");
                 components.add(new RuntimeComponent(id, "SERVLET_FILTER_REGISTRATION", filterClass, name,
                         contextId, containerId, attributes, graphNodeIds, List.of(id)));
-                relationships.add(relationship(serviceId, contextId, containerId, id, "REGISTERED_IN"));
+                relationships.add(RuntimeData.relationship(serviceId, contextId, containerId, id, "REGISTERED_IN"));
             } catch (RuntimeException exception) { partial = true; }
         }
         return partial;
@@ -174,23 +173,6 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
         return null;
     }
 
-    private String contextScope(ApplicationContext context) {
-        List<String> hierarchy = new ArrayList<>();
-        ApplicationContext current = context;
-        while (current != null) {
-            hierarchy.add(current.getClass().getName());
-            current = current.getParent();
-        }
-        java.util.Collections.reverse(hierarchy);
-        String path = "";
-        if (context instanceof WebApplicationContext webContext && webContext.getServletContext() != null) {
-            try { path = webContext.getServletContext().getContextPath(); }
-            catch (RuntimeException exception) { path = "UNKNOWN"; }
-        }
-        return RuntimeArchitectureAssembler.stableContextId(context.getId(), context.getClass().getName(),
-                String.join(">", hierarchy) + "|" + path);
-    }
-
     private String applicationContextId(String serviceId, String contextId) {
         String applicationClass = applicationContext.getClass().getName();
         return RuntimeArchitectureAssembler.stableId(serviceId, "APPLICATION_CONTEXT", contextId,
@@ -200,7 +182,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
     private String serverId(String serviceId, String contextId) {
         if (!(applicationContext instanceof WebServerApplicationContext webContext)) return null;
         WebServer server = webContext.getWebServer();
-        return server == null ? null : componentId(serviceId, contextId, "WEB_SERVER",
+        return server == null ? null : RuntimeData.componentId(serviceId, contextId, "WEB_SERVER",
                 applicationContext.getClass().getName(), server.getClass().getName());
     }
 
@@ -221,7 +203,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
             String serverClass = server.getClass().getName();
             String serverId = addTomcatComponent(serviceId, contextId, "TOMCAT_SERVER", "server", serverClass,
                     Map.of(), webServerId, components, evidence);
-            relationships.add(relationship(serviceId, contextId, webServerId, serverId, "CONTAINS"));
+            relationships.add(RuntimeData.relationship(serviceId, contextId, webServerId, serverId, "CONTAINS"));
 
             Object[] services = array(invoke(server, "findServices"));
             for (int serviceIndex = 0; serviceIndex < services.length; serviceIndex++) {
@@ -230,7 +212,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 String tomcatServiceId = addTomcatComponent(serviceId, contextId, "TOMCAT_SERVICE", serviceName,
                         service.getClass().getName(), Map.of("serviceName", serviceName), serverId,
                         components, evidence);
-                relationships.add(relationship(serviceId, contextId, serverId, tomcatServiceId, "CONTAINS"));
+                relationships.add(RuntimeData.relationship(serviceId, contextId, serverId, tomcatServiceId, "CONTAINS"));
 
                 Object[] connectors = array(invoke(service, "findConnectors"));
                 for (int connectorIndex = 0; connectorIndex < connectors.length; connectorIndex++) {
@@ -245,7 +227,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                     String connectorId = addTomcatComponent(serviceId, contextId, "TOMCAT_CONNECTOR",
                             serviceName + "-" + connectorIndex, connector.getClass().getName(), attributes,
                             tomcatServiceId, components, evidence);
-                    relationships.add(relationship(serviceId, contextId, tomcatServiceId, connectorId, "CONTAINS"));
+                    relationships.add(RuntimeData.relationship(serviceId, contextId, tomcatServiceId, connectorId, "CONTAINS"));
                 }
 
                 Object engine = invoke(service, "getContainer");
@@ -254,14 +236,14 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 String engineId = addTomcatComponent(serviceId, contextId, "TOMCAT_ENGINE", engineName,
                         engine.getClass().getName(), Map.of("engineName", engineName), tomcatServiceId,
                         components, evidence);
-                relationships.add(relationship(serviceId, contextId, tomcatServiceId, engineId, "CONTAINS"));
+                relationships.add(RuntimeData.relationship(serviceId, contextId, tomcatServiceId, engineId, "CONTAINS"));
                 Object[] hosts = array(invoke(engine, "findChildren"));
                 for (int hostIndex = 0; hostIndex < hosts.length; hostIndex++) {
                     Object host = hosts[hostIndex];
                     String hostName = text(invoke(host, "getName"), "host-" + hostIndex);
                     String hostId = addTomcatComponent(serviceId, contextId, "TOMCAT_HOST", hostName,
                             host.getClass().getName(), Map.of("hostName", hostName), engineId, components, evidence);
-                    relationships.add(relationship(serviceId, contextId, engineId, hostId, "CONTAINS"));
+                    relationships.add(RuntimeData.relationship(serviceId, contextId, engineId, hostId, "CONTAINS"));
                     Object[] contexts = array(invoke(host, "findChildren"));
                     for (int appIndex = 0; appIndex < contexts.length; appIndex++) {
                         Object tomcatContext = contexts[appIndex];
@@ -273,7 +255,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                                 tomcatContext.getClass().getName(), Map.of("contextPath", path), hostId,
                                 components, evidence);
                         matchedContextId = tomcatContextId;
-                        relationships.add(relationship(serviceId, contextId, hostId, tomcatContextId, "CONTAINS"));
+                        relationships.add(RuntimeData.relationship(serviceId, contextId, hostId, tomcatContextId, "CONTAINS"));
 
                         Object[] wrappers = array(invoke(tomcatContext, "findChildren"));
                         for (int wrapperIndex = 0; wrapperIndex < wrappers.length; wrapperIndex++) {
@@ -287,7 +269,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                             String wrapperId = addTomcatComponent(serviceId, contextId, "TOMCAT_WRAPPER",
                                     wrapperName, wrapper.getClass().getName(), wrapperAttributes, tomcatContextId,
                                     components, evidence);
-                            relationships.add(relationship(serviceId, contextId, tomcatContextId, wrapperId, "CONTAINS"));
+                            relationships.add(RuntimeData.relationship(serviceId, contextId, tomcatContextId, wrapperId, "CONTAINS"));
                         }
                         partial |= collectTomcatFilterMaps(serviceId, contextId, tomcatContext, tomcatContextId,
                                 components, relationships, evidence);
@@ -322,7 +304,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 String filterMapId = addTomcatComponent(serviceId, contextId, "TOMCAT_FILTER_MAPPING",
                         index + "|" + filterName, filterMap.getClass().getName(), attributes, parentId,
                         components, evidence);
-                relationships.add(relationship(serviceId, contextId, parentId, filterMapId, "REGISTERS"));
+                relationships.add(RuntimeData.relationship(serviceId, contextId, parentId, filterMapId, "REGISTERS"));
             }
             return partial;
         } catch (ReflectiveOperationException | RuntimeException exception) {
@@ -333,7 +315,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
     private String addTomcatComponent(String serviceId, String contextId, String kind, String owner,
                                       String className, Map<String, String> attributes, String parentId,
                                       List<RuntimeComponent> components, List<RuntimeEvidence> evidence) {
-        String id = componentId(serviceId, contextId, kind, owner, className);
+        String id = RuntimeData.componentId(serviceId, contextId, kind, owner, className);
         addEvidence(evidence, id, className, "실제 Tomcat 내부 객체");
         components.add(new RuntimeComponent(id, kind, className, null, contextId, parentId,
                 attributes, List.of(), List.of(id)));
@@ -371,18 +353,6 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
         if (value == null) return fallback;
         String text = value.toString();
         return text.isBlank() ? fallback : text;
-    }
-
-    private RuntimeRelationship relationship(String serviceId, String contextId, String sourceId,
-                                             String targetId, String kind) {
-        String id = RuntimeArchitectureAssembler.stableId(serviceId, "RELATIONSHIP", contextId, kind,
-                sourceId + "|" + targetId);
-        return new RuntimeRelationship(id, sourceId, targetId, kind,
-                RuntimeArchitecture.Confidence.CONFIRMED, Map.of(), List.of());
-    }
-
-    private String componentId(String serviceId, String contextId, String kind, String owner, String structure) {
-        return RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, owner, structure);
     }
 
     private void addEvidence(List<RuntimeEvidence> evidence, String id, String location, String summary) {

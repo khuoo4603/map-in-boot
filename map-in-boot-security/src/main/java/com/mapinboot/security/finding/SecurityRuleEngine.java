@@ -188,41 +188,34 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private List<ObjectBindingFacts> objectBindingFacts(AnalysisReport report, Set<String> availableEvidence) {
-        List<Fact> requirements = facts(report, "OBJECT_AUTHORIZATION_REQUIREMENT");
-        List<Fact> paths = facts(report, "OBJECT_ACCESS_PATH");
+        List<Fact> requirements = FindingData.facts(report, "OBJECT_AUTHORIZATION_REQUIREMENT");
+        List<Fact> paths = FindingData.facts(report, "OBJECT_ACCESS_PATH");
         return requirements.stream()
-                .filter(requirement -> hasEvidence(requirement, availableEvidence))
+                .filter(requirement -> FindingData.hasEvidence(requirement, availableEvidence))
                 .flatMap(requirement -> paths.stream()
                         .filter(path -> matches(requirement, path)
                                 && Set.of("UNGUARDED", "SOURCE_MISMATCH").contains(path.attributes().get("pathOutcome"))
                                 && "COMPLETE_SUPPORTED_PATH".equals(path.attributes().get("coverage"))
-                                && hasEvidence(path, availableEvidence))
+                                && FindingData.hasEvidence(path, availableEvidence))
                         .map(path -> new ObjectBindingFacts(requirement, path)))
                 .distinct()
                 .toList();
     }
 
     private List<StateBypassFacts> stateBypassFacts(AnalysisReport report, Set<String> availableEvidence) {
-        List<Fact> requirements = facts(report, "BUSINESS_SECURITY_STATE").stream()
+        List<Fact> requirements = FindingData.facts(report, "BUSINESS_SECURITY_STATE").stream()
                 .filter(fact -> "REQUIRES".equals(fact.attributes().get("stateAction")))
                 .toList();
-        List<Fact> evaluations = facts(report, "BUSINESS_STATE_EVALUATION");
+        List<Fact> evaluations = FindingData.facts(report, "BUSINESS_STATE_EVALUATION");
         return requirements.stream()
-                .filter(requirement -> hasEvidence(requirement, availableEvidence))
+                .filter(requirement -> FindingData.hasEvidence(requirement, availableEvidence))
                 .flatMap(requirement -> evaluations.stream()
                         .filter(evaluation -> matches(requirement, evaluation)
                                 && "BYPASS_PATH".equals(evaluation.attributes().get("pathOutcome"))
                                 && "COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get("coverage"))
-                                && hasEvidence(evaluation, availableEvidence))
+                                && FindingData.hasEvidence(evaluation, availableEvidence))
                         .map(evaluation -> new StateBypassFacts(requirement, evaluation)))
                 .distinct()
-                .toList();
-    }
-
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .sorted(java.util.Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
                 .toList();
     }
 
@@ -237,12 +230,6 @@ public class SecurityRuleEngine implements FindingEvaluator {
                 && same(requirement.attributes().get("stateName"), path.attributes().get("stateName"))
                 && requirement.attributes().getOrDefault("claim", "")
                 .equals(path.attributes().getOrDefault("claimName", ""));
-    }
-
-    private boolean hasEvidence(Fact fact, Set<String> availableEvidence) {
-        return fact != null && !fact.evidenceIds().isEmpty()
-                && fact.evidenceIds().stream().allMatch(id -> !isBlank(id))
-                && availableEvidence.containsAll(fact.evidenceIds());
     }
 
     private Set<String> evidenceIds(AnalysisReport report) {

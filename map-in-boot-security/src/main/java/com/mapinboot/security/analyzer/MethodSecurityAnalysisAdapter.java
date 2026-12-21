@@ -61,8 +61,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         }
 
         CollectionReport report = context.collectionReport();
-        List<Fact> endpoints = facts(report, ENDPOINT_TYPE);
-        List<Fact> methods = facts(report, METHOD_TYPE);
+        List<Fact> endpoints = AnalysisData.facts(report, ENDPOINT_TYPE);
+        List<Fact> methods = AnalysisData.facts(report, METHOD_TYPE);
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         AnalysisStatus endpointStatus = report.statusByAdapter().get(ENDPOINT_COLLECTOR);
         AnalysisStatus methodStatus = report.statusByAdapter().get(METHOD_COLLECTOR);
@@ -200,12 +200,6 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     public Set<String> requiredFactTypes() {
         // 관련 없는 Collector 상태로 분석 전체가 차단되지 않도록 개별 상태 확인
         return Set.of();
-    }
-
-    private List<Fact> facts(CollectionReport report, String type) {
-        return report.facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .toList();
     }
 
     private Applicability applicability(Fact method) {
@@ -376,8 +370,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private CallPath findCallPath(Fact endpoint, Fact target) {
-        HandlerSignature start = parseHandler(endpoint.attributes().get("handler"));
-        HandlerSignature expectedTarget = parseHandler(target.attributes().get("handler"));
+        HandlerSignature start = HandlerSignature.parse(endpoint.attributes().get("handler"));
+        HandlerSignature expectedTarget = HandlerSignature.parse(target.attributes().get("handler"));
         if (start == null || expectedTarget == null) {
             return CallPath.none();
         }
@@ -787,23 +781,6 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         return method == null ? "" : Type.getMethodDescriptor(method);
     }
 
-    private HandlerSignature parseHandler(String value) {
-        if (isBlank(value)) {
-            return null;
-        }
-        int separator = value.indexOf('#');
-        int open = value.indexOf('(', separator + 1);
-        int close = value.lastIndexOf(')');
-        if (separator <= 0 || open <= separator || close < open) {
-            return null;
-        }
-        String parameters = value.substring(open + 1, close);
-        List<String> parameterTypes = parameters.isBlank()
-                ? List.of()
-                : List.of(parameters.split(",", -1));
-        return new HandlerSignature(value.substring(0, separator), value.substring(separator + 1, open), parameterTypes);
-    }
-
     private Relation relation(String serviceId, Fact endpoint, Fact method,
                               String invocationKind, String codeEvidenceId) {
         return relation(serviceId, endpoint, method, invocationKind, codeEvidenceId,
@@ -944,9 +921,6 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             String authorityOperator,
             List<String> evidenceIds
     ) {
-    }
-
-    private record HandlerSignature(String className, String methodName, List<String> parameterTypes) {
     }
 
     private record MethodLocation(String className, String methodName, String descriptor, int depth) {

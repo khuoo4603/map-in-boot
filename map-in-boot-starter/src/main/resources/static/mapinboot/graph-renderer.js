@@ -1142,19 +1142,7 @@
           right: Math.max(...members.map((card) => card.bounds.x + card.bounds.width)) + 18,
           bottom: Math.max(...members.map((card) => card.bounds.y + card.bounds.height)) + 18
         };
-        const group = createElement("g");
-        group.setAttribute("class", "graph-area");
-        group.setAttribute("data-area-id", definition.id);
-        group.setAttribute("data-area-kind", "technical");
-        const box = createElement("rect");
-        box.setAttribute("class", "graph-area-box");
-        box.setAttribute("x", String(bounds.left));
-        box.setAttribute("y", String(bounds.top));
-        box.setAttribute("width", String(bounds.right - bounds.left));
-        box.setAttribute("height", String(bounds.bottom - bounds.top));
-        group.appendChild(box);
-        addText(group, "graph-area-label", bounds.left + 12, bounds.top + 18, definition.label);
-        layer.appendChild(group);
+        renderTechnicalArea(layer, definition, bounds);
         areas.push({ id: definition.id, label: definition.label,
           nodeIds: Array.from(new Set(members.flatMap((card) => card.originalNodeIds || []))),
           instanceIds: members.map((card) => card.id), bounds: [bounds] });
@@ -1186,19 +1174,7 @@
         right: Math.max(...members.map((item) => item.position.x + (item.position.width || NODE_WIDTH))) + 22,
         bottom: Math.max(...members.map((item) => item.position.y + (item.position.height || NODE_HEIGHT))) + 22
       };
-      const group = createElement("g");
-      group.setAttribute("class", "graph-area");
-      group.setAttribute("data-area-id", definition.id);
-      group.setAttribute("data-area-kind", "technical");
-      const box = createElement("rect");
-      box.setAttribute("class", "graph-area-box");
-      box.setAttribute("x", String(bounds.left));
-      box.setAttribute("y", String(bounds.top));
-      box.setAttribute("width", String(bounds.right - bounds.left));
-      box.setAttribute("height", String(bounds.bottom - bounds.top));
-      group.appendChild(box);
-      addText(group, "graph-area-label", bounds.left + 12, bounds.top + 18, definition.label);
-      layer.appendChild(group);
+      renderTechnicalArea(layer, definition, bounds);
       areas.push({ id: definition.id, label: definition.label,
         nodeIds: Array.from(new Set(members.flatMap((item) => item.instance.originalNodeIds || []))),
         instanceIds: members.map((item) => item.instance.id), bounds: [bounds] });
@@ -1207,6 +1183,22 @@
       ? plan.chainGroups.map((group) => renderChainGroup(layer, group, plan)).filter(Boolean)
       : [];
     return { areas, chainAreas };
+  }
+
+  function renderTechnicalArea(layer, definition, bounds) {
+    const group = createElement("g");
+    group.setAttribute("class", "graph-area");
+    group.setAttribute("data-area-id", definition.id);
+    group.setAttribute("data-area-kind", "technical");
+    const box = createElement("rect");
+    box.setAttribute("class", "graph-area-box");
+    box.setAttribute("x", String(bounds.left));
+    box.setAttribute("y", String(bounds.top));
+    box.setAttribute("width", String(bounds.right - bounds.left));
+    box.setAttribute("height", String(bounds.bottom - bounds.top));
+    group.appendChild(box);
+    addText(group, "graph-area-label", bounds.left + 12, bounds.top + 18, definition.label);
+    layer.appendChild(group);
   }
 
   function graphFocusNodeIds(focus, rendered) {

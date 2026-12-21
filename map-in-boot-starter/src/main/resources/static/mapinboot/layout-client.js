@@ -1011,11 +1011,26 @@
       + segmentCongestionCost(segment.start, segment.end, existingSegments), 0);
   }
 
+  function pathLength(points) {
+    return points.slice(1).reduce((sum, point, index) => sum
+      + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+  }
+
   function routeCost(route, existingRoutes) {
     const points = routePoints(route);
-    const length = points.slice(1).reduce((sum, point, index) => sum
-      + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+    const length = pathLength(points);
     return length + Math.max(0, points.length - 2) * 40 + routeCongestionCost(route, existingRoutes);
+  }
+
+  function horizontalDetour(start, end, channelY, offset) {
+    return {
+      sections: [{
+        startPoint: start,
+        bendPoints: [{ x: start.x + offset, y: start.y }, { x: start.x + offset, y: channelY },
+          { x: end.x - offset, y: channelY }, { x: end.x - offset, y: end.y }],
+        endPoint: end
+      }]
+    };
   }
 
   function baseRouteFor(source, target, parallelIndex = 0, edgeType = "", sourceNode, targetNode, routeBoundary) {
@@ -1024,42 +1039,21 @@
       const start = { x: source.x, y: source.y + NODE_HEIGHT / 2 };
       const end = { x: target.x + NODE_WIDTH, y: target.y + NODE_HEIGHT / 2 };
       const channelY = target.y - NODE_SAFE_MARGIN - 42 - parallelIndex * 16;
-      return {
-        sections: [{
-          startPoint: start,
-          bendPoints: [{ x: start.x - 20, y: start.y }, { x: start.x - 20, y: channelY },
-            { x: end.x + 20, y: channelY }, { x: end.x + 20, y: end.y }],
-          endPoint: end
-        }]
-      };
+      return horizontalDetour(start, end, channelY, -20);
     }
     if (edgeType === "FILTERED_BY" && sourceNode && targetNode
       && sourceNode.type === "SECURITY_CHAIN" && targetNode.type === "FILTER") {
       const start = { x: source.x + NODE_WIDTH, y: source.y + NODE_HEIGHT / 2 };
       const end = { x: target.x, y: target.y + NODE_HEIGHT / 2 };
       const channelY = start.y - NODE_HEIGHT / 2 - NODE_SAFE_MARGIN - 42 - parallelIndex * 14;
-      return {
-        sections: [{
-          startPoint: start,
-          bendPoints: [{ x: start.x + 20, y: start.y }, { x: start.x + 20, y: channelY },
-            { x: end.x - 20, y: channelY }, { x: end.x - 20, y: end.y }],
-          endPoint: end
-        }]
-      };
+      return horizontalDetour(start, end, channelY, 20);
     }
     if (edgeType === "FILTERED_BY" && sourceNode && targetNode
       && sourceNode.type === "SERVLET" && targetNode.type === "FILTER") {
       const start = { x: source.x, y: source.y + NODE_HEIGHT / 2 };
       const end = { x: target.x + NODE_WIDTH, y: target.y + NODE_HEIGHT / 2 };
       const channelY = Math.min(start.y, end.y) - NODE_HEIGHT * 2 - NODE_SAFE_MARGIN - 48 - parallelIndex * 14;
-      return {
-        sections: [{
-          startPoint: start,
-          bendPoints: [{ x: start.x - 20, y: start.y }, { x: start.x - 20, y: channelY },
-            { x: end.x + 20, y: channelY }, { x: end.x + 20, y: end.y }],
-          endPoint: end
-        }]
-      };
+      return horizontalDetour(start, end, channelY, -20);
     }
     if (SUPPORT_EDGE_TYPES.has(edgeType) && sourceNode && targetNode) {
       const forward = target.x >= source.x;
@@ -1090,8 +1084,7 @@
         const section = route.sections[0];
         const points = [section.startPoint, ...section.bendPoints, section.endPoint];
         if (routeIntersectsAnyNode(route, sourceNode.id, targetNode.id, routeBoundary && routeBoundary.positions || {})) return;
-        const length = points.slice(1).reduce((total, point, index) => total
-          + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+        const length = pathLength(points);
         const bends = Math.max(0, points.length - 2);
         const wrongSourceSide = startRight !== forward;
         const wrongTargetSide = targetWest !== forward;
@@ -1731,8 +1724,7 @@
           cost + routeCongestionCost(route, externalRoutes), 0);
         const length = Array.from(commonPaths.values()).reduce((total, route) => {
           const points = routePoints(route);
-          return total + points.slice(1).reduce((sum, point, index) => sum
-            + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+          return total + pathLength(points);
         }, 0);
         const score = length + congestion * 0.2;
         if (score >= bestCongestion) continue;
@@ -2945,10 +2937,16 @@
             .sort((a, b) => Math.abs(a - midY) - Math.abs(b - midY) || a - b);
           let alternate = routeSingleDetour(relation, group.source, target,
             sourcePort, targetPort, traversalSide, group.row, blocked, overlapsOtherGroup);
-          const routeLength = (candidate) => candidate.slice(1).reduce((sum, point, index) => sum
-            + Math.abs(point.x - candidate[index].x) + Math.abs(point.y - candidate[index].y), 0);
           // 외곽 후보는 유효성 확보용으로 먼저 두되 내부 경로보다 비용을 높게 평가
-          let alternateScore = alternate ? routeLength(alternate.points) + ROW_STEP * 2 : Infinity;
+          let alternateScore = alternate ? pathLength(alternate.points) + ROW_STEP * 2 : Infinity;
+          const considerCandidate = (candidate, from, to, sourceSide) => {
+            if (blocked(candidate) || overlapsOtherGroup(candidate)) return;
+            const score = pathLength(candidate) + (sourceSide === traversalSide ? 0 : NODE_WIDTH / 2);
+            if (score < alternateScore) {
+              alternate = { points: candidate, sourcePort: from, targetPort: to };
+              alternateScore = score;
+            }
+          };
           for (const sourceSide of [traversalSide]) {
             for (const targetSide of [-traversalSide]) {
               const from = { ...groupSourcePort,
@@ -2961,15 +2959,7 @@
                 const candidate = [from, { x: fromX, y: from.y }, { x: fromX, y }, { x: toX, y },
                   { x: toX, y: to.y }, to]
                   .filter((point, index, all) => index === 0 || point.x !== all[index - 1].x || point.y !== all[index - 1].y);
-                if (!blocked(candidate) && !overlapsOtherGroup(candidate)) {
-                  const score = candidate.slice(1).reduce((sum, point, index) => sum
-                    + Math.abs(point.x - candidate[index].x) + Math.abs(point.y - candidate[index].y), 0)
-                    + (sourceSide === traversalSide ? 0 : NODE_WIDTH / 2);
-                  if (score < alternateScore) {
-                    alternate = { points: candidate, sourcePort: from, targetPort: to };
-                    alternateScore = score;
-                  }
-                }
+                considerCandidate(candidate, from, to, sourceSide);
               }
             }
           }
@@ -3101,15 +3091,7 @@
                 pointsInGrid.reverse();
                 const candidate = [from, ...pointsInGrid, to].filter((point, index, all) => index === 0
                   || point.x !== all[index - 1].x || point.y !== all[index - 1].y);
-                if (!blocked(candidate) && !overlapsOtherGroup(candidate)) {
-                  const score = candidate.slice(1).reduce((sum, point, index) => sum
-                    + Math.abs(point.x - candidate[index].x) + Math.abs(point.y - candidate[index].y), 0)
-                    + (sourceSide === traversalSide ? 0 : NODE_WIDTH / 2);
-                  if (score < alternateScore) {
-                    alternate = { points: candidate, sourcePort: from, targetPort: to };
-                    alternateScore = score;
-                  }
-                }
+                considerCandidate(candidate, from, to, sourceSide);
                 if (alternateScore <= directDistance + ROW_STEP) break;
                 }
                 if (alternateScore <= directDistance + ROW_STEP) break;
@@ -3918,24 +3900,27 @@
 
     // 실제 상위 객체와 확인된 소유 관계를 따라 선택 API의 환경 범위만 확장
     const relationships = Array.isArray(architecture.relationships) ? architecture.relationships : [];
-    let changed = true;
-    while (changed) {
-      changed = false;
-      components.forEach((component) => {
-        if (!included.has(component.id)) return;
-        if (component.parentId && componentById.has(component.parentId) && !included.has(component.parentId)) {
-          included.add(component.parentId);
-          changed = true;
-        }
-      });
-      relationships.filter((relation) => relation && relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED")
-        .forEach((relation) => {
-          if (included.has(relation.targetId) && componentById.has(relation.sourceId) && !included.has(relation.sourceId)) {
-            included.add(relation.sourceId);
+    const includeAncestors = () => {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        components.forEach((component) => {
+          if (!included.has(component.id)) return;
+          if (component.parentId && componentById.has(component.parentId) && !included.has(component.parentId)) {
+            included.add(component.parentId);
             changed = true;
           }
         });
-    }
+        relationships.filter((relation) => relation && relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED")
+          .forEach((relation) => {
+            if (included.has(relation.targetId) && componentById.has(relation.sourceId) && !included.has(relation.sourceId)) {
+              included.add(relation.sourceId);
+              changed = true;
+            }
+          });
+      }
+    };
+    includeAncestors();
 
     const selectedMvc = components.some((item) => included.has(item.id) && runtimeArea(item.kind) === "mvc")
       || ["PRESENT", "PARTIAL"].includes(coverageFor("MVC"));
@@ -3945,7 +3930,7 @@
       components.filter((item) => runtimeArea(item.kind) === "mvc" && contextIds.has(item.contextId)
         && ["HANDLER_ADAPTER", "ARGUMENT_RESOLVER", "MESSAGE_CONVERTER", "MVC_INTERCEPTOR", "EXCEPTION_RESOLVER"].includes(item.kind))
         .forEach((item) => included.add(item.id));
-      changed = true;
+      let changed = true;
       while (changed) {
         changed = false;
         components.forEach((component) => {
@@ -3981,25 +3966,8 @@
     components.filter((item) => item.kind === "TOMCAT_FILTER_MAPPING" && servletContextIds.has(item.contextId)
       && (servletContextComponentIds.has(item.parentId) || tomcatContextComponentIds.has(item.parentId)))
       .forEach((item) => included.add(item.id));
-    changed = true;
-    while (changed) {
-      changed = false;
-      components.forEach((component) => {
-        if (!included.has(component.id)) return;
-        if (component.parentId && componentById.has(component.parentId) && !included.has(component.parentId)) {
-          included.add(component.parentId);
-          changed = true;
-        }
-      });
-      relationships.filter((relation) => relation && relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED")
-        .forEach((relation) => {
-          if (included.has(relation.targetId) && componentById.has(relation.sourceId) && !included.has(relation.sourceId)) {
-            included.add(relation.sourceId);
-            changed = true;
-          }
-        });
-    }
-    changed = true;
+    includeAncestors();
+    let changed = true;
     while (changed) {
       changed = false;
       components.forEach((component) => {

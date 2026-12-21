@@ -31,14 +31,14 @@ public final class StateBypassFindingRule {
         Map<String, Finding> findings = new LinkedHashMap<>();
 
         for (Fact requirement : requirements.values()) {
-            if (!hasEvidence(requirement, availableEvidence)) {
+            if (!FindingData.hasEvidence(requirement, availableEvidence)) {
                 continue;
             }
             for (Fact evaluation : evaluations.values()) {
                 if (!matches(requirement, evaluation)
                         || !"BYPASS_PATH".equals(evaluation.attributes().get("pathOutcome"))
                         || !"COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get("coverage"))
-                        || !hasEvidence(evaluation, availableEvidence)) {
+                        || !FindingData.hasEvidence(evaluation, availableEvidence)) {
                     continue;
                 }
                 Set<String> evidenceIds = new TreeSet<>(requirement.evidenceIds());
@@ -62,16 +62,9 @@ public final class StateBypassFindingRule {
                 .toList();
     }
 
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
-    }
-
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type, boolean requires) {
         Map<String, Fact> factsBySubject = new LinkedHashMap<>();
-        for (Fact fact : facts(report, type)) {
+        for (Fact fact : FindingData.facts(report, type)) {
             if (requires != "REQUIRES".equals(fact.attributes().get("stateAction"))) {
                 continue;
             }
@@ -90,12 +83,6 @@ public final class StateBypassFindingRule {
                 && same(requirement.attributes().get("stateName"), evaluation.attributes().get("stateName"))
                 && requirement.attributes().getOrDefault("claim", "")
                 .equals(evaluation.attributes().getOrDefault("claimName", ""));
-    }
-
-    private boolean hasEvidence(Fact fact, Set<String> availableEvidence) {
-        return fact != null && !fact.evidenceIds().isEmpty()
-                && fact.evidenceIds().stream().allMatch(id -> !isBlank(id))
-                && availableEvidence.containsAll(fact.evidenceIds());
     }
 
     private Map<String, Evidence> evidenceById(AnalysisReport report) {

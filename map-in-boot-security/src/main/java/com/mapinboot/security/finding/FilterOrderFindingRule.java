@@ -45,7 +45,7 @@ final class FilterOrderFindingRule {
         Map<String, Fact> filters = factsBySubject(report, FILTER_TYPE);
         Map<String, Evidence> evidenceById = evidenceById(report);
         List<FilterOrderTarget> targets = new ArrayList<>();
-        for (Fact endpoint : facts(report, ENDPOINT_TYPE)) {
+        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
             SelectedChain selected = selectedChain(report, endpoint, chains);
             if (selected == null) {
                 continue;
@@ -234,7 +234,7 @@ final class FilterOrderFindingRule {
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
         Map<String, Fact> result = new HashMap<>();
         Set<String> duplicates = new HashSet<>();
-        for (Fact fact : facts(report, type)) {
+        for (Fact fact : FindingData.facts(report, type)) {
             if (duplicates.contains(fact.subjectKey())) {
                 continue;
             }
@@ -244,13 +244,6 @@ final class FilterOrderFindingRule {
             }
         }
         return result;
-    }
-
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
     }
 
     private Map<String, Evidence> evidenceById(AnalysisReport report) {

@@ -16,7 +16,6 @@ import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.graph.StableIdGenerator;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,9 +44,9 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
         }
 
         CollectionReport report = context.collectionReport();
-        Map<String, Evidence> evidenceById = evidenceById(report.evidence());
-        List<Fact> endpoints = facts(report, ENDPOINT_TYPE);
-        List<Fact> objects = facts(report, OBJECT_TYPE);
+        Map<String, Evidence> evidenceById = AnalysisData.evidenceById(report.evidence());
+        List<Fact> endpoints = AnalysisData.factsBySubject(report, ENDPOINT_TYPE);
+        List<Fact> objects = AnalysisData.factsBySubject(report, OBJECT_TYPE);
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Map<RelationKey, RelationData> relationData = new TreeMap<>(Comparator
                 .comparing(RelationKey::sourceKey)
@@ -153,23 +152,6 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
             case "REQUEST_HEADER" -> HEADER_TYPE.equals(fact.type());
             default -> false;
         };
-    }
-
-    private List<Fact> facts(CollectionReport report, String type) {
-        return report.facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey))
-                .toList();
-    }
-
-    private Map<String, Evidence> evidenceById(List<Evidence> evidence) {
-        Map<String, Evidence> result = new LinkedHashMap<>();
-        for (Evidence item : evidence) {
-            if (item != null && item.id() != null) {
-                result.putIfAbsent(item.id(), item);
-            }
-        }
-        return result;
     }
 
     private boolean hasEvidence(Fact fact, Map<String, Evidence> evidenceById) {

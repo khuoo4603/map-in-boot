@@ -63,7 +63,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("객체 인가 수집 실행 문맥 또는 서비스 식별자 부족");
+            return CollectorResults.unavailable(id(), "객체 인가 수집 실행 문맥 또는 서비스 식별자 부족");
         }
 
         ApplicationClassDiscovery.Discovery discovery;
@@ -385,10 +385,6 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
         return targetClass.getName() + "#" + method.getName() + Type.getMethodDescriptor(method);
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
@@ -640,7 +636,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
         private Method resolveMethod(String owner, String name, String descriptor) {
             String ownerName = owner.replace('/', '.');
-            if (name.startsWith("<") || isFrameworkOwner(owner)
+            if (name.startsWith("<") || BytecodeUsageScanner.isFrameworkOwner(owner)
                     || !applicationRoot(ownerName).equals(applicationRoot(targetClass.getName()))) {
                 return null;
             }
@@ -786,7 +782,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                         }
                         continue;
                     }
-                    if (isConditional(instruction.opcode())) {
+                    if (BytecodeUsageScanner.isConditional(instruction.opcode())) {
                         Integer target = labels.get(instruction.target());
                         if (target != null) {
                             pending.add(target);
@@ -797,11 +793,6 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     pending.add(index + 1);
                 }
                 return false;
-            }
-
-            private boolean isConditional(int opcode) {
-                return (opcode >= Opcodes.IFEQ && opcode <= Opcodes.IF_ACMPNE)
-                        || opcode == Opcodes.IFNULL || opcode == Opcodes.IFNONNULL;
             }
 
             private final class UsageMethodVisitor extends MethodVisitor {
@@ -1148,7 +1139,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                             && receiver.kind() == ValueKind.AUTHENTICATION) {
                         return Value.authenticationCheck();
                     }
-                    if (isOptionalResult(descriptor) && !isFrameworkOwner(owner)) {
+                    if (isOptionalResult(descriptor) && !BytecodeUsageScanner.isFrameworkOwner(owner)) {
                         Value optional = Value.optional(owner + "#" + name + descriptor + "@call:"
                                         + location(method) + ":" + eventIndex,
                                 optionalResourceType(owner, name, descriptor),
@@ -1291,7 +1282,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
                 private Method resolveMethodDeclaration(String owner, String name, String descriptor) {
                     String ownerName = owner.replace('/', '.');
-                    if (name.startsWith("<") || isFrameworkOwner(owner)
+                    if (name.startsWith("<") || BytecodeUsageScanner.isFrameworkOwner(owner)
                             || !applicationRoot(ownerName).equals(applicationRoot(ownerClass.getName()))) {
                         return null;
                     }
@@ -1307,7 +1298,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 }
 
                 private boolean isUnresolvedResourceCall(String owner, String name, String descriptor) {
-                    if (requiredResourceType == null || isFrameworkOwner(owner)
+                    if (requiredResourceType == null || BytecodeUsageScanner.isFrameworkOwner(owner)
                             || !applicationRoot(owner.replace('/', '.'))
                             .equals(applicationRoot(ownerClass.getName()))) {
                         return false;
@@ -1344,7 +1335,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     if (RESPONSE_ENTITY.equals(owner) && ("ok".equals(name) || "body".equals(name))) {
                         return arguments.stream().anyMatch(this::isResourceValue);
                     }
-                    if ("<init>".equals(name) || isFrameworkOwner(owner)) {
+                    if ("<init>".equals(name) || BytecodeUsageScanner.isFrameworkOwner(owner)) {
                         return false;
                     }
                     return Set.of("save", "persist", "insert", "update", "delete").contains(name)
@@ -1488,11 +1479,6 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
     private boolean isOptionalResult(String descriptor) {
         return Type.getReturnType(descriptor).getDescriptor().equals("Ljava/util/Optional;");
-    }
-
-    private boolean isFrameworkOwner(String owner) {
-        return owner.startsWith("java/") || owner.startsWith("javax/") || owner.startsWith("jakarta/")
-                || owner.startsWith("org/springframework/");
     }
 
     private String applicationRoot(String className) {

@@ -23,6 +23,18 @@ final class BytecodeUsageScanner {
     private BytecodeUsageScanner() {
     }
 
+    // Conditional branch opcode 분류
+    static boolean isConditional(int opcode) {
+        return (opcode >= Opcodes.IFEQ && opcode <= Opcodes.IF_ACMPNE)
+                || opcode == Opcodes.IFNULL || opcode == Opcodes.IFNONNULL;
+    }
+
+    // Framework 및 JDK Owner 분류
+    static boolean isFrameworkOwner(String owner) {
+        return owner.startsWith("java/") || owner.startsWith("javax/") || owner.startsWith("jakarta/")
+                || owner.startsWith("org/springframework/");
+    }
+
     static ScanResult scan(Class<?> targetClass) {
         String resourceName = targetClass.getName().replace('.', '/') + ".class";
         ClassLoader classLoader = targetClass.getClassLoader();
