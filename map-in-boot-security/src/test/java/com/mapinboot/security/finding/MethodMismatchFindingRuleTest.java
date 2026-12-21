@@ -13,7 +13,6 @@ import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.finding.Finding;
 import com.mapinboot.security.analyzer.EndpointChainMatchingAnalysisAdapter;
 import com.mapinboot.security.analyzer.MethodSecurityAnalysisAdapter;

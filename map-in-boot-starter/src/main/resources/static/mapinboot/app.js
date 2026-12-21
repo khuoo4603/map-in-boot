@@ -1087,12 +1087,6 @@
     return cacheSet(state.viewGraphCache, key, graph, 12);
   }
 
-  function detailMatchChainId() {
-    if (!isDetailView() || !state.selectedEndpointId || !state.flowIndex) return null;
-    const match = state.flowIndex.firstMatchedChain(state.selectedEndpointId);
-    return match.status === "CONFIRMED" ? match.chain.id : null;
-  }
-
   // 교육 상태 판정에 사용할 현재 상세 Endpoint의 확인된 첫 매칭 Chain
   function filterEducationChainId() {
     const endpointId = isFindingDetailView() ? state.detailApiId
@@ -1593,22 +1587,6 @@
       ? [...(plan.displayModel.groups || []), ...(plan.displayModel.composites || []),
         ...(plan.displayModel.composites || []).flatMap((card) => card.items || [])]
       : []);
-  }
-
-  function graphRelated(graph, focus) {
-    const plan = state.layout && state.layout.plan;
-    return inspectorClient && focus
-      ? inspectorClient.related(graph, focus, displayGroups(), state.snapshot, plan && plan.displayModel,
-        plan && plan.overviewRouting)
-      : { nodeIds: new Set(), edgeIds: new Set() };
-  }
-
-  function updateGraphEmphasis() {
-    const graph = state.visibleGraph || state.viewGraph || state.graph;
-    const focus = state.selection;
-    if (!graphRenderer || !state.graphRender || !graph || !graphRenderer.updateEmphasis) return;
-    const related = graphRelated(graph, focus);
-    graphRenderer.updateEmphasis(state.graphRender, graph, focus, related);
   }
 
   function clearSelection() {

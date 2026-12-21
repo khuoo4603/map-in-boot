@@ -13,7 +13,6 @@ import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.status.AnalysisStatus;
-import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureCollector;

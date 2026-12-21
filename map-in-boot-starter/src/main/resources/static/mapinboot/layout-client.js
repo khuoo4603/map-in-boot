@@ -27,7 +27,6 @@
   const OVERVIEW_MAJOR_SECTION_GAP = 600;
   const NODE_SAFE_MARGIN = 24;
   const ROUTE_CORRIDOR_CLEARANCE = 18;
-  const API_HANDLER_CORRIDOR = 240;
   const ROUTE_REPLAN_COST = 96;
   const routeGeometryCache = new WeakMap();
   const FINDING_SECTION_PADDING_X = 28;
@@ -50,7 +49,6 @@
     "USES_FOR_AUTHORIZATION", "SECURITY_STATE"
   ]);
   const ACTUAL_Y = TOP_PADDING + 168;
-  const BRANCH_Y = TOP_PADDING + 360;
   const LAYOUT_OPTIONS = Object.freeze({
     "org.eclipse.elk.algorithm": "layered",
     "org.eclipse.elk.direction": "RIGHT",
@@ -818,15 +816,6 @@
     return nodeOrder(left, elkPositions).localeCompare(nodeOrder(right, elkPositions));
   }
 
-  function compareByNumber(left, right, numberOf, elkPositions) {
-    const leftNumber = numberOf(left);
-    const rightNumber = numberOf(right);
-    if (leftNumber !== null && rightNumber !== null && leftNumber !== rightNumber) return leftNumber - rightNumber;
-    if (leftNumber !== null && rightNumber === null) return -1;
-    if (leftNumber === null && rightNumber !== null) return 1;
-    return compareNodes(left, right, elkPositions);
-  }
-
   function servletReference(node) {
     const className = text(attributes(node).filterClass || node && node.label);
     const reference = [
@@ -1020,20 +1009,6 @@
   function segmentCongestionCostForRoute(route, existingSegments) {
     return routeSegments(route).reduce((cost, segment) => cost
       + segmentCongestionCost(segment.start, segment.end, existingSegments), 0);
-  }
-
-  function collinearOverlapLength(left, right) {
-    const leftHorizontal = left.start.y === left.end.y;
-    const rightHorizontal = right.start.y === right.end.y;
-    if (leftHorizontal && rightHorizontal && left.start.y === right.start.y) {
-      return Math.max(0, Math.min(Math.max(left.start.x, left.end.x), Math.max(right.start.x, right.end.x))
-        - Math.max(Math.min(left.start.x, left.end.x), Math.min(right.start.x, right.end.x)));
-    }
-    if (!leftHorizontal && !rightHorizontal && left.start.x === right.start.x) {
-      return Math.max(0, Math.min(Math.max(left.start.y, left.end.y), Math.max(right.start.y, right.end.y))
-        - Math.max(Math.min(left.start.y, left.end.y), Math.min(right.start.y, right.end.y)));
-    }
-    return 0;
   }
 
   function routeCost(route, existingRoutes) {
@@ -3547,7 +3522,6 @@
       return { kind, key: node.id, nodeIds: [node.id], label: presentation.label,
         detail: presentation.detail || (semantic.detail === "원본 확인 필요" ? "" : semantic.detail) };
     };
-    const rowsById = new Map(rows.map((row) => [row.id, row]));
     const sortNodes = (ids, comparator) => ids.map((id) => nodeById.get(id)).filter(Boolean).sort(comparator);
     const stableNodeOrder = (left, right) => text(left.id).localeCompare(text(right.id));
     const servletByService = new Map();
@@ -4887,7 +4861,6 @@
       position: card.position || { x: card.bounds.x, y: card.bounds.y, width: card.bounds.width, height: card.bounds.height },
       width: card.bounds.width, height: card.bounds.height, bounds: card.bounds,
       areaId: card.areaId, composite: card }));
-    const instanceById = new Map(instances.map((instance) => [instance.id, instance]));
     const ports = [];
     const portByKey = new Map();
     const ensurePort = (item, card, side, channel, direction) => {
@@ -5961,13 +5934,6 @@
       endpoint: measuredSectionAlignment(endpoints.map((node) => node.id)),
       handler: measuredSectionAlignment(handlers.map((node) => node.id))
     };
-    const sharedRowsTop = hiddenGroups.length ? Math.min(...hiddenGroups.map((group) => group.rowTop)) : chainStartY;
-    const sharedRowsBottom = hiddenGroups.length ? Math.max(...hiddenGroups.map((group) => group.rowBottom)) : chainStartY + chainStackHeight;
-    const sharedRowsAlignment = {
-      top: sharedRowsTop,
-      height: sharedRowsBottom - sharedRowsTop,
-      centerY: (sharedRowsTop + sharedRowsBottom) / 2
-    };
     const groupedPositionByNode = new Map();
     if (!detailPresentation) {
       controllerGroups.forEach((group) => (group.handlerIds || []).forEach((id) => groupedPositionByNode.set(id, group.position)));
@@ -6928,8 +6894,6 @@
       const edgeRoles = {};
       const uniqueIds = (values) => Array.from(new Set(values));
       const securityCheckTypes = new Set(["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"]);
-      const findItem = (nodeId, cardId) => (displayModel.originalNodeToItemIds[nodeId] || [])
-        .map((id) => itemById[id]).find((item) => item.cardId === cardId) || null;
       const endpointReferencesByHandlerAndRow = new Map();
       endpointHandlers.forEach((handler, endpointId) => {
         const endpointItem = (displayModel.originalNodeToItemIds[endpointId] || []).map((id) => itemById[id])

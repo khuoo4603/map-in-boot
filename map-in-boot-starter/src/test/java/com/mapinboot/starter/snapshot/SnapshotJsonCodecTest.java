@@ -12,7 +12,6 @@ import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.finding.Finding;
-import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.graph.StableIdGenerator;
 import com.mapinboot.core.graph.GraphFingerprintGenerator;
 import com.mapinboot.core.graph.model.GraphEdge;

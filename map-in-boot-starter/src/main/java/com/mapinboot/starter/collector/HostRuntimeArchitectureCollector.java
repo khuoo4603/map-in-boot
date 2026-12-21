@@ -1,7 +1,6 @@
 package com.mapinboot.starter.collector;
 
 import com.mapinboot.core.collection.model.CollectionReport;
-import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.CoverageState;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.DeploymentMode;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeComponent;

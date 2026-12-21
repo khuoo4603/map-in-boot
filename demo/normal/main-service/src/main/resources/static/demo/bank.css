@@ -156,16 +156,10 @@ select:focus-visible {
     font-weight: 700;
 }
 
-.nav-link:not(.is-disabled):hover,
-.utility-link:not(.is-disabled):hover {
+.nav-link:hover,
+.utility-link:hover {
     color: var(--color-brand-dark);
     background: #f0f8f5;
-}
-
-.nav-link.is-disabled,
-.utility-link.is-disabled {
-    color: var(--color-disabled);
-    cursor: not-allowed;
 }
 
 .header-tools {
@@ -994,18 +988,14 @@ body[data-page="login"] > .login-main {
 }
 
 .stats-grid,
-.account-grid,
-.catalog-grid,
-.subscription-grid {
+.catalog-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 18px;
 }
 
 .stat-card,
-.account-card,
-.catalog-card,
-.subscription-card {
+.catalog-card {
     display: block;
     border: 1px solid var(--line);
     border-radius: 20px;
@@ -1050,61 +1040,17 @@ body[data-page="login"] > .login-main {
     letter-spacing: -0.04em;
 }
 
-.account-card,
-.catalog-card,
-.subscription-card {
+.catalog-card {
     padding: 22px;
     color: inherit;
     text-decoration: none;
 }
 
-.account-card-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 24px;
-}
-
-.card-icon {
-    display: inline-grid;
-    width: 34px;
-    height: 34px;
-    place-items: center;
-    border-radius: 11px;
-    background: var(--brand-soft);
-    color: var(--brand-primary);
-    font-size: 11px;
-    font-weight: 800;
-}
-
-.account-status {
-    color: var(--brand-primary);
-    font-size: 12px;
-    font-weight: 800;
-}
-
-.account-card h3,
-.catalog-card h2,
-.subscription-card h2 {
+.catalog-card h2 {
     margin: 0 0 10px;
     color: var(--text-strong);
     font-size: 19px;
     letter-spacing: -0.04em;
-}
-
-.account-balance {
-    display: block;
-    margin-bottom: 10px;
-    color: var(--text-strong);
-    font-size: 24px;
-    letter-spacing: -0.04em;
-}
-
-.account-card p {
-    margin: 0;
-    color: var(--text-muted);
-    font-size: 13px;
-    line-height: 1.6;
 }
 
 .page-actions {
@@ -1219,14 +1165,12 @@ body[data-page="login"] > .login-main {
 }
 
 .catalog-card:hover,
-.subscription-card:hover,
 .product-item:hover {
     transform: translateY(-2px);
     box-shadow: var(--shadow-card);
 }
 
-.catalog-card .detail-grid,
-.subscription-card .detail-grid {
+.catalog-card .detail-grid {
     margin-top: 18px;
 }
 
@@ -1268,22 +1212,10 @@ body[data-page="login"] > .login-main {
     color: var(--text-muted);
 }
 
-.inline-login {
-    max-width: 900px;
-    margin: 0 auto;
-}
-
 .product-item {
     color: inherit;
     text-decoration: none;
     transition: transform 160ms ease, box-shadow 160ms ease;
-}
-
-.loan-product-card .detail-grid,
-.loan-application-item .detail-grid,
-.loan-application-card .detail-grid,
-.loan-confirm-card .detail-grid {
-    margin-top: 18px;
 }
 
 .status-inline {
@@ -1745,24 +1677,6 @@ body[data-page="login"] > .login-main {
     font-size: 16px;
 }
 
-.lab-scenario-grid,
-.lab-context-grid,
-.lab-run-grid {
-    grid-template-columns: 1fr;
-}
-
-.lab-context-grid,
-.lab-run-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-    margin-top: 18px;
-}
-
-.lab-run-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
 .lab-context-item,
 .lab-result-panel {
     display: grid;
@@ -1806,18 +1720,6 @@ body[data-page="login"] > .login-main {
 .lab-expectation-panel {
     padding-top: 18px;
     border-top: 1px solid var(--line);
-}
-
-.lab-scenario-card > p {
-    min-height: 64px;
-    margin: 0;
-    color: var(--text-muted);
-    font-size: 13px;
-    line-height: 1.65;
-}
-
-.lab-scenario-card .detail-grid {
-    margin-top: 18px;
 }
 
 .lab-sdk-card {
@@ -1874,15 +1776,8 @@ body[data-page="login"] > .login-main {
     }
 
     .stats-grid,
-    .account-grid,
-    .catalog-grid,
-    .subscription-grid,
-    .lab-context-grid {
+    .catalog-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .lab-run-grid {
-        grid-template-columns: 1fr;
     }
 }
 
@@ -1910,11 +1805,8 @@ body[data-page="login"] > .login-main {
     }
 
     .stats-grid,
-    .account-grid,
     .catalog-grid,
-    .subscription-grid,
-    .detail-grid,
-    .lab-context-grid {
+    .detail-grid {
         grid-template-columns: 1fr;
     }
 

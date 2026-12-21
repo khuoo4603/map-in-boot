@@ -2,8 +2,6 @@ package com.mapinboot.demo.account.controller;
 
 import com.mapinboot.demo.account.model.DemoLoanApplication;
 import com.mapinboot.demo.account.model.DemoSavingsProduct;
-import com.mapinboot.demo.account.model.DemoSavingsSubscription;
-import com.mapinboot.demo.account.model.DemoStaffAssignment;
 import com.mapinboot.demo.account.repository.InMemoryLoanApplicationRepository;
 import com.mapinboot.demo.account.repository.InMemorySavingsProductRepository;
 import com.mapinboot.demo.account.repository.InMemorySavingsSubscriptionRepository;

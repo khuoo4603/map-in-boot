@@ -58,7 +58,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     private static final String SESSION_COLLECTOR = "security-session-usage";
     private static final String HEADER_COLLECTOR = "security-header-usage";
     private static final String PRINCIPAL_COLLECTOR = "security-principal-usage";
-    private static final String METHOD_AUTHORIZATION_COLLECTOR = "security-method-authorization";
     private static final int MAX_CALL_DEPTH = 2;
     private static final String JWT = "org/springframework/security/oauth2/jwt/Jwt";
     private static final String AUTHENTICATION = "org/springframework/security/core/Authentication";
@@ -66,8 +65,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     private static final String JAVA_MAP = "java/util/Map";
     private static final String SIMPLE_GRANTED_AUTHORITY =
             "org/springframework/security/core/authority/SimpleGrantedAuthority";
-    private static final String JWT_GRANTED_AUTHORITIES_CONVERTER =
-            "org/springframework/security/oauth2/server/resource/authentication/JwtGrantedAuthoritiesConverter";
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
@@ -1298,10 +1295,6 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
         private static ReceiverValue field(String owner, String name) {
             return new ReceiverValue(ReceiverKind.FIELD, owner, name);
-        }
-
-        private static ReceiverValue staticValue() {
-            return new ReceiverValue(ReceiverKind.STATIC, null, null);
         }
 
         private static ReceiverValue other() {

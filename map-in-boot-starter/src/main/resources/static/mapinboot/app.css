@@ -11,7 +11,6 @@
   --graph-line-opacity: .78;
   --graph-line-width: 1.8;
   --header-height: clamp(60px, 3.3vw, 70px);
-  --main-padding: 0px;
   font-family: "Segoe UI", "Malgun Gothic", sans-serif;
   background: var(--page);
   color: var(--text);
@@ -470,7 +469,7 @@ button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 
 .shell-notice[data-kind="success"] { border-color: #386844; color: var(--accent-strong); }
 
 @media (max-width: 760px) {
-  :root { --header-height: 114px; --main-padding: 0px; }
+  :root { --header-height: 114px; }
   body { overflow: auto; }
   .header-panels { top: calc(var(--header-height) + 8px); right: 12px; }
   .app-header { align-items: flex-start; flex-wrap: wrap; padding: 8px 12px; }

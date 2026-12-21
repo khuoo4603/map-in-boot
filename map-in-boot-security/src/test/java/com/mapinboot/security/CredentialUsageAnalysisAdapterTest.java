@@ -21,7 +21,6 @@ import com.mapinboot.security.analyzer.CredentialUsageAnalysisAdapter;
 import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.starter.snapshot.SnapshotAssembler;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;

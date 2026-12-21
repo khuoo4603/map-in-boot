@@ -2536,7 +2536,6 @@
         port.setAttribute("data-port", x === 0 ? "in" : "out");
         group.appendChild(port);
       });
-      const groupedNodeIds = (groupDefinition.nodeIds || []).concat(groupDefinition.handlerIds || []);
       layers.nodeLayer.appendChild(group);
       const groupTypeLabel = groupDefinition.type === "AUTHORIZATION" ? "인가 근거"
         : groupDefinition.type === "SECURITY_DATA" ? "보안정보 사용" : nodeTypeLabel(groupType);
@@ -3125,27 +3124,19 @@
     edgeTypeLabel,
     findingRuleNames,
     findingRuleLabel,
-    confidenceNames,
     confidenceLabel,
-    evidenceSourceNames,
     evidenceSourceLabel,
-    analysisStatusNames,
     analysisStatusLabel,
     createDisplayIds,
-    shorten,
-    simpleClassName,
     friendlyClassName,
-    handlerDisplay,
     shortHandlerSignature,
     controllerGroupDisplay,
     securityGroupDisplay,
-    securityDataDisplay,
     normalize,
     indexFindings,
     filter: filterGraph,
     render,
     updateState,
-    updateEmphasis: applyGraphEmphasis,
     nodeDisplay
   };
 })();

@@ -259,10 +259,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         private static StateValue literal(String value) {
             return new StateValue(StateValueKind.OTHER, value);
         }
-
-        private StateValue withKind(StateValueKind valueKind) {
-            return new StateValue(valueKind, literal);
-        }
     }
 
     private record StateInstruction(int opcode, Label target, boolean denial, boolean business, boolean terminal) {

@@ -10224,7 +10224,6 @@ test("보안 복합 카드는 원본 유형 색상과 항목 접근성 정보를
     BUSINESS_SECURITY_STATE: "#a3e635",
     HANDLER: "#b4a0e5"
   };
-  const cardDefinitions = layoutResult.plan.displayModel.composites;
   const renderedCards = findAllByClass(elements.get("graph-nodes"), "graph-composite-card");
   ["authentication-color", "business-state-color", "authorization-a", "security-data-a", "handler-a"].forEach((nodeId) => {
     const cardId = layoutResult.plan.displayModel.originalNodeToCardIds[nodeId]?.[0];
