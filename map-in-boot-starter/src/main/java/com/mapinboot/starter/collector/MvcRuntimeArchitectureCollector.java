@@ -18,6 +18,7 @@ import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureContribution;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -46,24 +47,26 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
 
     @Override
     public RuntimeArchitectureContribution collect(String serviceId, CollectionReport collectionReport) {
-        String contextId = RuntimeData.contextScope(applicationContext);
+        MvcContextInventory.Inventory inventory = MvcContextInventory.find(applicationContext);
         List<RuntimeComponent> components = new ArrayList<>();
         List<RuntimeRelationship> relationships = new ArrayList<>();
         List<RuntimeCoverage> coverage = new ArrayList<>();
         List<RuntimeEvidence> evidence = new ArrayList<>();
         List<Fact> facts = collectionReport == null ? List.of() : collectionReport.facts();
-        List<Map.Entry<String, RequestMappingHandlerMapping>> mappings = singletonBeans(RequestMappingHandlerMapping.class);
-        List<Map.Entry<String, RequestMappingHandlerAdapter>> adapters = singletonBeans(RequestMappingHandlerAdapter.class);
-        List<Map.Entry<String, MappedInterceptor>> interceptors = singletonBeans(MappedInterceptor.class);
+        List<OwnedBean<RequestMappingHandlerMapping>> mappings = singletonBeans(RequestMappingHandlerMapping.class, inventory.contexts());
+        List<OwnedBean<RequestMappingHandlerAdapter>> adapters = singletonBeans(RequestMappingHandlerAdapter.class, inventory.contexts());
+        List<OwnedBean<MappedInterceptor>> interceptors = singletonBeans(MappedInterceptor.class, inventory.contexts());
         // 이미 생성된 MVC Singleton만 조회해 수집 중 Host Bean 초기화를 유발하지 않음
-        boolean partial = false;
+        boolean partial = !inventory.complete();
 
-        for (Map.Entry<String, RequestMappingHandlerMapping> entry : mappings) {
+        for (OwnedBean<RequestMappingHandlerMapping> entry : mappings) {
             try {
-                RequestMappingHandlerMapping mapping = entry.getValue();
-                String beanName = beanName(entry.getKey());
-                String applicationId = applicationContextId(serviceId, contextId);
-                String mappingId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_MAPPING", contextId, entry.getKey(), mapping.getClass().getName());
+                RequestMappingHandlerMapping mapping = entry.bean();
+                String contextId = RuntimeData.contextScope(entry.owner());
+                String mappingName = entry.mappingName();
+                String beanName = beanName(mappingName);
+                String applicationId = applicationContextId(serviceId, contextId, entry.owner());
+                String mappingId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_MAPPING", contextId, entry.key(), mapping.getClass().getName());
                 addEvidence(evidence, mappingId, beanName, "실제 HandlerMapping Bean 구성");
                 Map<String, String> attributes = Map.of("registeredHandlerCount", Integer.toString(mapping.getHandlerMethods().size()));
                 components.add(new RuntimeComponent(mappingId, "HANDLER_MAPPING", mapping.getClass().getName(),
@@ -76,18 +79,18 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
                     String handler = handlerKey(item.getValue());
                     List<String> graphNodeIds = facts.stream()
                             .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
-                                    && beanName.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER_MAPPING))
+                                    && mappingName.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER_MAPPING))
                                     && handler.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
                             .map(fact -> graphIdGenerator.generate(serviceId, NodeType.ENDPOINT, fact.subjectKey()))
                             .sorted().toList();
-                    String methodId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_METHOD", contextId, entry.getKey(),
+                    String methodId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_METHOD", contextId, entry.key(),
                             item.getKey().toString() + "|" + handler);
                     Map<String, String> methodAttributes = new TreeMap<>();
                     methodAttributes.put("mapping", item.getKey().toString());
                     methodAttributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
                     addEvidence(evidence, methodId, beanName, "실제 HandlerMethod 등록");
                     components.add(new RuntimeComponent(methodId, "HANDLER_METHOD",
-                            item.getValue().getMethod().getDeclaringClass().getName(), entry.getKey(),
+                            item.getValue().getMethod().getDeclaringClass().getName(), entry.key(),
                             contextId, mappingId, methodAttributes, graphNodeIds, List.of(methodId)));
                     relationships.add(RuntimeData.relationship(serviceId, contextId, mappingId, methodId, "REGISTERS"));
                 }
@@ -96,12 +99,13 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
             }
         }
 
-        for (Map.Entry<String, RequestMappingHandlerAdapter> entry : adapters) {
+        for (OwnedBean<RequestMappingHandlerAdapter> entry : adapters) {
             try {
-                RequestMappingHandlerAdapter adapter = entry.getValue();
-                String beanName = beanName(entry.getKey());
-                String applicationId = applicationContextId(serviceId, contextId);
-                String adapterId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_ADAPTER", contextId, entry.getKey(), adapter.getClass().getName());
+                RequestMappingHandlerAdapter adapter = entry.bean();
+                String contextId = RuntimeData.contextScope(entry.owner());
+                String beanName = beanName(entry.key());
+                String applicationId = applicationContextId(serviceId, contextId, entry.owner());
+                String adapterId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_ADAPTER", contextId, entry.key(), adapter.getClass().getName());
                 addEvidence(evidence, adapterId, beanName, "실제 HandlerAdapter Bean 구성");
                 components.add(new RuntimeComponent(adapterId, "HANDLER_ADAPTER", adapter.getClass().getName(),
                         beanName, contextId, applicationId, Map.of(), List.of(), List.of(adapterId)));
@@ -111,9 +115,9 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
                 for (int index = 0; index < resolvers.size(); index++) {
                     HandlerMethodArgumentResolver resolver = resolvers.get(index);
                     String resolverClass = resolver.getClass().getName();
-                    String resolverId = RuntimeArchitectureAssembler.stableId(serviceId, "ARGUMENT_RESOLVER", contextId, entry.getKey(),
+                    String resolverId = RuntimeArchitectureAssembler.stableId(serviceId, "ARGUMENT_RESOLVER", contextId, entry.key(),
                             index + "|" + resolverClass);
-                    addEvidence(evidence, resolverId, entry.getKey(), "실제 ArgumentResolver 등록 순서");
+                    addEvidence(evidence, resolverId, entry.key(), "실제 ArgumentResolver 등록 순서");
                     components.add(new RuntimeComponent(resolverId, "ARGUMENT_RESOLVER", resolverClass, null,
                             contextId, adapterId, Map.of("registrationOrder", Integer.toString(index + 1)),
                             List.of(), List.of(resolverId)));
@@ -123,9 +127,9 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
                 for (int index = 0; index < converters.size(); index++) {
                     HttpMessageConverter<?> converter = converters.get(index);
                     String converterClass = converter.getClass().getName();
-                    String converterId = RuntimeArchitectureAssembler.stableId(serviceId, "MESSAGE_CONVERTER", contextId, entry.getKey(),
+                    String converterId = RuntimeArchitectureAssembler.stableId(serviceId, "MESSAGE_CONVERTER", contextId, entry.key(),
                             index + "|" + converterClass);
-                    addEvidence(evidence, converterId, entry.getKey(), "실제 MessageConverter 등록 순서");
+                    addEvidence(evidence, converterId, entry.key(), "실제 MessageConverter 등록 순서");
                     components.add(new RuntimeComponent(converterId, "MESSAGE_CONVERTER", converterClass, null,
                             contextId, adapterId, Map.of("registrationOrder", Integer.toString(index + 1)),
                             List.of(), List.of(converterId)));
@@ -136,14 +140,15 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
             }
         }
 
-        for (Map.Entry<String, MappedInterceptor> entry : interceptors) {
+        for (OwnedBean<MappedInterceptor> entry : interceptors) {
             try {
-                MappedInterceptor interceptor = entry.getValue();
-                String beanName = beanName(entry.getKey());
-                String applicationId = applicationContextId(serviceId, contextId);
+                MappedInterceptor interceptor = entry.bean();
+                String contextId = RuntimeData.contextScope(entry.owner());
+                String beanName = beanName(entry.key());
+                String applicationId = applicationContextId(serviceId, contextId, entry.owner());
                 Object interceptorObject = interceptor.getInterceptor();
                 String interceptorClass = interceptorObject == null ? "UNKNOWN" : interceptorObject.getClass().getName();
-                String interceptorId = RuntimeArchitectureAssembler.stableId(serviceId, "MVC_INTERCEPTOR", contextId, entry.getKey(), interceptorClass);
+                String interceptorId = RuntimeArchitectureAssembler.stableId(serviceId, "MVC_INTERCEPTOR", contextId, entry.key(), interceptorClass);
                 Map<String, String> attributes = new TreeMap<>();
                 String[] patterns = interceptor.getIncludePathPatterns();
                 if (patterns != null && patterns.length > 0) {
@@ -164,30 +169,40 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
             }
         }
 
-        CoverageState state = mappings.isEmpty() && adapters.isEmpty()
-                ? CoverageState.ABSENT : partial ? CoverageState.PARTIAL : CoverageState.PRESENT;
-        coverage.add(new RuntimeCoverage(id(), "MVC", contextId, state,
-                state == CoverageState.ABSENT ? "MVC_CONFIGURATION_ABSENT"
-                        : state == CoverageState.PARTIAL ? "MVC_CONFIGURATION_PARTIAL" : "MVC_CONFIGURATION_OBSERVED",
-                List.of()));
+        for (ApplicationContext context : inventory.contexts()) {
+            String contextId = RuntimeData.contextScope(context);
+            boolean hasMappings = mappings.stream().anyMatch(bean -> bean.owner() == context);
+            boolean hasAdapters = adapters.stream().anyMatch(bean -> bean.owner() == context);
+            CoverageState state = !hasMappings && !hasAdapters
+                    ? CoverageState.ABSENT : partial ? CoverageState.PARTIAL : CoverageState.PRESENT;
+            coverage.add(new RuntimeCoverage(id(), "MVC", contextId, state,
+                    state == CoverageState.ABSENT ? "MVC_CONFIGURATION_ABSENT"
+                            : state == CoverageState.PARTIAL ? "MVC_CONFIGURATION_PARTIAL" : "MVC_CONFIGURATION_OBSERVED",
+                    List.of()));
+        }
         return new RuntimeArchitectureContribution(null, components, relationships, coverage, evidence);
     }
 
-    private <T> List<Map.Entry<String, T>> singletonBeans(Class<T> type) {
-        Map<String, T> result = new TreeMap<>();
-        ApplicationContext current = applicationContext;
-        while (current != null) {
-            if (current instanceof ConfigurableApplicationContext configurable) {
-                ConfigurableListableBeanFactory beanFactory = configurable.getBeanFactory();
-                for (String name : beanFactory.getBeanNamesForType(type, false, false)) {
-                    if (!beanFactory.containsSingleton(name)) continue;
-                    Object bean = beanFactory.getSingleton(name);
-                    if (type.isInstance(bean)) result.put(RuntimeData.contextScope(current) + ":" + name, type.cast(bean));
+    private <T> List<OwnedBean<T>> singletonBeans(Class<T> type, List<ApplicationContext> contexts) {
+        Map<String, OwnedBean<T>> result = new TreeMap<>();
+        IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
+        for (ApplicationContext context : contexts) {
+            if (!(context instanceof ConfigurableApplicationContext configurable)) continue;
+            ConfigurableListableBeanFactory beanFactory = configurable.getBeanFactory();
+            for (String name : beanFactory.getBeanNamesForType(type, false, false)) {
+                if (!beanFactory.containsSingleton(name)) continue;
+                Object bean = beanFactory.getSingleton(name);
+                if (type.isInstance(bean) && seen.put(bean, Boolean.TRUE) == null) {
+                    String key = RuntimeData.contextScope(context) + ":" + name;
+                    String mappingName = MvcContextInventory.mappingName(applicationContext, context, name);
+                    result.put(key, new OwnedBean<>(context, name, type.cast(bean), key, mappingName));
                 }
             }
-            current = current.getParent();
         }
-        return List.copyOf(result.entrySet());
+        return List.copyOf(result.values());
+    }
+
+    private record OwnedBean<T>(ApplicationContext owner, String name, T bean, String key, String mappingName) {
     }
 
     private String handlerKey(HandlerMethod handlerMethod) {
@@ -197,8 +212,8 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
                 java.util.Arrays.stream(method.getParameterTypes()).map(Class::getName).toList());
     }
 
-    private String applicationContextId(String serviceId, String contextId) {
-        String contextClass = applicationContext.getClass().getName();
+    private String applicationContextId(String serviceId, String contextId, ApplicationContext context) {
+        String contextClass = context.getClass().getName();
         return RuntimeArchitectureAssembler.stableId(serviceId, "APPLICATION_CONTEXT", contextId, contextClass, contextClass);
     }
 

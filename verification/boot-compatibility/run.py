@@ -229,7 +229,8 @@ class Run:
 
     def start_embedded(self, war: Path, *, sdk_enabled: bool, web_enabled: bool,
                        host_security: bool, context_path: str, snapshot_dir: Path,
-                       label: str) -> tuple[str, int, str]:
+                       label: str, auth_mode: str = "HOST", password: str | None = None,
+                       profile: str | None = None) -> tuple[str, int, str]:
         if not war.is_file():
             raise VerificationError(f"실행 WAR 없음: {war.relative_to(ROOT)}")
         port = self.free_loopback_port()
@@ -239,9 +240,13 @@ class Run:
         env = ["--env", f"SERVER_PORT=8080", "--env", f"SERVER_CONTEXT_PATH={context_path}",
                "--env", f"MAPINBOOT_ENABLED={str(sdk_enabled).lower()}",
                "--env", f"MAPINBOOT_WEB_ENABLED={str(web_enabled).lower()}",
-               "--env", "MAPINBOOT_WEB_AUTH_MODE=HOST",
+               "--env", f"MAPINBOOT_WEB_AUTH_MODE={auth_mode}",
                "--env", "MAPINBOOT_WEB_REQUIRED_ROLE=MAP_IN_BOOT_ADMIN",
                "--env", "MAPINBOOT_SNAPSHOT_DIRECTORY=/run-snapshots"]
+        if password is not None:
+            env.extend(["--env", f"MAPINBOOT_WEB_LOGIN_PASSWORD={password}"])
+        if profile is not None:
+            env.extend(["--env", f"SPRING_PROFILES_ACTIVE={profile}"])
         args = ["run", "-d", "--name", name, "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
@@ -660,6 +665,74 @@ class Run:
                   "root=ROOT.war named=compat.war")
         finally:
             self.stop_owned_container(name, "external-control")
+
+        self.browser_smoke()
+
+    def browser_smoke(self) -> None:
+        username = "host-viewer"
+        password = "fixture-only-password"
+        login_password = "fixture-browser-password"
+        embedded_war = self.output / "maven" / "security-host-security" / "boot-compatibility-consumer-exec.war"
+        external_war = self.output / "maven" / "security-host-security" / "boot-compatibility-consumer.war"
+        if not embedded_war.is_file() or not external_war.is_file():
+            raise VerificationError("Browser scenario WARs are missing; run the strict build matrix first")
+
+        containers: list[tuple[str, str]] = []
+        targets: list[dict[str, str | bool]] = []
+        try:
+            for label, context_path in (("browser-embedded-root", ""), ("browser-embedded-nonroot", "/tenant")):
+                name, port, _ = self.start_embedded(
+                    embedded_war, sdk_enabled=True, web_enabled=True, host_security=True,
+                    context_path=context_path,
+                    snapshot_dir=self.output / "snapshots" / f"{label}-{uuid.uuid4().hex[:8]}",
+                    label=label, auth_mode="PASSWORD", password=login_password, profile="develop")
+                containers.append((name, label))
+                self.verify_host_http(port, context_path, host_security=True,
+                                      username=username, password=password)
+                targets.append({"name": label, "authority": f"{name}:8080", "contextPath": context_path,
+                                "authMode": "PASSWORD", "develop": True})
+
+            for label, context_path, war_name in (
+                    ("browser-external-root", "", "ROOT.war"),
+                    ("browser-external-named", "/compat", "compat.war")):
+                app_base = self.output / "tomcat" / f"{label}-{uuid.uuid4().hex[:8]}"
+                app_base.mkdir(parents=True)
+                shutil.copy2(external_war, app_base / war_name)
+                snapshots = self.output / "snapshots" / f"{label}-{uuid.uuid4().hex[:8]}"
+                name, port, _ = self.start_external(
+                    app_base, label=label, sdk_enabled=True, snapshot_dir=snapshots)
+                containers.append((name, label))
+                self.verify_tomcat_runtime(name)
+                self.verify_host_http(port, context_path, host_security=True,
+                                      username=username, password=password)
+                targets.append({"name": label, "authority": f"{name}:8080", "contextPath": context_path,
+                                "authMode": "HOST", "develop": False})
+
+            target_path = self.output / "browser-targets.json"
+            target_path.write_text(json.dumps(targets, ensure_ascii=False, indent=2), encoding="utf-8")
+            browser_name = f"{self.project}-browser-{uuid.uuid4().hex[:6]}"
+            script = ("npm install --prefix /tmp/bootcompat-playwright playwright@1.66.0 --no-audit --no-fund "
+                      "&& NODE_PATH=/tmp/bootcompat-playwright/node_modules node "
+                      f"/workspace/verification/boot-compatibility/browser-smoke.cjs "
+                      f"/workspace/build/boot-compatibility/runs/{self.run_id}/browser-targets.json")
+            result = self.command("browser-smoke", [
+                "docker", "run", "--rm", "--name", browser_name, "--network", self.network,
+                "--label", f"mapinboot.test.run={self.run_id}",
+                "--label", "mapinboot.test.owner=boot-compatibility-fixture",
+                "--mount", f"type=bind,source={ROOT.as_posix()},target=/workspace,readonly",
+                "--entrypoint", "sh", IMAGES["browser"], "-lc", script])
+            if result.returncode != 0:
+                raise VerificationError("Pinned Playwright browser matrix failed")
+            log = (self.logs / "browser-smoke.log").read_text(encoding="utf-8", errors="replace")
+            marker = next((line.removeprefix("BROWSER_SMOKE_PASS ") for line in log.splitlines()
+                           if line.startswith("BROWSER_SMOKE_PASS ")), None)
+            if marker is None:
+                raise VerificationError("Browser process exited without its path, API and worker evidence")
+            (self.output / "browser-report.json").write_text(marker + "\n", encoding="utf-8")
+            print(f"BROWSER_SMOKE_PASS targets={len(targets)} report={self.output.relative_to(ROOT) / 'browser-report.json'}")
+        finally:
+            for name, label in reversed(containers):
+                self.stop_owned_container(name, label)
 
     def capture_and_remove_docker(self) -> None:
         if not self.resources.is_file():

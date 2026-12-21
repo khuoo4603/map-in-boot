@@ -17,8 +17,10 @@ import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.GraphFingerprintGenerator;
 import com.mapinboot.core.graph.model.SecurityGraph;
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureContribution;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
+import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
 import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
 import jakarta.servlet.Filter;
@@ -61,8 +63,13 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.FrameworkServlet;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -74,6 +81,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -170,6 +178,50 @@ class RuntimeCollectorIntegrationTest {
             assertTrue(graph.nodes().stream().allMatch(node -> node.evidenceIds().stream()
                     .allMatch(id -> collectionReport.evidence().stream().anyMatch(evidence -> evidence.id().equals(id)))));
             assertEquals(new GraphFingerprintGenerator().generate(graph), new GraphFingerprintGenerator().generate(repeatedGraph));
+        }
+    }
+
+    @Test
+    void endpointAndRuntimeCollectorsIncludeInitializedDispatcherChildContextWithoutCreatingLazyMappings() {
+        try (ConfigurableApplicationContext context = webContext(Map.of())) {
+            ServletContext servletContext = ((WebApplicationContext) context).getServletContext();
+            AnnotationConfigWebApplicationContext child = new AnnotationConfigWebApplicationContext();
+            child.setId("child-mvc-context");
+            child.setParent(context);
+            child.setServletContext(servletContext);
+            child.register(ChildMvcConfiguration.class);
+            child.refresh();
+            String attributeName = FrameworkServlet.SERVLET_CONTEXT_PREFIX + "childDispatcher";
+            servletContext.setAttribute(attributeName, child);
+            try {
+                ChildMvcConfiguration.lazyMappingCreations.set(0);
+                CollectionContext collectionContext = collectionContext(context);
+                EndpointMappingCollectorAdapter endpointCollector = context.getBean(EndpointMappingCollectorAdapter.class);
+                CollectionReport report = new CollectionProvider().execute(collectionContext, List.of(endpointCollector));
+                RuntimeArchitectureContribution runtime = new MvcRuntimeArchitectureCollector(context)
+                        .collect("runtime-host", report);
+
+                assertTrue(report.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/child/actual")));
+                var childHandler = runtime.components().stream()
+                        .filter(component -> component.kind().equals("HANDLER_METHOD")
+                                && component.attributes().get("mapping").contains("/child/actual"))
+                        .findFirst().orElseThrow();
+                var rootHandler = runtime.components().stream()
+                        .filter(component -> component.kind().equals("HANDLER_METHOD")
+                                && component.attributes().get("mapping").contains("/runtime/first"))
+                        .findFirst().orElseThrow();
+
+                assertNotEquals(rootHandler.contextId(), childHandler.contextId());
+                assertFalse(childHandler.graphNodeIds().isEmpty());
+                assertFalse(childHandler.evidenceIds().isEmpty());
+                assertTrue(runtime.coverage().stream().anyMatch(item ->
+                        item.scope().equals(childHandler.contextId())
+                                && item.state() == com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.CoverageState.PRESENT));
+                assertEquals(0, ChildMvcConfiguration.lazyMappingCreations.get());
+            } finally {
+                servletContext.removeAttribute(attributeName);
+                child.close();
+            }
         }
     }
 
@@ -399,17 +451,8 @@ class RuntimeCollectorIntegrationTest {
     }
 
     private CollectionContext failedEndpointContext(ConfigurableApplicationContext context) {
-        ApplicationContext decorated = (ApplicationContext) Proxy.newProxyInstance(
-                getClass().getClassLoader(), new Class<?>[] {ApplicationContext.class}, (proxy, method, arguments) -> {
-                    if (method.getName().equals("getBeansOfType") && arguments.length == 1
-                            && arguments[0] == RequestMappingHandlerMapping.class) {
-                        return Map.of(
-                                "failingHandlerMapping", new FailingHandlerMapping(),
-                                "requestMappingHandlerMapping", context.getBean(RequestMappingHandlerMapping.class));
-                    }
-                    return invoke(context, method, arguments);
-                });
-        return new CollectionContext(decorated, "runtime-host", "instance");
+        context.getBeanFactory().registerSingleton("failingHandlerMapping", new FailingHandlerMapping());
+        return new CollectionContext(context, "runtime-host", "instance");
     }
 
     private ServletContext registrationFailureContext(
@@ -484,6 +527,32 @@ class RuntimeCollectorIntegrationTest {
     @FunctionalInterface
     private interface Check {
         boolean done();
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class ChildMvcConfiguration {
+        private static final AtomicInteger lazyMappingCreations = new AtomicInteger();
+
+        @Bean
+        ChildMvcController childMvcController() {
+            return new ChildMvcController();
+        }
+
+        @Bean
+        @Lazy
+        RequestMappingHandlerMapping lazyRequestMappingHandlerMapping() {
+            lazyMappingCreations.incrementAndGet();
+            return new RequestMappingHandlerMapping();
+        }
+    }
+
+    @RestController
+    static class ChildMvcController {
+        @GetMapping("/child/actual")
+        String actualEndpoint() {
+            return "child";
+        }
     }
 
     @SpringBootConfiguration

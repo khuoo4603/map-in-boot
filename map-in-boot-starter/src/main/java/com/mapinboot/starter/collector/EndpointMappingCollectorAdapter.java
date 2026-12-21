@@ -18,12 +18,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.server.PathContainer;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.method.HandlerMethod;
@@ -48,8 +50,20 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ApplicationContext applicationContext = context.applicationContext();
-        Map<String, RequestMappingHandlerMapping> mappings = new TreeMap<>(
-                applicationContext.getBeansOfType(RequestMappingHandlerMapping.class));
+        MvcContextInventory.Inventory inventory = MvcContextInventory.find(applicationContext);
+        Map<String, RequestMappingHandlerMapping> mappings = new TreeMap<>();
+        IdentityHashMap<RequestMappingHandlerMapping, Boolean> seen = new IdentityHashMap<>();
+        for (ApplicationContext owner : inventory.contexts()) {
+            if (!(owner instanceof ConfigurableApplicationContext configurable)) continue;
+            var beanFactory = configurable.getBeanFactory();
+            for (String name : beanFactory.getBeanNamesForType(RequestMappingHandlerMapping.class, false, false)) {
+                if (!beanFactory.containsSingleton(name)) continue;
+                Object bean = beanFactory.getSingleton(name);
+                if (bean instanceof RequestMappingHandlerMapping mapping && seen.put(mapping, Boolean.TRUE) == null) {
+                    mappings.put(MvcContextInventory.mappingName(applicationContext, owner, name), mapping);
+                }
+            }
+        }
         if (mappings.isEmpty()) {
             return CollectionResult.unavailable(id(), "RequestMappingHandlerMapping 미등록");
         }
@@ -57,7 +71,11 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
-        boolean partial = false;
+        boolean partial = !inventory.complete();
+        if (partial) {
+            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
+                    "ServletContext의 DispatcherServlet 하위 MVC Context 일부 조회 실패"));
+        }
 
         for (Map.Entry<String, RequestMappingHandlerMapping> mappingEntry : mappings.entrySet()) {
             List<Map.Entry<RequestMappingInfo, HandlerMethod>> entries;

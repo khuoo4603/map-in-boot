@@ -309,7 +309,7 @@ function loadUi({ fetchImpl, authStatusImpl, timers, animationClock, clipboard, 
     console,
     document,
     window,
-    fetch: (url, ...args) => String(url) === "/mapinboot/api/auth/status"
+    fetch: (url, ...args) => String(url) === "api/auth/status"
       ? activeAuthStatus(url, ...args)
       : activeFetch(url, ...args),
     setTimeout: timers ? timers.setTimeout : setTimeout,
@@ -388,7 +388,7 @@ function addIdentityFilters(graph, count) {
 test("로그인 Form은 JavaScript가 실행되지 않아도 비밀번호를 URL에 넣지 않음", () => {
   const form = loginHtml.match(/<form\b[^>]*>/i)?.[0] || "";
   assert.match(form, /\bmethod="post"/i);
-  assert.match(form, /\baction="\/mapinboot\/api\/auth\/login"/i);
+  assert.match(form, /\baction="api\/auth\/login"/i);
   assert.match(loginScript, /form\.addEventListener\("submit", submitLogin\)/);
   assert.match(loginScript, /event\.preventDefault\(\)/);
 });
@@ -468,7 +468,7 @@ test("다른 탭 로그아웃 후 문서 복귀 시 Snapshot·Graph·Finding을 
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(window.location.replacements.at(-1), "/mapinboot/");
+  assert.equal(window.location.replacements.at(-1), "./");
   assert.equal(ui.state.snapshot, null);
   assert.equal(ui.state.graph, null);
   assert.equal(ui.state.selection, null);

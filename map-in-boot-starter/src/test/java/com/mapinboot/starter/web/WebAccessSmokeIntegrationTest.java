@@ -20,6 +20,7 @@ import com.mapinboot.starter.web.access.WebAccessGuard;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -254,7 +255,10 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/test")).andExpect(status().isUnauthorized());
             mvc.perform(get("/mapinboot/test").with(principal(false)))
                     .andExpect(status().isForbidden());
-            mvc.perform(get("/mapinboot/test").with(principal(true))).andExpect(status().isOk());
+            mvc.perform(get("/mapinboot/test").with(principal(true)))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/mapinboot/test/"));
+            mvc.perform(get("/mapinboot/test/").with(principal(true))).andExpect(status().isOk());
             mvc.perform(get("/mapinboot/smoke.txt")).andExpect(status().isUnauthorized());
         }
     }
@@ -308,6 +312,67 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/").session(session).header("Accept", "text/html"))
                     .andExpect(status().isOk())
                     .andExpect(content().string(org.hamcrest.Matchers.containsString("data-ui-shell")));
+        }
+    }
+
+    @Test
+    void uiSlashlessEntryRedirectPreservesContextQueryAndOrigin() throws Exception {
+        try (ConfigurableApplicationContext context = start(
+                AccessHost.class,
+                Map.of(
+                        "mapinboot.web.enabled", "true",
+                        "mapinboot.web.auth-mode", "PASSWORD",
+                        "mapinboot.web.login.password", "test-secret",
+                        "mapinboot.snapshot.directory", tempDirectory.resolve("context-path-ui").toString()))) {
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
+
+            mvc.perform(get(URI.create("/mapinboot?state=a%2Fb")).header("Host", "external.example"))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/mapinboot/?state=a%2Fb"));
+            mvc.perform(get("/mapinboot/").header("Accept", "text/html"))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"login-form\"")));
+            mvc.perform(get("/mapinboot/index.html").header("Accept", "text/html"))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"login-form\"")));
+            mvc.perform(get(URI.create("/tenant/mapinboot?state=a%2Fb")).contextPath("/tenant")
+                            .header("Host", "external.example"))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/tenant/mapinboot/?state=a%2Fb"));
+            mvc.perform(get("/tenant/mapinboot/").contextPath("/tenant"))
+                    .andExpect(status().isOk());
+            mvc.perform(get("/tenant/mapinboot/index.html").contextPath("/tenant"))
+                    .andExpect(status().isOk());
+            mvc.perform(get("/tenant/mapinboot/login.css").contextPath("/tenant"))
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentTypeCompatibleWith("text/css"));
+        }
+    }
+
+    @Test
+    void diagnosticSlashlessEntryUsesItsOwnContextRelativeBase() throws Exception {
+        try (ConfigurableApplicationContext context = start(
+                AccessHost.class,
+                Map.of(
+                        "spring.profiles.active", "develop",
+                        "mapinboot.web.enabled", "true",
+                        "mapinboot.web.auth-mode", "NONE",
+                        "mapinboot.snapshot.directory", tempDirectory.resolve("context-path-diagnostic").toString()))) {
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
+
+            mvc.perform(get(URI.create("/tenant/mapinboot/test?state=a%2Fb")).contextPath("/tenant")
+                            .with(principal(true))
+                            .header("Host", "external.example"))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/tenant/mapinboot/test/?state=a%2Fb"));
+            mvc.perform(get("/tenant/mapinboot/test/").contextPath("/tenant").with(principal(true)))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString("development-diagnostic")));
+            mvc.perform(get("/tenant/mapinboot/test/assets/development-diagnostic.css")
+                            .contextPath("/tenant").with(principal(true)))
+                    .andExpect(status().isOk());
+            mvc.perform(get("/tenant/mapinboot/test/api/report").contextPath("/tenant").with(principal(true)))
+                    .andExpect(status().isOk());
         }
     }
 
@@ -796,6 +861,9 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/test").session(session).with(principal(false)))
                     .andExpect(status().isForbidden());
             mvc.perform(get("/mapinboot/test").session(session).with(principal(true)))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/mapinboot/test/"));
+            mvc.perform(get("/mapinboot/test/").session(session).with(principal(true)))
                     .andExpect(status().isOk())
                     .andExpect(header().string("Cache-Control", "no-store"));
             mvc.perform(get("/mapinboot/test/api/report").session(session).with(principal(true)))
@@ -918,6 +986,8 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/smoke.txt").with(principal(true)))
                     .andExpect(status().isNotFound());
             mvc.perform(get("/mapinboot/test").with(principal(true)))
+                    .andExpect(status().isNotFound());
+            mvc.perform(get("/mapinboot/test/").with(principal(true)))
                     .andExpect(status().isNotFound());
             mvc.perform(get("/mapinboot/test/api/report").with(principal(true)))
                     .andExpect(status().isNotFound());
@@ -1094,6 +1164,9 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/test").with(basic("viewer", "password")))
                     .andExpect(status().isForbidden());
             mvc.perform(get("/mapinboot/test").with(basic("admin", "password")))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/mapinboot/test/"));
+            mvc.perform(get("/mapinboot/test/").with(basic("admin", "password")))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
                     .andExpect(content().string(org.hamcrest.Matchers.containsString("Map in Boot Development Diagnostics")))
@@ -1228,7 +1301,10 @@ class WebAccessSmokeIntegrationTest {
             mvc.perform(get("/mapinboot/api/status").session(hostSession))
                     .andExpect(status().isOk())
                     .andExpect(header().string("Cache-Control", "no-store"));
-            mvc.perform(get("/mapinboot/test").session(hostSession)).andExpect(status().isOk());
+            mvc.perform(get("/mapinboot/test").session(hostSession))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/mapinboot/test/"));
+            mvc.perform(get("/mapinboot/test/").session(hostSession)).andExpect(status().isOk());
 
             String businessCsrfToken = hostCsrfToken(
                     mvc.perform(get("/login").session(hostSession)).andExpect(status().isOk()).andReturn());
