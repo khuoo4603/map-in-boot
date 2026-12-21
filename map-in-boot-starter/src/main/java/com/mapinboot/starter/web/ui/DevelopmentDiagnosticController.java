@@ -13,6 +13,7 @@ import com.mapinboot.core.graph.model.GraphNode;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.web.api.StatusController;
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -30,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 // 개발 전용 SDK 진단 화면 진입점
 @RestController
 @Profile("develop")
-@RequestMapping("/mapinboot")
+@RequestMapping(MapInBootWebPaths.BASE)
 public final class DevelopmentDiagnosticController {
     private static final String RESOURCE_PATH = "META-INF/mapinboot/development-diagnostic/";
     private static final MediaType TEXT_CSS = MediaType.parseMediaType("text/css;charset=UTF-8");
@@ -42,23 +43,23 @@ public final class DevelopmentDiagnosticController {
         this.bootstrap = bootstrap;
     }
 
-    @GetMapping(value = "/test", produces = MediaType.TEXT_HTML_VALUE)
+    @GetMapping(value = MapInBootWebPaths.TEST_SUFFIX, produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<Resource> test() {
         return resource("development-diagnostic.html", MediaType.TEXT_HTML);
     }
 
-    @GetMapping(value = "/test/assets/development-diagnostic.css", produces = "text/css")
+    @GetMapping(value = MapInBootWebPaths.TEST_STYLE_SUFFIX, produces = "text/css")
     public ResponseEntity<Resource> stylesheet() {
         return resource("development-diagnostic.css", TEXT_CSS);
     }
 
-    @GetMapping(value = "/test/assets/development-diagnostic.js", produces = "text/javascript")
+    @GetMapping(value = MapInBootWebPaths.TEST_SCRIPT_SUFFIX, produces = "text/javascript")
     public ResponseEntity<Resource> script() {
         return resource("development-diagnostic.js", TEXT_JAVASCRIPT);
     }
 
     // 현재 수집·분석 결과의 읽기 전용 조회
-    @GetMapping(value = "/test/api/report", produces = MediaType.APPLICATION_JSON_VALUE)
+    @GetMapping(value = MapInBootWebPaths.TEST_REPORT_SUFFIX, produces = MediaType.APPLICATION_JSON_VALUE)
     public DevelopmentDiagnosticReport report() {
         return DevelopmentDiagnosticReport.from(bootstrap);
     }

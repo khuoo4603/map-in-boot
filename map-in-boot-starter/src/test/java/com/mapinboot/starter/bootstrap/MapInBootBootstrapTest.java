@@ -1,7 +1,6 @@
 package com.mapinboot.starter.bootstrap;
 
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
-import com.mapinboot.core.analysis.AnalysisProvider;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;

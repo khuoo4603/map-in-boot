@@ -1,7 +1,9 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
-  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SVG_NS = window.MapInBootFlow.svgNamespace;
   const NODE_WIDTH = 260;
   const NODE_HEIGHT = 120;
   const MIN_ZOOM = 0.2;
@@ -28,6 +30,7 @@
   }
 
   function graphBounds(nodes, positions, fallback) {
+    // 표시 Node Bounds의 합집합으로 Graph 좌표계 범위 계산
     const values = (nodes || [])
       .map((node) => ({ node, position: positions && positions[node.id] || node.position }))
       .filter(({ position }) => position && finite(position.x, null) !== null && finite(position.y, null) !== null);
@@ -86,6 +89,7 @@
   }
 
   function create(options) {
+    // SVG Canvas와 Graph 좌표 변환, Mini Map 및 포인터 이동 상태를 한 Controller에서 관리
     const svg = options.svg;
     const viewport = options.viewport;
     const surface = options.surface || svg;
@@ -203,6 +207,7 @@
         window.cancelAnimationFrame(pendingFrame);
         pendingFrame = null;
       }
+      // Viewport 크기와 변환을 함께 갱신해 Mini Map의 가시 범위 계산과 동기화
       const size = canvasSize(svg);
       state.canvasWidth = size.width;
       state.canvasHeight = size.height;
@@ -225,6 +230,7 @@
     }
 
     function setGraph(graph, positions, bounds, fitPositions, presentationNodes) {
+      // 전체 Graph Bounds와 현재 Fit 대상 Bounds를 분리해 필터·투영 화면의 이동 범위 보존
       state.graph = graph || null;
       state.positions = positions || {};
       state.presentationNodes = Array.isArray(presentationNodes)
@@ -248,6 +254,7 @@
         Math.max(1, state.canvasHeight - 64) / state.visibleBounds.height
       ) : MIN_ZOOM;
       const clamped = clamp(finite(nextZoom, state.zoom), Math.min(MIN_ZOOM, fitZoom), MAX_ZOOM);
+      // 마우스·화면 중심의 Graph 좌표를 고정해 확대·축소 중 기준점 이동 방지
       const graphX = (pointX - state.panX) / state.zoom;
       const graphY = (pointY - state.panY) / state.zoom;
       state.zoom = clamped;
@@ -263,6 +270,7 @@
     function fit(options = {}) {
       if (state.locked && !options.allowLocked) return state;
       if (!state.visibleBounds) return apply();
+      // Canvas 여백을 유지하면서 현재 가시 Bounds만 화면에 맞춤
       const padding = 32;
       const availableWidth = Math.max(1, state.canvasWidth - padding * 2);
       const availableHeight = Math.max(1, state.canvasHeight - padding * 2);
@@ -343,6 +351,7 @@
     }
 
     surface.addEventListener("pointerdown", (event) => {
+      // Node·Edge·도구 조작은 선택·클릭에 맡기고 빈 Canvas 입력만 Pan으로 사용
       if (nodeTarget(event.target)) return;
       if (state.locked) {
         if (typeof event.preventDefault === "function") event.preventDefault();

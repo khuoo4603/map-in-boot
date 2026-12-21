@@ -1,5 +1,6 @@
 package com.mapinboot.starter.snapshot;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.error.ErrorCode;
@@ -106,28 +107,28 @@ public final class EvidenceDisplayCodeResolver {
             return;
         }
         String type = fact.type();
-        if ("ENDPOINT_MAPPING".equals(type)) {
+        if (MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(type)) {
             addAll(fact.evidenceIds(), ENDPOINT_MAPPING, evidenceById, classificationsByEvidenceId);
-        } else if ("SERVLET_REGISTRATION".equals(type)) {
+        } else if (MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(type)) {
             addAll(fact.evidenceIds(), SERVLET, evidenceById, classificationsByEvidenceId);
-        } else if ("SECURITY_CHAIN".equals(type)) {
+        } else if (MapInBootConstants.FactType.SECURITY_CHAIN.equals(type)) {
             addAll(fact.evidenceIds(), SECURITY_CHAIN, evidenceById, classificationsByEvidenceId);
-        } else if ("URL_AUTHORIZATION".equals(type)
-                && "URL".equals(fact.attributes().get("policySource"))) {
+        } else if (MapInBootConstants.FactType.URL_AUTHORIZATION.equals(type)
+                && "URL".equals(fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))) {
             addAll(fact.evidenceIds(), URL_AUTHORIZATION, evidenceById, classificationsByEvidenceId);
-        } else if ("METHOD_AUTHORIZATION".equals(type)
-                && "METHOD".equals(fact.attributes().get("policySource"))) {
+        } else if (MapInBootConstants.FactType.METHOD_AUTHORIZATION.equals(type)
+                && "METHOD".equals(fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))) {
             addBySource(fact.evidenceIds(), EvidenceSource.DECLARATION,
                     METHOD_DECLARATION, evidenceById, classificationsByEvidenceId);
             addBySource(fact.evidenceIds(), EvidenceSource.SPRING_METADATA,
                     METHOD_METADATA, evidenceById, classificationsByEvidenceId);
             addBySource(fact.evidenceIds(), EvidenceSource.RUNTIME,
                     METHOD_RUNTIME, evidenceById, classificationsByEvidenceId);
-        } else if ("FILTER_REGISTRATION".equals(type)) {
-            String registrationKind = fact.attributes().get("registrationKind");
-            if ("SERVLET".equals(registrationKind)) {
+        } else if (MapInBootConstants.FactType.FILTER_REGISTRATION.equals(type)) {
+            String registrationKind = fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND);
+        if (MapInBootConstants.RegistrationKind.SERVLET.equals(registrationKind)) {
                 addAll(fact.evidenceIds(), SERVLET_FILTER, evidenceById, classificationsByEvidenceId);
-            } else if ("SECURITY".equals(registrationKind)) {
+        } else if (MapInBootConstants.RegistrationKind.SECURITY.equals(registrationKind)) {
                 addBySource(fact.evidenceIds(), EvidenceSource.RUNTIME,
                         SECURITY_FILTER, evidenceById, classificationsByEvidenceId);
                 addBySource(fact.evidenceIds(), EvidenceSource.CODE_PATTERN,
@@ -143,7 +144,7 @@ public final class EvidenceDisplayCodeResolver {
             Map<String, Set<Classification>> classificationsByEvidenceId
     ) {
         if (relation == null || relation.type() != EdgeType.SECURED_BY
-                || !"METHOD".equals(relation.attributes().get("policySource"))) {
+                || !"METHOD".equals(relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))) {
             return;
         }
         addBySource(relation.evidenceIds(), EvidenceSource.CODE_PATTERN,

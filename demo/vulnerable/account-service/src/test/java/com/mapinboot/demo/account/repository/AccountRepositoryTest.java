@@ -6,7 +6,6 @@ import com.mapinboot.demo.account.model.DemoAccount;
 import com.mapinboot.demo.account.model.DemoAccountTransaction;
 import com.mapinboot.demo.account.model.DemoCustomer;
 import com.mapinboot.demo.account.model.DemoLoanApplication;
-import com.mapinboot.demo.account.model.DemoLoanProduct;
 import com.mapinboot.demo.account.model.DemoSavingsProduct;
 import com.mapinboot.demo.account.model.DemoSavingsSubscription;
 import com.mapinboot.demo.account.model.DemoStaffAssignment;

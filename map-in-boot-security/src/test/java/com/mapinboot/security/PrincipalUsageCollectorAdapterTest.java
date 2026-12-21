@@ -113,7 +113,7 @@ class PrincipalUsageCollectorAdapterTest {
 
     @Test
     void doesNotTreatAuthorityLookupAsMappingWithoutConversionCode() {
-        try (AnnotationConfigApplicationContext context = lookupOnlyContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(LookupOnlyConfiguration.class)) {
             var result = new PrincipalUsageCollectorAdapter().collect(
                     new CollectionContext(context, "lookup-only", "instance"));
 
@@ -127,7 +127,7 @@ class PrincipalUsageCollectorAdapterTest {
 
     @Test
     void keepsUnsupportedContextReadyWithoutFacts() {
-        try (AnnotationConfigApplicationContext context = emptyContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(EmptyConfiguration.class)) {
             var result = new PrincipalUsageCollectorAdapter().collect(
                     new CollectionContext(context, "empty", "instance"));
 
@@ -145,20 +145,6 @@ class PrincipalUsageCollectorAdapterTest {
     private AnnotationConfigApplicationContext context() {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.register(FixtureConfiguration.class);
-        context.refresh();
-        return context;
-    }
-
-    private AnnotationConfigApplicationContext emptyContext() {
-        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-        context.register(EmptyConfiguration.class);
-        context.refresh();
-        return context;
-    }
-
-    private AnnotationConfigApplicationContext lookupOnlyContext() {
-        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-        context.register(LookupOnlyConfiguration.class);
         context.refresh();
         return context;
     }

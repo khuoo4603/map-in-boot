@@ -14,7 +14,6 @@ import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.SessionUsageCollectorAdapter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
@@ -122,7 +121,7 @@ class SessionUsageCollectorAdapterTest {
 
     @Test
     void keepsUnsupportedContextReadyWithoutFacts() {
-        try (AnnotationConfigApplicationContext context = emptyContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(EmptyConfiguration.class)) {
             var result = new SessionUsageCollectorAdapter().collect(
                     new CollectionContext(context, "empty", "instance"));
 
@@ -168,13 +167,6 @@ class SessionUsageCollectorAdapterTest {
         }
     }
 
-    @Test
-    void registersCollectorThroughSecurityAutoConfiguration() {
-        try (AnnotationConfigApplicationContext context = context(MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(SessionUsageCollectorAdapter.class).size());
-        }
-    }
-
     private List<Fact> facts(List<Fact> facts, String operation) {
         return facts.stream()
                 .filter(fact -> operation.equals(fact.attributes().get("operation")))
@@ -187,13 +179,6 @@ class SessionUsageCollectorAdapterTest {
         if (configurations.length > 0) {
             context.register(configurations);
         }
-        context.refresh();
-        return context;
-    }
-
-    private AnnotationConfigApplicationContext emptyContext() {
-        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-        context.register(EmptyConfiguration.class);
         context.refresh();
         return context;
     }

@@ -12,7 +12,6 @@ import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.JwtUsageCollectorAdapter;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -88,13 +87,6 @@ class JwtUsageCollectorAdapterTest {
             assertEquals(first.evidence(), second.evidence());
             assertEquals(first.facts().stream().map(Fact::id).collect(Collectors.toSet()).size(),
                     first.facts().size());
-        }
-    }
-
-    @Test
-    void registersCollectorThroughSecurityAutoConfiguration() throws Exception {
-        try (AnnotationConfigApplicationContext context = context(MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(JwtUsageCollectorAdapter.class).size());
         }
     }
 

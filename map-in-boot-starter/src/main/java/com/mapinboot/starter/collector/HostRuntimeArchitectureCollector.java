@@ -1,7 +1,7 @@
 package com.mapinboot.starter.collector;
 
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.core.collection.model.CollectionReport;
-import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.CoverageState;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.DeploymentMode;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeComponent;
@@ -9,7 +9,6 @@ import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeCoverage;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeEnvironment;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeEvidence;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.WebApplicationType;
-import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureCollector;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureContribution;
 import java.util.ArrayList;
@@ -35,9 +34,9 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
 
     @Override
     public RuntimeArchitectureContribution collect(String serviceId, CollectionReport collectionReport) {
-        String contextId = contextScope(applicationContext);
+        String contextId = RuntimeData.contextScope(applicationContext);
         String contextClass = applicationContext.getClass().getName();
-        String applicationId = componentId(serviceId, contextId, "APPLICATION_CONTEXT", contextClass, contextClass);
+        String applicationId = RuntimeArchitectureAssembler.stableId(serviceId, "APPLICATION_CONTEXT", contextId, contextClass, contextClass);
         List<RuntimeComponent> components = new ArrayList<>();
         List<RuntimeCoverage> coverage = new ArrayList<>();
         List<RuntimeEvidence> evidence = new ArrayList<>();
@@ -61,7 +60,7 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
                 serverClass = webServer.getClass().getName();
                 serverKind = serverKind(serverClass);
                 deploymentMode = DeploymentMode.EMBEDDED;
-                String serverId = componentId(serviceId, contextId, "WEB_SERVER", contextClass, serverClass);
+                String serverId = RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER", contextId, contextClass, serverClass);
                 int activePort = webServer.getPort();
                 Map<String, String> attributes = activePort > 0
                         ? Map.of("serverKind", serverKind, "activePort", Integer.toString(activePort))
@@ -86,7 +85,7 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
                 webServer != null ? "EMBEDDED_SERVER_OBSERVED"
                         : webType == WebApplicationType.SERVLET ? "EXTERNAL_CONTAINER_OR_UNCONFIRMED" : "SERVER_UNCONFIRMED",
                 webServer == null ? List.of(applicationId)
-                        : List.of(componentId(serviceId, contextId, "WEB_SERVER", contextClass, serverClass))));
+                        : List.of(RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER", contextId, contextClass, serverClass))));
         CoverageState servletState = webType == WebApplicationType.SERVLET
                 ? CoverageState.UNKNOWN : webType == WebApplicationType.UNKNOWN
                 ? CoverageState.UNKNOWN : CoverageState.NOT_SUPPORTED;
@@ -136,33 +135,11 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
         return WebApplicationType.NON_WEB;
     }
 
-    private String contextScope(ApplicationContext context) {
-        List<String> hierarchy = new ArrayList<>();
-        ApplicationContext current = context;
-        while (current != null) {
-            hierarchy.add(current.getClass().getName());
-            current = current.getParent();
-        }
-        java.util.Collections.reverse(hierarchy);
-        String path = "";
-        if (context instanceof org.springframework.web.context.WebApplicationContext webContext
-                && webContext.getServletContext() != null) {
-            try { path = webContext.getServletContext().getContextPath(); }
-            catch (RuntimeException exception) { path = "UNKNOWN"; }
-        }
-        return RuntimeArchitectureAssembler.stableContextId(context.getId(), context.getClass().getName(),
-                String.join(">", hierarchy) + "|" + path);
-    }
-
     private boolean implementsType(Class<?> type, String targetName) {
         if (type == null) return false;
         if (targetName.equals(type.getName())) return true;
         for (Class<?> contract : type.getInterfaces()) if (implementsType(contract, targetName)) return true;
         return implementsType(type.getSuperclass(), targetName);
-    }
-
-    private String componentId(String serviceId, String contextId, String kind, String owner, String structure) {
-        return RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, owner, structure);
     }
 
     private void addEvidence(List<RuntimeEvidence> evidence, String id, String location, String summary) {

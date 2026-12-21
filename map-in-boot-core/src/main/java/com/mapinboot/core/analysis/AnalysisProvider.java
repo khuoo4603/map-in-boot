@@ -20,10 +20,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-// Analyzer 실행 및 분석 결과 집계
-// Analyzer 입력 검증 및 분석 결과 격리 집계
+// 등록 순서에 따라 분석을 실행하고 실패 상태를 Adapter 단위로 격리 집계
 public class AnalysisProvider {
 
+    // 필수 Fact와 수집 상태를 확인한 뒤 각 Analyzer 결과를 기존 보고서에 합산
     public AnalysisReport execute(AnalysisContext context, Collection<AnalysisAdapter> adapters) {
         if (context == null || context.collectionReport() == null || adapters == null) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Analysis 실행 입력이 올바르지 않습니다.");

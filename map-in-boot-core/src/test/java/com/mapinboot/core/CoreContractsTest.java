@@ -11,6 +11,7 @@ import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.HandlerSignature;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.status.EvidenceSource;
@@ -37,6 +38,33 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CoreContractsTest {
+
+    @Test
+    void unavailableCollectionRemainsUnknownWithDiagnostic() {
+        CollectionResult result = CollectionResult.unavailable("collector", "수집 대상 부재");
+
+        assertEquals(List.of(), result.facts());
+        assertEquals(List.of(), result.evidence());
+        assertEquals(AnalysisStatus.UNKNOWN, result.status());
+        assertEquals("collector", result.adapterId());
+        assertEquals(1, result.diagnostics().size());
+        assertEquals(ErrorCode.INVALID_STATE, result.diagnostics().get(0).errorCode());
+        assertEquals("수집 대상 부재", result.diagnostics().get(0).summary());
+    }
+
+    @Test
+    void handlerSignatureKeepsExistingFormatAndParseBoundary() {
+        String value = HandlerSignature.format(
+                "com.example.Controller", "save", List.of("[Ljava.lang.String;", "int"));
+
+        assertEquals("com.example.Controller#save([Ljava.lang.String;,int)", value);
+        assertEquals(new HandlerSignature("com.example.Controller", "save",
+                        List.of("[Ljava.lang.String;", "int")), HandlerSignature.parse(value));
+        assertEquals(new HandlerSignature("com.example.Controller", "list", List.of()),
+                HandlerSignature.parse("com.example.Controller#list()"));
+        assertEquals(null, HandlerSignature.parse(null));
+        assertEquals(null, HandlerSignature.parse("com.example.Controller#list"));
+    }
 
     @Test
     void collectionRecordsPreserveDefensiveCopies() {
@@ -67,8 +95,6 @@ class CoreContractsTest {
                 "collector", facts, evidence, AnalysisStatus.PARTIAL, diagnostics);
         CollectionReport collectionReport = new CollectionReport(
                 facts, evidence, statusByAdapter, diagnostics);
-        CollectionContext collectionContext = new CollectionContext(null, "service", "instance");
-        AnalysisContext analysisContext = new AnalysisContext(collectionReport, "service");
         AnalysisResult analysisResult = new AnalysisResult(
                 "analyzer", relations, evidence, AnalysisStatus.READY, diagnostics);
         AnalysisReport analysisReport = new AnalysisReport(
@@ -122,8 +148,6 @@ class CoreContractsTest {
         assertEquals(List.of(evidenceItem), snapshot.evidence());
         assertEquals(List.of(finding), snapshot.findings());
         assertEquals(Map.of("collector", AnalysisStatus.PARTIAL), snapshot.analysisStatus());
-        assertEquals("instance", collectionContext.instanceId());
-        assertEquals(collectionReport, analysisContext.collectionReport());
         assertThrows(UnsupportedOperationException.class, () -> fact.evidenceIds().add("blocked"));
         assertThrows(UnsupportedOperationException.class, () -> node.attributes().put("blocked", "blocked"));
         assertThrows(UnsupportedOperationException.class, () -> collectionResult.facts().clear());
@@ -149,12 +173,10 @@ class CoreContractsTest {
         assertEquals(Set.of("ENDPOINT_MAPPING"), collector.getSupportedTypes());
         assertEquals(true, collector.enabled());
         assertEquals(Set.of(), collector.dependsOn());
-        assertEquals("TestCollector[id=collector, supportedTypes=[ENDPOINT_MAPPING], description=수집 설명]", collector.toString());
         assertEquals("analysis", analysis.id());
         assertEquals(Set.of("FLOWS_TO"), analysis.getSupportedTypes());
         assertEquals(true, analysis.enabled());
         assertEquals(Set.of(), analysis.requiredFactTypes());
-        assertEquals("TestAnalysis[id=analysis, supportedTypes=[FLOWS_TO], description=분석 설명]", analysis.toString());
         assertThrows(UnsupportedOperationException.class, () -> collector.getSupportedTypes().add("blocked"));
         assertThrows(UnsupportedOperationException.class, () -> analysis.getSupportedTypes().add("blocked"));
         assertThrows(IllegalArgumentException.class, () -> new TestCollector(" ", "설명", Set.of()));

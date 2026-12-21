@@ -1,20 +1,17 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
-  const SVG_NS = "http://www.w3.org/2000/svg";
+  const flowTypes = window.MapInBootFlow;
+  const SVG_NS = flowTypes.svgNamespace;
   const NODE_WIDTH = 260;
   const NODE_HEIGHT = 120;
   const NODE_GAP_X = 330;
   const NODE_GAP_Y = 156;
   const NODE_PADDING = 48;
-  const NODE_TYPES = Object.freeze([
-    "APPLICATION", "SERVLET", "ENDPOINT", "HANDLER", "SECURITY_CHAIN",
-    "FILTER", "AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"
-  ]);
-  const EDGE_TYPES = Object.freeze([
-    "FLOWS_TO", "MATCHED_BY", "FILTERED_BY", "SECURED_BY", "READS_SECURITY_DATA",
-    "WRITES_SECURITY_DATA", "CONVERTS_TO_AUTHORITY", "USES_FOR_AUTHORIZATION", "SECURITY_STATE"
-  ]);
+  const NODE_TYPES = Object.freeze(Object.values(flowTypes.nodeTypes));
+  const EDGE_TYPES = Object.freeze(Object.values(flowTypes.edgeTypes));
   const nodeDisplayPrefixes = Object.freeze({
     APPLICATION: "AP-SERVICE",
     SERVLET: "SV-SERVLET",
@@ -121,7 +118,7 @@
       return codes;
     };
     const nodeIds = makeCodes(graph && graph.nodes, (node) => {
-      if (node.type === "FILTER") {
+      if (node.type === GRAPH_NODE_TYPE.FILTER) {
         const registrationKind = node.attributes && node.attributes.registrationKind;
         return registrationKind === "SECURITY" ? "SF-FILTER"
           : registrationKind === "SERVLET" ? "SV-FILTER" : "FL-FILTER";
@@ -164,7 +161,7 @@
     BUSINESS_SECURITY_STATE: "#a3e635"
   };
   function nodeStyleFor(node) {
-    if (node.type !== "FILTER") return nodeStyles[node.type] || "#94a3b8";
+    if (node.type !== GRAPH_NODE_TYPE.FILTER) return nodeStyles[node.type] || "#94a3b8";
     const registrationKind = node.attributes && node.attributes.registrationKind;
     if (registrationKind === "SERVLET") return "#4ade80";
     if (registrationKind === "SECURITY") return nodeStyles.FILTER;
@@ -309,7 +306,7 @@
     const nodes = graph.nodes.filter((node) => {
       if (nodeType && node.type !== nodeType) return false;
       if (!query) return true;
-      if (node.type !== "ENDPOINT") return false;
+      if (node.type !== GRAPH_NODE_TYPE.ENDPOINT) return false;
       const attributes = node.attributes || {};
       return [node.label, attributes.httpMethod, attributes.path, attributes.handler]
         .filter(Boolean)
@@ -444,7 +441,7 @@
 
   function authorizationDisplay(attributes) {
     const semantic = window.MapInBootLayout && window.MapInBootLayout.supportDisplaySemantic
-      ? window.MapInBootLayout.supportDisplaySemantic({ type: "AUTHORIZATION", attributes })
+      ? window.MapInBootLayout.supportDisplaySemantic({ type: GRAPH_NODE_TYPE.AUTHORIZATION, attributes })
       : { primary: "인가 조건 미확정", detail: "분석 근거 확인 필요" };
     if (attributes.factType === "OBJECT_AUTHORIZATION_REQUIREMENT" || attributes.factType === "OBJECT_ACCESS_PATH") {
       return { primary: semantic.primary, detail: handlerDisplay(attributes.handler) || semantic.detail };
@@ -481,13 +478,13 @@
 
   function securityDataKind(attributes) {
     const semantic = window.MapInBootLayout && window.MapInBootLayout.supportDisplaySemantic
-      ? window.MapInBootLayout.supportDisplaySemantic({ type: "SECURITY_DATA", attributes }) : null;
+      ? window.MapInBootLayout.supportDisplaySemantic({ type: GRAPH_NODE_TYPE.SECURITY_DATA, attributes }) : null;
     return semantic ? semantic.kind : "";
   }
 
   function securityDataDisplay(attributes, fallback) {
     const semantic = window.MapInBootLayout && window.MapInBootLayout.supportDisplaySemantic
-      ? window.MapInBootLayout.supportDisplaySemantic({ type: "SECURITY_DATA", attributes }) : null;
+      ? window.MapInBootLayout.supportDisplaySemantic({ type: GRAPH_NODE_TYPE.SECURITY_DATA, attributes }) : null;
     return semantic
       ? { primary: semantic.primary, detail: semantic.detail || "원본 확인 필요" }
       : { primary: fallback || "보안 정보 확인 필요", detail: "원본 확인 필요" };
@@ -495,18 +492,18 @@
 
   function nodeDisplayRaw(node, displayOptions = {}) {
     const attributes = node.attributes || {};
-    if (node.type === "ENDPOINT") {
+    if (node.type === GRAPH_NODE_TYPE.ENDPOINT) {
       const endpoint = [attributes.httpMethod, attributes.path].filter(Boolean).join(" ");
       return {
         primary: endpoint || node.label,
         detail: handlerDisplay(attributes.handler) || "핸들러 확인 불가"
       };
     }
-    if (node.type === "HANDLER") {
+    if (node.type === GRAPH_NODE_TYPE.HANDLER) {
       const parts = handlerParts(attributes.handler || node.label);
       return { primary: parts.detail || "메서드 확인 불가", detail: parts.primary || "핸들러 확인 불가" };
     }
-    if (node.type === "FILTER") {
+    if (node.type === GRAPH_NODE_TYPE.FILTER) {
       const registration = attributes.registrationKind === "SECURITY" ? "보안" : attributes.registrationKind === "SERVLET" ? "서블릿" : "등록 확인 필요";
       const orderInfo = displayOptions.filterOrderInfo && displayOptions.filterOrderInfo[node.id];
       const order = orderInfo && orderInfo.status === "REFERENCE"
@@ -523,7 +520,7 @@
         detail: `${registration} · ${order}`
       };
     }
-    if (node.type === "SECURITY_CHAIN") {
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) {
       const chainName = stringValue(attributes.proxyBeanName, "");
       const matcher = matcherDisplay(attributes.matcherCondition);
       return {
@@ -532,13 +529,13 @@
           .filter(Boolean).join(" · ") || "조건 확인 불가"
       };
     }
-    if (node.type === "SERVLET") {
+    if (node.type === GRAPH_NODE_TYPE.SERVLET) {
       return {
         primary: attributes.servletName || simpleClassName(attributes.servletClass) || node.label.replace(/^servlet\|/, ""),
         detail: [attributes.servletKind, attributes.urlPattern].filter(Boolean).join(" · ") || "서블릿 진입점"
       };
     }
-    if (node.type === "APPLICATION") {
+    if (node.type === GRAPH_NODE_TYPE.APPLICATION) {
       const version = attributes.applicationVersion ? `버전 ${attributes.applicationVersion}` : "";
       const serviceId = node.serviceId ? `서비스 ID ${node.serviceId}` : "";
       return {
@@ -546,10 +543,10 @@
         detail: [version, serviceId].filter(Boolean).join(" · ") || "애플리케이션 진입"
       };
     }
-    if (node.type === "AUTHORIZATION") {
+    if (node.type === GRAPH_NODE_TYPE.AUTHORIZATION) {
       return authorizationDisplay(attributes);
     }
-    if (node.type === "AUTHENTICATION") {
+    if (node.type === GRAPH_NODE_TYPE.AUTHENTICATION) {
       const authenticationKind = stringValue(attributes.authenticationKind, "");
       const kind = authenticationKind === "JWT_AUTHENTICATION" ? "JWT" : authenticationKind;
       return {
@@ -557,10 +554,10 @@
         detail: attributes.provider ? simpleClassName(attributes.provider) : "인증 방식 확인 필요"
       };
     }
-    if (node.type === "SECURITY_DATA") {
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_DATA) {
       return securityDataDisplay(attributes, "보안 정보 확인 필요");
     }
-    if (node.type === "BUSINESS_SECURITY_STATE") {
+    if (node.type === GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE) {
       const kind = attributes.factType === "BUSINESS_STATE_EVALUATION" ? "업무 상태 검증"
         : attributes.factType === "BUSINESS_STATE_REQUIREMENT" || attributes.stateAction === "REQUIRES" ? "업무 상태 요구"
           : attributes.stateAction === "PRODUCES" ? "업무 상태 생성" : "업무 보안 상태";
@@ -756,7 +753,7 @@
 
   function securityChainIndex(graph) {
     const index = new Map();
-    (graph.nodes || []).filter((node) => node.type === "SECURITY_CHAIN").forEach((node) => {
+    (graph.nodes || []).filter((node) => node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN).forEach((node) => {
       const attributes = node.attributes || {};
       const key = stringValue(attributes.chainKey, "");
       if (!node.serviceId || !key) return;
@@ -769,7 +766,7 @@
   }
 
   function securityGroupContext(group, nodes, graph, nodeById, chainsByKey) {
-    const urlPolicies = nodes.filter((node) => node.type === "AUTHORIZATION"
+    const urlPolicies = nodes.filter((node) => node.type === GRAPH_NODE_TYPE.AUTHORIZATION
       && node.attributes && node.attributes.policySource === "URL");
     const keyedPolicies = urlPolicies.filter((node) => stringValue(node.attributes.chainKey, ""));
     if (keyedPolicies.length > 0) {
@@ -805,12 +802,12 @@
     const chain = rowChainId ? nodeById.get(rowChainId) : null;
     if (!chain) return "Chain 소속 미확정";
     const nodeIds = new Set(group.nodeIds || []);
-    const supportEdges = new Set(["SECURED_BY", "READS_SECURITY_DATA", "WRITES_SECURITY_DATA",
-      "CONVERTS_TO_AUTHORITY", "USES_FOR_AUTHORIZATION", "SECURITY_STATE"]);
+    const supportEdges = new Set([GRAPH_EDGE_TYPE.SECURED_BY, GRAPH_EDGE_TYPE.READS_SECURITY_DATA, GRAPH_EDGE_TYPE.WRITES_SECURITY_DATA,
+      GRAPH_EDGE_TYPE.CONVERTS_TO_AUTHORITY, GRAPH_EDGE_TYPE.USES_FOR_AUTHORIZATION, GRAPH_EDGE_TYPE.SECURITY_STATE]);
     const hasHandlerRelation = (graph.edges || []).some((edge) => {
       if (edge.confidence !== "CONFIRMED" || !supportEdges.has(edge.type)) return false;
       const relatedId = nodeIds.has(edge.sourceId) ? edge.targetId : nodeIds.has(edge.targetId) ? edge.sourceId : null;
-      return relatedId && nodeById.get(relatedId)?.type === "HANDLER";
+      return relatedId && nodeById.get(relatedId)?.type === GRAPH_NODE_TYPE.HANDLER;
     });
     const order = stringValue(chain.attributes && chain.attributes.chainOrder, "");
     const context = order ? `Chain ${order}` : "Chain 확인 필요";
@@ -827,7 +824,7 @@
       return { primary: "보안 정보 확인 필요", detail: "원본 확인 필요", context, displayId };
     }
 
-    if (group.type === "AUTHORIZATION") {
+    if (group.type === GRAPH_NODE_TYPE.AUTHORIZATION) {
       const semantics = nodes.map((node) => window.MapInBootLayout.supportDisplaySemantic(node));
       const semanticKeys = new Set(semantics.map((semantic) => semantic.key));
       const attributes = nodes.map((node) => node.attributes || {});
@@ -860,7 +857,7 @@
         detail: `${semanticKeys.size}개 의미 유형`, context, displayId };
     }
 
-    if (group.type === "SECURITY_DATA") {
+    if (group.type === GRAPH_NODE_TYPE.SECURITY_DATA) {
       const displays = nodes.map((node) => securityDataDisplay(node.attributes || {}));
       const actionCounts = new Map();
       displays.forEach((display) => actionCounts.set(display.primary, (actionCounts.get(display.primary) || 0) + 1));
@@ -1071,17 +1068,17 @@
   }
 
   function technicalAreaId(node) {
-    if (node.type === "APPLICATION") return "request-entry";
-    if (node.type === "SERVLET") return "mvc";
-    if (node.type === "FILTER") {
+    if (node.type === GRAPH_NODE_TYPE.APPLICATION) return "request-entry";
+    if (node.type === GRAPH_NODE_TYPE.SERVLET) return "mvc";
+    if (node.type === GRAPH_NODE_TYPE.FILTER) {
       if (node.attributes && node.attributes.registrationKind === "SERVLET") return "servlet-filter";
       if (node.attributes && node.attributes.registrationKind === "SECURITY") return "spring-security";
       return null;
     }
-    if (node.type === "SECURITY_CHAIN") return "spring-security";
-    if (node.type === "ENDPOINT") return "api-mapping";
-    if (node.type === "HANDLER") return "controller-handler";
-    if (["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"].includes(node.type)) {
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return "spring-security";
+    if (node.type === GRAPH_NODE_TYPE.ENDPOINT) return "api-mapping";
+    if (node.type === GRAPH_NODE_TYPE.HANDLER) return "controller-handler";
+    if ([GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA, GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(node.type)) {
       return "security-checks";
     }
     return null;
@@ -1142,19 +1139,7 @@
           right: Math.max(...members.map((card) => card.bounds.x + card.bounds.width)) + 18,
           bottom: Math.max(...members.map((card) => card.bounds.y + card.bounds.height)) + 18
         };
-        const group = createElement("g");
-        group.setAttribute("class", "graph-area");
-        group.setAttribute("data-area-id", definition.id);
-        group.setAttribute("data-area-kind", "technical");
-        const box = createElement("rect");
-        box.setAttribute("class", "graph-area-box");
-        box.setAttribute("x", String(bounds.left));
-        box.setAttribute("y", String(bounds.top));
-        box.setAttribute("width", String(bounds.right - bounds.left));
-        box.setAttribute("height", String(bounds.bottom - bounds.top));
-        group.appendChild(box);
-        addText(group, "graph-area-label", bounds.left + 12, bounds.top + 18, definition.label);
-        layer.appendChild(group);
+        renderTechnicalArea(layer, definition, bounds);
         areas.push({ id: definition.id, label: definition.label,
           nodeIds: Array.from(new Set(members.flatMap((card) => card.originalNodeIds || []))),
           instanceIds: members.map((card) => card.id), bounds: [bounds] });
@@ -1186,19 +1171,7 @@
         right: Math.max(...members.map((item) => item.position.x + (item.position.width || NODE_WIDTH))) + 22,
         bottom: Math.max(...members.map((item) => item.position.y + (item.position.height || NODE_HEIGHT))) + 22
       };
-      const group = createElement("g");
-      group.setAttribute("class", "graph-area");
-      group.setAttribute("data-area-id", definition.id);
-      group.setAttribute("data-area-kind", "technical");
-      const box = createElement("rect");
-      box.setAttribute("class", "graph-area-box");
-      box.setAttribute("x", String(bounds.left));
-      box.setAttribute("y", String(bounds.top));
-      box.setAttribute("width", String(bounds.right - bounds.left));
-      box.setAttribute("height", String(bounds.bottom - bounds.top));
-      group.appendChild(box);
-      addText(group, "graph-area-label", bounds.left + 12, bounds.top + 18, definition.label);
-      layer.appendChild(group);
+      renderTechnicalArea(layer, definition, bounds);
       areas.push({ id: definition.id, label: definition.label,
         nodeIds: Array.from(new Set(members.flatMap((item) => item.instance.originalNodeIds || []))),
         instanceIds: members.map((item) => item.instance.id), bounds: [bounds] });
@@ -1207,6 +1180,22 @@
       ? plan.chainGroups.map((group) => renderChainGroup(layer, group, plan)).filter(Boolean)
       : [];
     return { areas, chainAreas };
+  }
+
+  function renderTechnicalArea(layer, definition, bounds) {
+    const group = createElement("g");
+    group.setAttribute("class", "graph-area");
+    group.setAttribute("data-area-id", definition.id);
+    group.setAttribute("data-area-kind", "technical");
+    const box = createElement("rect");
+    box.setAttribute("class", "graph-area-box");
+    box.setAttribute("x", String(bounds.left));
+    box.setAttribute("y", String(bounds.top));
+    box.setAttribute("width", String(bounds.right - bounds.left));
+    box.setAttribute("height", String(bounds.bottom - bounds.top));
+    group.appendChild(box);
+    addText(group, "graph-area-label", bounds.left + 12, bounds.top + 18, definition.label);
+    layer.appendChild(group);
   }
 
   function graphFocusNodeIds(focus, rendered) {
@@ -1239,8 +1228,8 @@
     if (focus.kind !== "node") return false;
     const node = graph.nodes.find((item) => item.id === focus.id);
     if (!node) return false;
-    if (node.type === "SECURITY_CHAIN") return edge.sourceId === node.id;
-    if (node.type === "FILTER" && node.attributes && node.attributes.registrationKind === "SECURITY") {
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return edge.sourceId === node.id;
+    if (node.type === GRAPH_NODE_TYPE.FILTER && node.attributes && node.attributes.registrationKind === "SECURITY") {
       return edge.targetId === node.id;
     }
     return false;
@@ -1265,9 +1254,9 @@
       if (item.junctionIds instanceof Set) item.junctionIds.forEach((id) => relatedJunctionIds.add(id));
     });
     const focusNodeIds = graphFocusNodeIds(focus, rendered);
-    const matchedChains = new Set((graph.edges || []).filter((edge) => edge.type === "MATCHED_BY"
+    const matchedChains = new Set((graph.edges || []).filter((edge) => edge.type === GRAPH_EDGE_TYPE.MATCHED_BY
       && edge.confidence === "CONFIRMED" && focusNodeIds.has(edge.sourceId)
-      && graph.nodes.some((node) => node.id === edge.targetId && node.type === "SECURITY_CHAIN"))
+      && graph.nodes.some((node) => node.id === edge.targetId && node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN))
       .map((edge) => edge.targetId));
     const focusedChainIds = matchedChains.size === 1 ? matchedChains : new Set();
     const primaryNodeIds = new Set(focusNodeIds);
@@ -1371,7 +1360,7 @@
       ? window.MapInBootFlow.createIndex(graph)
       : null);
     if (!flowIndex || typeof flowIndex.securityFiltersForChain !== "function") return ids;
-    graph.nodes.filter((node) => node.type === "SECURITY_CHAIN").forEach((chain) => {
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN).forEach((chain) => {
       const result = flowIndex.securityFiltersForChain(chain.id);
       (result.edges || []).forEach((edge) => ids.add(edge.id));
     });
@@ -1388,7 +1377,7 @@
       ? window.MapInBootFlow.createIndex(graph)
       : null);
     if (!index || typeof index.handlerFor !== "function") return guides;
-    graph.nodes.filter((node) => node.type === "ENDPOINT").forEach((endpoint) => {
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT).forEach((endpoint) => {
       const match = index.handlerFor(endpoint.id);
       const handler = match && match.status === "CONFIRMED" ? match.node : null;
       const source = positions[endpoint.id];
@@ -1451,9 +1440,9 @@
     let selectedEndpointId = null;
     if (selection.kind === "node") {
       const selectedNode = graph.nodes.find((node) => node.id === selection.id);
-      if (selectedNode && selectedNode.type === "ENDPOINT") selectedEndpointId = selectedNode.id;
-      if (selectedNode && selectedNode.type === "SECURITY_CHAIN") selectedChainId = selectedNode.id;
-      if (selectedNode && selectedNode.type === "FILTER") {
+      if (selectedNode && selectedNode.type === GRAPH_NODE_TYPE.ENDPOINT) selectedEndpointId = selectedNode.id;
+      if (selectedNode && selectedNode.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) selectedChainId = selectedNode.id;
+      if (selectedNode && selectedNode.type === GRAPH_NODE_TYPE.FILTER) {
         const group = (plan.chainGroups || []).find((item) => item.nodeIds.includes(selectedNode.id));
         selectedChainId = group && group.id;
       }
@@ -1803,6 +1792,7 @@
   }
 
   function render(graph, layers, options = {}) {
+    // 원본 Graph와 Layout 표시 모델을 함께 사용해 SVG 요소 및 Inspector 참조 구성
     const findings = Array.isArray(options.findings) ? options.findings : [];
     const displayIds = options.displayIds || createDisplayIds(graph);
     if (graph.nodes.length > 0 && layers.svg) layers.svg.removeAttribute("hidden");
@@ -2019,7 +2009,7 @@
       trunk.setAttribute("data-common-group-id", group.id);
       trunk.setAttribute("data-edge-ids", originalIds.join(","));
       trunk.setAttribute("data-edge-type", group.type);
-      trunk.setAttribute("data-edge-layer", group.type === "FLOWS_TO" ? "flow" : "analysis");
+      trunk.setAttribute("data-edge-layer", group.type === GRAPH_EDGE_TYPE.FLOWS_TO ? "flow" : "analysis");
       trunk.setAttribute("data-source-ids", (group.sourceIds || []).join(","));
       trunk.setAttribute("data-target-ids", (group.targetIds || []).join(","));
       trunk.setAttribute("data-has-finding", String(findings.some((entry) =>
@@ -2055,7 +2045,7 @@
       path.setAttribute("data-edge-instance-id", edge.routeId);
       path.setAttribute("data-edge-ids", edgeIds.join(","));
       path.setAttribute("data-edge-type", edge.type);
-      path.setAttribute("data-edge-layer", edge.type === "FLOWS_TO" ? "flow" : "analysis");
+      path.setAttribute("data-edge-layer", edge.type === GRAPH_EDGE_TYPE.FLOWS_TO ? "flow" : "analysis");
       if (usesCommonRoute) path.setAttribute("data-common-group-id", routeGroup.id);
       if (isSecurityMembership) path.setAttribute("data-membership-kind", "security-chain");
       path.setAttribute("data-source-id", edge.originalSourceId);
@@ -2106,7 +2096,7 @@
       label.setAttribute("data-edge-instance-id", edge.routeId);
       label.setAttribute("data-edge-ids", edgeIds.join(","));
       label.setAttribute("data-edge-type", edge.type);
-      label.setAttribute("data-edge-layer", edge.type === "FLOWS_TO" ? "flow" : "analysis");
+      label.setAttribute("data-edge-layer", edge.type === GRAPH_EDGE_TYPE.FLOWS_TO ? "flow" : "analysis");
       if (isSecurityMembership) label.setAttribute("data-membership-kind", "security-chain");
       label.setAttribute("data-selected", String(Boolean(selection && selection.kind === "edge" && selection.id === edge.id)));
       label.setAttribute("data-related", String(!selection || relatedEdgeIds.has(edge.id)));
@@ -2258,7 +2248,7 @@
           || selection && selection.kind === "runtime-relationship" && runtimeRelationIds.includes(selection.id))));
         if (style) {
           path.setAttribute("data-edge-type", relation.type);
-          path.setAttribute("data-edge-layer", relation.type === "FLOWS_TO" ? "flow" : "analysis");
+          path.setAttribute("data-edge-layer", relation.type === GRAPH_EDGE_TYPE.FLOWS_TO ? "flow" : "analysis");
           path.setAttribute("stroke", style.color);
           path.setAttribute("stroke-dasharray", style.dash);
         }
@@ -2323,7 +2313,7 @@
           label.setAttribute("data-edge-id", original.id);
           label.setAttribute("data-edge-ids", member.originalEdgeIds.join(","));
           label.setAttribute("data-edge-type", original.type);
-          label.setAttribute("data-edge-layer", original.type === "FLOWS_TO" ? "flow" : "analysis");
+          label.setAttribute("data-edge-layer", original.type === GRAPH_EDGE_TYPE.FLOWS_TO ? "flow" : "analysis");
           label.setAttribute("x", String(placed ? placed.x : (start.x + end.x) / 2));
           label.setAttribute("y", String(placed ? placed.y : (start.y + end.y) / 2 - 8));
           label.setAttribute("text-anchor", "middle");
@@ -2372,9 +2362,9 @@
       // Chain에 직접 연결하지 않는 원본 관계의 Finding 위치 표시
       findings.filter((entry) => !markedFindings.has(entry.finding.id)).forEach((entry) => {
         const edge = entry.edgeIds.map((id) => edgeById.get(id)).find((item) => item
-          && [item.sourceId, item.targetId].some((id) => nodeById.get(id)?.type === "SECURITY_CHAIN"));
+          && [item.sourceId, item.targetId].some((id) => nodeById.get(id)?.type === GRAPH_NODE_TYPE.SECURITY_CHAIN));
         if (!edge) return;
-        const chainId = [edge.sourceId, edge.targetId].find((id) => nodeById.get(id)?.type === "SECURITY_CHAIN");
+        const chainId = [edge.sourceId, edge.targetId].find((id) => nodeById.get(id)?.type === GRAPH_NODE_TYPE.SECURITY_CHAIN);
         const instance = overviewInstances.find((item) => (item.originalNodeIds || []).includes(chainId));
         if (!instance || !instance.position) return;
         const previousLength = layers.edgeLayer.children.length;
@@ -2465,7 +2455,7 @@
         const title = addNodeText(group, "graph-node-label", 14, 56 + index * 18, line, cardTextWidth, textFallbackLimit);
         title.setAttribute("clip-path", "url(#graph-node-content-clip)");
       });
-      const detail = node.type === "ENDPOINT" ? "" : display.detail;
+      const detail = node.type === GRAPH_NODE_TYPE.ENDPOINT ? "" : display.detail;
       if (detail) {
         const detailText = addNodeText(group, "graph-node-detail", 14,
           primaryLines.length > 1 ? 101 : 84, detail, cardTextWidth, textFallbackLimit);
@@ -2498,7 +2488,7 @@
         || (groupDefinition.handlerIds || []).some((id) => relatedNodeIds.has(id))));
       group.setAttribute("tabindex", "0");
       group.setAttribute("role", "button");
-      const groupType = groupDefinition.type || "HANDLER";
+      const groupType = groupDefinition.type || GRAPH_NODE_TYPE.HANDLER;
       group.setAttribute("aria-label", `${nodeTypeLabel(groupType)} ${display.primary} ${display.detail}`);
       if (options.onControllerGroupClick) group.addEventListener("click", (event) => {
         if (event && event.stopPropagation) event.stopPropagation();
@@ -2536,10 +2526,9 @@
         port.setAttribute("data-port", x === 0 ? "in" : "out");
         group.appendChild(port);
       });
-      const groupedNodeIds = (groupDefinition.nodeIds || []).concat(groupDefinition.handlerIds || []);
       layers.nodeLayer.appendChild(group);
-      const groupTypeLabel = groupDefinition.type === "AUTHORIZATION" ? "인가 근거"
-        : groupDefinition.type === "SECURITY_DATA" ? "보안정보 사용" : nodeTypeLabel(groupType);
+      const groupTypeLabel = groupDefinition.type === GRAPH_NODE_TYPE.AUTHORIZATION ? "인가 근거"
+        : groupDefinition.type === GRAPH_NODE_TYPE.SECURITY_DATA ? "보안정보 사용" : nodeTypeLabel(groupType);
       addNodeHeader(group, groupTypeLabel, display.displayId, groupColor);
       const title = addNodeText(group, "graph-node-label", 14, 56, display.primary, cardTextWidth, textFallbackLimit);
       title.setAttribute("clip-path", "url(#graph-node-content-clip)");
@@ -2649,7 +2638,7 @@
       });
 
       const cardItems = (cardDefinition.items || []).filter((item) => !item.isHeader);
-      const orderedItems = cardItems.filter((item) => (item.kind === "FILTER"
+      const orderedItems = cardItems.filter((item) => (item.kind === GRAPH_NODE_TYPE.FILTER
         || item.kind === "SERVLET_FILTER_REGISTRATION") && item.orderStatus === "CONFIRMED"
         && Number.isInteger(Number(item.order)) && Number(item.order) > 0);
       const displayCodes = (ids) => Array.from(new Set((ids || []).filter((id) => nodeById.has(id))))
@@ -2658,9 +2647,9 @@
         const codes = displayCodes(ids);
         return codes.length > 1 ? `${codes[0]} 외 ${codes.length - 1}개` : codes[0] || "";
       };
-      if (cardDefinition.kind === "SECURITY_CHAIN") {
+      if (cardDefinition.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN) {
         const chainIds = headerItems.flatMap((item) => item.originalNodeIds || [])
-          .concat((cardDefinition.originalNodeIds || []).filter((id) => nodeById.get(id)?.type === "SECURITY_CHAIN"));
+          .concat((cardDefinition.originalNodeIds || []).filter((id) => nodeById.get(id)?.type === GRAPH_NODE_TYPE.SECURITY_CHAIN));
         const code = displayCode(chainIds);
         if (code) {
           const headerCode = addNodeText(card, "graph-composite-display-id", headerMarkerX === null ? bounds.width - 16 : headerMarkerX - 22,
@@ -2752,7 +2741,7 @@
         const labelWidth = Math.max(8, textRight - labelX);
         const code = displayCode(item.originalNodeIds);
         const codeWidth = code ? Math.min(labelWidth / 2, code.length * 7 + 12) : 0;
-        const node = (item.originalNodeIds || []).map((id) => nodeById.get(id)).find((value) => value?.type === "FILTER");
+        const node = (item.originalNodeIds || []).map((id) => nodeById.get(id)).find((value) => value?.type === GRAPH_NODE_TYPE.FILTER);
         const filterClass = node && String((node.attributes || {}).filterClass || "");
         const standardFilters = window.MapInBootStandardFilters;
         const standard = filterClass && standardFilters && standardFilters.list().find((entry) => entry.fqcn === filterClass);
@@ -2960,6 +2949,7 @@
   }
 
   function updateState(rendered, graph, options = {}, layers = {}) {
+    // 구조 재렌더링 없이 선택·Finding·관계 강조 상태만 기존 SVG에 반영
     if (!rendered) return null;
     applyGraphViewState(layers.svg, options);
     const selection = options.selection || null;
@@ -3125,27 +3115,19 @@
     edgeTypeLabel,
     findingRuleNames,
     findingRuleLabel,
-    confidenceNames,
     confidenceLabel,
-    evidenceSourceNames,
     evidenceSourceLabel,
-    analysisStatusNames,
     analysisStatusLabel,
     createDisplayIds,
-    shorten,
-    simpleClassName,
     friendlyClassName,
-    handlerDisplay,
     shortHandlerSignature,
     controllerGroupDisplay,
     securityGroupDisplay,
-    securityDataDisplay,
     normalize,
     indexFindings,
     filter: filterGraph,
     render,
     updateState,
-    updateEmphasis: applyGraphEmphasis,
     nodeDisplay
   };
 })();

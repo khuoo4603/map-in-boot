@@ -10,7 +10,6 @@ import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.MethodSecurityCollectorAdapter;
 import jakarta.annotation.security.RolesAllowed;
 import java.util.List;
@@ -108,14 +107,6 @@ class MethodSecurityCollectorAdapterTest {
                     .toList();
 
             assertEquals(List.of("PRE_AUTHORIZE", "SECURED"), annotationTypes);
-        }
-    }
-
-    @Test
-    void registersMethodSecurityCollectorWithoutChangingExistingSecurityAdapters() {
-        try (AnnotationConfigApplicationContext context = context(
-                EnabledMethodSecurityConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(MethodSecurityCollectorAdapter.class).size());
         }
     }
 

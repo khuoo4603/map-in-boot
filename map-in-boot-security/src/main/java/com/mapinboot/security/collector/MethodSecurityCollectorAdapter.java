@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -48,7 +50,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 
 // Method Security 선언과 등록된 Advisor·Proxy 구조 수집기
 public class MethodSecurityCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "METHOD_AUTHORIZATION";
     private static final Pattern HAS_AUTHORITY = Pattern.compile(
             "^hasAuthority\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)$");
     private static final Pattern HAS_ROLE = Pattern.compile(
@@ -57,18 +58,18 @@ public class MethodSecurityCollectorAdapter extends AbstractCollectorAdapter {
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public MethodSecurityCollectorAdapter() {
-        super("security-method-authorization", "Method Security 선언 및 Proxy 적용 가능 구조 수집", Set.of(TYPE));
+        super(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION, "Method Security 선언 및 Proxy 적용 가능 구조 수집", Set.of(MapInBootConstants.FactType.METHOD_AUTHORIZATION));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
 
         ApplicationContext applicationContext = context.applicationContext();
         if (!(applicationContext instanceof ConfigurableApplicationContext configurableContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectionResult.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ConfigurableListableBeanFactory beanFactory = configurableContext.getBeanFactory();
@@ -269,24 +270,24 @@ public class MethodSecurityCollectorAdapter extends AbstractCollectorAdapter {
                 + declaration.annotationType() + "|" + declaration.declarationKind() + "|"
                 + declaration.declaringClass() + "|" + declaration.value();
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("annotationType", declaration.annotationType());
-        attributes.put("beanName", bean.beanName());
-        attributes.put("declarationKind", declaration.declarationKind());
+        attributes.put(MapInBootConstants.FactAttribute.ANNOTATION_TYPE, declaration.annotationType());
+        attributes.put(SecurityConstants.FactAttribute.BEAN_NAME, bean.beanName());
+        attributes.put(MapInBootConstants.FactAttribute.DECLARATION_KIND, declaration.declarationKind());
         attributes.put("declaringClass", declaration.declaringClass());
-        attributes.put("expressionKind", declaration.expressionKind());
-        attributes.put("handler", handler);
+        attributes.put(MapInBootConstants.FactAttribute.EXPRESSION_KIND, declaration.expressionKind());
+        attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
         attributes.put("methodSignature", methodSignature(method));
-        attributes.put("policySource", "METHOD");
-        attributes.put("targetClass", bean.targetClass().getName());
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_SOURCE, "METHOD");
+        attributes.put(SecurityConstants.FactAttribute.TARGET_CLASS, bean.targetClass().getName());
         if (bean.instantiated()) {
-            attributes.put("proxyDetected", Boolean.toString(bean.proxyDetected()));
+            attributes.put(SecurityConstants.FactAttribute.PROXY_DETECTED, Boolean.toString(bean.proxyDetected()));
             if (bean.proxyDetected()) {
                 attributes.put("proxyKind", proxyKind(bean.bean()));
             }
         }
-        requiredAuthority(declaration).ifPresent(value -> attributes.put("requiredAuthority", value));
+        requiredAuthority(declaration).ifPresent(value -> attributes.put(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY, value));
         if (!matchingAdvisors.isEmpty()) {
-            attributes.put("methodSecurityInfrastructure", matchingAdvisors.stream()
+            attributes.put(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE, matchingAdvisors.stream()
                     .map(AdvisorInfo::beanName).sorted().collect(java.util.stream.Collectors.joining(",")));
         }
 
@@ -310,7 +311,7 @@ public class MethodSecurityCollectorAdapter extends AbstractCollectorAdapter {
                     "Spring AOP Proxy 및 Target Class 확인"));
         }
         facts.add(new Fact(idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "fact|" + subjectKey),
-                TYPE, subjectKey, attributes, evidenceIds));
+                MapInBootConstants.FactType.METHOD_AUTHORIZATION, subjectKey, attributes, evidenceIds));
     }
 
     private AdvisorScan methodSecurityAdvisors(ConfigurableListableBeanFactory beanFactory) {
@@ -478,10 +479,6 @@ public class MethodSecurityCollectorAdapter extends AbstractCollectorAdapter {
         return "AOP";
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

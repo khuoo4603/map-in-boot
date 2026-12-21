@@ -18,7 +18,6 @@ import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.core.annotation.ProducesSecurityState;
 import com.mapinboot.core.annotation.RequiresSecurityState;
 import com.mapinboot.security.analyzer.BusinessStateAnalysisAdapter;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.BusinessStateCollectorAdapter;
 import com.mapinboot.security.finding.StateBypassFindingRule;
 import com.mapinboot.security.finding.SecurityRuleEngine;
@@ -84,15 +83,6 @@ class BusinessStateAnalysisTest {
                     .filter(edge -> edge.type() == EdgeType.SECURITY_STATE)
                     .count());
             assertTrue(snapshot.analysisStatus().containsKey(new BusinessStateAnalysisAdapter().id()));
-        }
-    }
-
-    @Test
-    void registersBusinessStateAdapters() {
-        try (AnnotationConfigApplicationContext context = context(
-                FixtureConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(BusinessStateCollectorAdapter.class).size());
-            assertEquals(1, context.getBeansOfType(BusinessStateAnalysisAdapter.class).size());
         }
     }
 

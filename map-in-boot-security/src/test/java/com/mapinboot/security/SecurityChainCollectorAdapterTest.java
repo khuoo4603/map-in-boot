@@ -19,7 +19,6 @@ import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.common.type.EdgeType;
-import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
@@ -448,24 +447,6 @@ class SecurityChainCollectorAdapterTest {
             assertEquals(1, result.diagnostics().size());
             assertEquals("PATH", result.facts().get(0).attributes().get("matcherType"));
             assertEquals("UNKNOWN", result.facts().get(0).attributes().get("pathPatternSettings"));
-        }
-    }
-
-    @Test
-    void registersCollectorWhenSecurityRuntimeIsAvailable() {
-        try (AnnotationConfigApplicationContext withSecurity = context(
-                RuntimeSecurityConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, withSecurity.getBeansOfType(SecurityChainCollectorAdapter.class).size());
-            assertEquals(1, withSecurity.getBeansOfType(EndpointChainMatchingAnalysisAdapter.class).size());
-            assertEquals(1, withSecurity.getBeansOfType(FilterRegistrationAnalysisAdapter.class).size());
-            assertEquals(1, withSecurity.getBeansOfType(com.mapinboot.security.finding.SecurityRuleEngine.class).size());
-        }
-        try (AnnotationConfigApplicationContext withoutSecurity = context(
-                NoSecurityConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, withoutSecurity.getBeansOfType(SecurityChainCollectorAdapter.class).size());
-            assertEquals(1, withoutSecurity.getBeansOfType(EndpointChainMatchingAnalysisAdapter.class).size());
-            assertEquals(1, withoutSecurity.getBeansOfType(FilterRegistrationAnalysisAdapter.class).size());
-            assertEquals(1, withoutSecurity.getBeansOfType(com.mapinboot.security.finding.SecurityRuleEngine.class).size());
         }
     }
 

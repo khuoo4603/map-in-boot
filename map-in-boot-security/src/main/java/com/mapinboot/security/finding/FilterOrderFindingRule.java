@@ -1,5 +1,7 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
@@ -20,12 +22,7 @@ import java.util.TreeSet;
 
 // 실제 적용 Chain의 인증 Filter 순서와 제한된 코드 근거를 함께 평가
 final class FilterOrderFindingRule {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String CHAIN_TYPE = "SECURITY_CHAIN";
-    private static final String FILTER_TYPE = "FILTER_REGISTRATION";
-    private static final String SECURITY_REGISTRATION = "SECURITY";
-    private static final String BEARER_FILTER_CLASS =
-            "org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter";
+    private static final String RULE_ID = "FILTER_ORDER";
 
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
@@ -41,11 +38,11 @@ final class FilterOrderFindingRule {
         if (!available(report)) {
             return List.of();
         }
-        Map<String, Fact> chains = factsBySubject(report, CHAIN_TYPE);
-        Map<String, Fact> filters = factsBySubject(report, FILTER_TYPE);
+        Map<String, Fact> chains = factsBySubject(report, MapInBootConstants.FactType.SECURITY_CHAIN);
+        Map<String, Fact> filters = factsBySubject(report, MapInBootConstants.FactType.FILTER_REGISTRATION);
         Map<String, Evidence> evidenceById = evidenceById(report);
         List<FilterOrderTarget> targets = new ArrayList<>();
-        for (Fact endpoint : facts(report, ENDPOINT_TYPE)) {
+        for (Fact endpoint : FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING)) {
             SelectedChain selected = selectedChain(report, endpoint, chains);
             if (selected == null) {
                 continue;
@@ -80,8 +77,8 @@ final class FilterOrderFindingRule {
             return false;
         }
         Map<String, AnalysisStatus> statuses = report.collectionReport().statusByAdapter();
-        AnalysisStatus securityStatus = statuses.get("security-chain");
-        return statuses.get("starter-endpoint-mapping") == AnalysisStatus.READY
+        AnalysisStatus securityStatus = statuses.get(SecurityConstants.AdapterId.SECURITY_CHAIN);
+        return statuses.get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING) == AnalysisStatus.READY
                 && (securityStatus == AnalysisStatus.READY || securityStatus == AnalysisStatus.PARTIAL);
     }
 
@@ -99,8 +96,8 @@ final class FilterOrderFindingRule {
             return null;
         }
         Fact chain = chains.get(relation.targetKey());
-        if (chain == null || !same(chain.attributes().get("chainKey"), relation.attributes().get("chainKey"))
-                || !same(chain.attributes().get("chainOrder"), relation.attributes().get("chainOrder"))) {
+        if (chain == null || !same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
+                || !same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER), relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))) {
             return null;
         }
         return new SelectedChain(chain, relation);
@@ -112,10 +109,11 @@ final class FilterOrderFindingRule {
             Map<String, Fact> filters
     ) {
         List<Fact> chainFilters = filters.values().stream()
-                .filter(filter -> SECURITY_REGISTRATION.equals(filter.attributes().get("registrationKind")))
-                .filter(filter -> same(chain.attributes().get("chainKey"), filter.attributes().get("chainKey")))
-                .filter(filter -> same(chain.attributes().get("chainOrder"), filter.attributes().get("chainOrder")))
-                .filter(filter -> same(chain.attributes().get("proxyBeanName"), filter.attributes().get("proxyBeanName")))
+                .filter(filter -> MapInBootConstants.RegistrationKind.SECURITY.equals(
+                        filter.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND)))
+                .filter(filter -> same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), filter.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY)))
+                .filter(filter -> same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER), filter.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER)))
+                .filter(filter -> same(chain.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME), filter.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME)))
                 .sorted(Comparator.comparingInt(this::filterOrder).thenComparing(Fact::subjectKey))
                 .toList();
         List<Relation> relations = report.relations().stream()
@@ -150,15 +148,17 @@ final class FilterOrderFindingRule {
     }
 
     private boolean matches(Fact filter, Fact chain, Relation relation) {
-        return SECURITY_REGISTRATION.equals(relation.attributes().get("registrationKind"))
-                && same(chain.attributes().get("chainKey"), relation.attributes().get("chainKey"))
-                && same(chain.attributes().get("chainOrder"), relation.attributes().get("chainOrder"))
-                && same(chain.attributes().get("proxyBeanName"), relation.attributes().get("proxyBeanName"))
-                && same(filter.attributes().get("filterClass"), relation.attributes().get("filterClass"))
-                && same(filter.attributes().get("filterOrder"), relation.attributes().get("filterOrder"));
+        return MapInBootConstants.RegistrationKind.SECURITY.equals(
+                relation.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND))
+                && same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
+                && same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER), relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))
+                && same(chain.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME), relation.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME))
+                && same(filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS), relation.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS))
+                && same(filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_ORDER), relation.attributes().get(MapInBootConstants.FactAttribute.FILTER_ORDER));
     }
 
     private OrderIssue orderIssue(List<RegisteredFilter> filters, Map<String, Evidence> evidenceById) {
+        // 가장 이른 인증 제공자보다 앞서 실행되는 코드 근거 확인 Guard만 순서 오류 후보
         RegisteredFilter provider = filters.stream()
                 .filter(this::authenticationProvider)
                 .min(Comparator.comparingInt(item -> filterOrder(item.fact())))
@@ -176,17 +176,18 @@ final class FilterOrderFindingRule {
 
     private boolean authenticationProvider(RegisteredFilter registered) {
         Fact filter = registered.fact();
-        return "AUTHENTICATION_PROVIDER".equals(filter.attributes().get("filterRole"))
-                || BEARER_FILTER_CLASS.equals(filter.attributes().get("filterClass"));
+        return "AUTHENTICATION_PROVIDER".equals(filter.attributes().get(SecurityConstants.FactAttribute.FILTER_ROLE))
+                || SecurityConstants.BytecodeType.BEARER_TOKEN_AUTH_FILTER.replace('/', '.')
+                        .equals(filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS));
     }
 
     private boolean authenticationGuard(Fact filter, Map<String, Evidence> evidenceById) {
-        if (!"AUTHENTICATION_GUARD".equals(filter.attributes().get("codePattern"))
-                || !"SECURITY_CONTEXT_AUTHENTICATION".equals(filter.attributes().get("authData"))
-                || !"JWT_AUTHENTICATION".equals(filter.attributes().get("authType"))
-                || !"IS_AUTHENTICATED".equals(filter.attributes().get("authCheck"))
-                || !"HTTP_401".equals(filter.attributes().get("unauthenticatedAction"))
-                || !"AFTER_AUTHENTICATION".equals(filter.attributes().get("filterChainContinuation"))) {
+        if (!"AUTHENTICATION_GUARD".equals(filter.attributes().get(SecurityConstants.FactAttribute.CODE_PATTERN))
+                || !"SECURITY_CONTEXT_AUTHENTICATION".equals(filter.attributes().get(SecurityConstants.FactAttribute.AUTH_DATA))
+                || !"JWT_AUTHENTICATION".equals(filter.attributes().get(SecurityConstants.FactAttribute.AUTH_TYPE))
+                || !"IS_AUTHENTICATED".equals(filter.attributes().get(SecurityConstants.FactAttribute.AUTH_CHECK))
+                || !"HTTP_401".equals(filter.attributes().get(SecurityConstants.FactAttribute.UNAUTHENTICATED_ACTION))
+                || !"AFTER_AUTHENTICATION".equals(filter.attributes().get(SecurityConstants.FactAttribute.FILTER_CHAIN_CONTINUATION))) {
             return false;
         }
         return filter.evidenceIds().stream()
@@ -211,19 +212,19 @@ final class FilterOrderFindingRule {
         Fact chain = target.chain();
         Fact guard = target.guard();
         Fact provider = target.provider();
-        String path = endpoint.attributes().get("path");
-        String httpMethod = endpoint.attributes().get("httpMethod");
+        String path = endpoint.attributes().get(MapInBootConstants.FactAttribute.PATH);
+        String httpMethod = endpoint.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD);
         return new Finding(
-                idGenerator.generate("FILTER_ORDER", List.of(
+                idGenerator.generate(RULE_ID, List.of(
                         endpoint.subjectKey(), chain.subjectKey(),
                         guard.subjectKey(), provider.subjectKey())),
-                "FILTER_ORDER",
+                RULE_ID,
                 "인증 필터 처리 순서 오류",
                 httpMethod + " " + path + " Endpoint에서 인증정보를 요구하고 미인증 요청을 거부하는 Filter("
-                        + guard.attributes().get("filterClass") + ", order="
-                        + guard.attributes().get("filterOrder") + ")가 인증 제공 Filter("
-                        + provider.attributes().get("filterClass") + ", order="
-                        + provider.attributes().get("filterOrder") + ")보다 먼저 등록됨",
+                        + guard.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS) + ", order="
+                        + guard.attributes().get(MapInBootConstants.FactAttribute.FILTER_ORDER) + ")가 인증 제공 Filter("
+                        + provider.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS) + ", order="
+                        + provider.attributes().get(MapInBootConstants.FactAttribute.FILTER_ORDER) + ")보다 먼저 등록됨",
                 Confidence.LIKELY,
                 List.of(),
                 List.of(),
@@ -234,7 +235,7 @@ final class FilterOrderFindingRule {
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
         Map<String, Fact> result = new HashMap<>();
         Set<String> duplicates = new HashSet<>();
-        for (Fact fact : facts(report, type)) {
+        for (Fact fact : FindingData.facts(report, type)) {
             if (duplicates.contains(fact.subjectKey())) {
                 continue;
             }
@@ -244,13 +245,6 @@ final class FilterOrderFindingRule {
             }
         }
         return result;
-    }
-
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
     }
 
     private Map<String, Evidence> evidenceById(AnalysisReport report) {
@@ -267,7 +261,7 @@ final class FilterOrderFindingRule {
 
     private int filterOrder(Fact filter) {
         try {
-            return Integer.parseInt(filter.attributes().get("filterOrder"));
+            return Integer.parseInt(filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_ORDER));
         } catch (RuntimeException exception) {
             return Integer.MAX_VALUE;
         }

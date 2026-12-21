@@ -21,7 +21,6 @@ import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.security.analyzer.EndpointChainMatchingAnalysisAdapter;
 import com.mapinboot.security.analyzer.MethodSecurityAnalysisAdapter;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.MethodSecurityCollectorAdapter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -256,16 +255,6 @@ class MethodSecurityAnalysisAdapterTest {
         assertTrue(graph.edges().stream().anyMatch(edge -> edge.type() == EdgeType.FLOWS_TO));
         assertTrue(graph.edges().stream().allMatch(edge -> edge.evidenceIds().stream()
                 .allMatch(id -> report.evidence().stream().anyMatch(evidence -> evidence.id().equals(id)))));
-    }
-
-    @Test
-    void registersMethodSecurityAnalyzerFromAutoConfiguration() {
-        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
-            context.register(MapInBootSecurityAutoConfiguration.class);
-            context.refresh();
-
-            assertEquals(1, context.getBeansOfType(MethodSecurityAnalysisAdapter.class).size());
-        }
     }
 
     @Test

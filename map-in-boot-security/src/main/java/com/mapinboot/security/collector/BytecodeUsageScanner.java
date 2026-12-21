@@ -23,12 +23,29 @@ final class BytecodeUsageScanner {
     private BytecodeUsageScanner() {
     }
 
+    static boolean isAccessDeniedConstructor(String owner, String name) {
+        return "<init>".equals(name) && owner.endsWith("AccessDeniedException");
+    }
+
+    // Conditional branch opcode 분류
+    static boolean isConditional(int opcode) {
+        return (opcode >= Opcodes.IFEQ && opcode <= Opcodes.IF_ACMPNE)
+                || opcode == Opcodes.IFNULL || opcode == Opcodes.IFNONNULL;
+    }
+
+    // Framework 및 JDK Owner 분류
+    static boolean isFrameworkOwner(String owner) {
+        return owner.startsWith("java/") || owner.startsWith("javax/") || owner.startsWith("jakarta/")
+                || owner.startsWith("org/springframework/");
+    }
+
     static ScanResult scan(Class<?> targetClass) {
         String resourceName = targetClass.getName().replace('.', '/') + ".class";
         ClassLoader classLoader = targetClass.getClassLoader();
         InputStream input = classLoader == null
                 ? ClassLoader.getSystemResourceAsStream(resourceName)
                 : classLoader.getResourceAsStream(resourceName);
+        // Class Resource 접근 실패를 빈 결과와 진단으로 반환해 호출부의 불확실성 처리 유지
         if (input == null) {
             return new ScanResult(List.of(), "Class 바이트코드 조회 불가: " + targetClass.getName());
         }
@@ -179,6 +196,7 @@ final class BytecodeUsageScanner {
 
         @Override
         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+            // 분기 경로를 합성하지 않고 이후 추적 근거를 미확정 상태로 전환
             stack.clear();
             locals.clear();
         }
@@ -214,6 +232,7 @@ final class BytecodeUsageScanner {
 
         @Override
         public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+            // 호출 시점의 인자 리터럴만 기록하고 반환값의 내용은 추정하지 않음
             List<StackValue> arguments = arguments(descriptor);
             List<String> argumentLiterals = new ArrayList<>();
             for (StackValue argument : arguments) {

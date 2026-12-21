@@ -4,14 +4,11 @@ import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.common.type.NodeType;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
+// 구조 입력만으로 재현 가능한 Node·Edge ID 생성
 public class StableIdGenerator {
 
     // 서비스·NodeType·구조 키 기반 Node Stable ID 생성
@@ -19,7 +16,7 @@ public class StableIdGenerator {
         if (isBlank(serviceId) || nodeType == null || isBlank(structuralKey)) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Node 식별 입력 누락");
         }
-        return hash(List.of("node", serviceId, nodeType.name(), structuralKey));
+        return GraphHash.sha256(List.of("node", serviceId, nodeType.name(), structuralKey));
     }
 
     // 출발·도착 Node와 관계 정체성 기반 Edge Stable ID 생성
@@ -43,27 +40,10 @@ public class StableIdGenerator {
                     parts.add(entry.getKey());
                     parts.add(entry.getValue());
                 });
-        return hash(parts);
-    }
-
-    private String hash(List<String> parts) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(serialize(parts).getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new MapInBootException(ErrorCode.HASH_FAILED, "SHA-256 계산 실패", exception);
-        }
+        return GraphHash.sha256(parts);
     }
 
     // 단순 문자열 결합 충돌 방지용 길이 구분 직렬화
-    private String serialize(List<String> parts) {
-        StringBuilder value = new StringBuilder();
-        for (String part : parts) {
-            value.append(part.length()).append(':').append(part);
-        }
-        return value.toString();
-    }
-
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
     }

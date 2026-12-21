@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.annotation.ProducesSecurityState;
 import com.mapinboot.core.annotation.RequiresSecurityState;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
@@ -40,23 +42,21 @@ import org.springframework.context.ApplicationContext;
 
 // 업무 보안 상태 Annotation 선언 수집
 public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "BUSINESS_SECURITY_STATE";
-    private static final String EVALUATION_TYPE = "BUSINESS_STATE_EVALUATION";
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public BusinessStateCollectorAdapter() {
-        super("security-business-state", "업무 보안 상태 선언 수집", Set.of(TYPE, EVALUATION_TYPE));
+        super("security-business-state", "업무 보안 상태 선언 수집", Set.of(MapInBootConstants.FactType.BUSINESS_SECURITY_STATE, MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부족");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부족");
         }
         ApplicationContext applicationContext = context.applicationContext();
         if (!(applicationContext instanceof org.springframework.context.ConfigurableApplicationContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectionResult.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
@@ -75,7 +75,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
             for (Method method : declarationMethods(targetClass)) {
                 RequiresSecurityState requires = method.getDeclaredAnnotation(RequiresSecurityState.class);
                 if (requires != null) {
-                    partial |= addFact(context.serviceId(), targetClass, method, "REQUIRES",
+                    partial |= addFact(context.serviceId(), targetClass, method, MapInBootConstants.StateAction.REQUIRES,
                             requires.value(), requires.claim(), RequiresSecurityState.class,
                             factKeys, facts, evidence, diagnostics);
                     partial |= addEvaluation(context.serviceId(), targetClass, method, requires,
@@ -83,7 +83,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                 }
                 ProducesSecurityState produces = method.getDeclaredAnnotation(ProducesSecurityState.class);
                 if (produces != null) {
-                    partial |= addFact(context.serviceId(), targetClass, method, "PRODUCES",
+                    partial |= addFact(context.serviceId(), targetClass, method, MapInBootConstants.StateAction.PRODUCES,
                             produces.value(), null, ProducesSecurityState.class,
                             factKeys, facts, evidence, diagnostics);
                 }
@@ -112,9 +112,10 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         StateScanOutcome outcome = new StateBytecodeAnalyzer(targetClass, requirement.claim())
                 .scan(method, 0, new HashSet<>());
         String handler = handler(targetClass, method);
-        String requirementKey = stateSubjectKey(targetClass, method, "REQUIRES",
+        String requirementKey = stateSubjectKey(targetClass, method, MapInBootConstants.StateAction.REQUIRES,
                 requirement.value(), requirement.claim());
         String pathOutcome;
+        // 선언된 Claim을 Handler 내부에서 검사하는 경로의 확정 범위만 평가 Fact로 기록
         if (!outcome.available()) {
             pathOutcome = "UNRESOLVED";
         } else if (outcome.enforced()) {
@@ -124,6 +125,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         } else {
             pathOutcome = "UNRESOLVED";
         }
+        // 지원 Opcode 밖의 경로가 섞이면 BYPASS 여부를 확정하지 않고 Coverage 하향
         String coverage = outcome.uncertain() || !outcome.available()
                 ? "INCOMPLETE" : "COMPLETE_SUPPORTED_PATH";
         String codeLocation = outcome.codeLocation() == null
@@ -136,17 +138,17 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         String evidenceId = idGenerator.generate(serviceId, NodeType.BUSINESS_SECURITY_STATE,
                 "evidence|" + subjectKey);
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("handler", handler);
-        attributes.put("requirementKey", requirementKey);
-        attributes.put("stateName", requirement.value());
-        attributes.put("claimName", requirement.claim());
-        attributes.put("codeLocation", codeLocation);
-        attributes.put("pathOutcome", pathOutcome);
-        attributes.put("coverage", coverage);
+        attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
+        attributes.put(MapInBootConstants.FactAttribute.REQUIREMENT_KEY, requirementKey);
+        attributes.put(MapInBootConstants.FactAttribute.STATE_NAME, requirement.value());
+        attributes.put(MapInBootConstants.FactAttribute.CLAIM_NAME, requirement.claim());
+        attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, codeLocation);
+        attributes.put(MapInBootConstants.FactAttribute.PATH_OUTCOME, pathOutcome);
+        attributes.put(MapInBootConstants.FactAttribute.COVERAGE, coverage);
         attributes.put("evaluationScope", "HANDLER_LOCAL");
         facts.add(new Fact(
                 idGenerator.generate(serviceId, NodeType.BUSINESS_SECURITY_STATE, "fact|" + subjectKey),
-                EVALUATION_TYPE, subjectKey, attributes, List.of(evidenceId)));
+                MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION, subjectKey, attributes, List.of(evidenceId)));
         evidence.add(new Evidence(evidenceId, EvidenceSource.CODE_PATTERN, codeLocation,
                 "업무 상태 Claim 평가·거부·업무 도달 경로 확인"));
         if ("UNRESOLVED".equals(pathOutcome)) {
@@ -185,17 +187,17 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         String evidenceId = idGenerator.generate(serviceId, NodeType.BUSINESS_SECURITY_STATE,
                 "evidence|" + subjectKey);
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("declaringMethod", declaringMethod);
-        attributes.put("handler", handler);
-        attributes.put("stateAction", action);
-        attributes.put("stateName", stateName);
-        attributes.put("annotationType", annotationType.getName());
+        attributes.put(MapInBootConstants.FactAttribute.DECLARING_METHOD, declaringMethod);
+        attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
+        attributes.put(MapInBootConstants.FactAttribute.STATE_ACTION, action);
+        attributes.put(MapInBootConstants.FactAttribute.STATE_NAME, stateName);
+        attributes.put(MapInBootConstants.FactAttribute.ANNOTATION_TYPE, annotationType.getName());
         if (!isBlank(claim)) {
-            attributes.put("claim", claim);
+            attributes.put(SecurityConstants.FactAttribute.CLAIM, claim);
         }
         facts.add(new Fact(
                 idGenerator.generate(serviceId, NodeType.BUSINESS_SECURITY_STATE, "fact|" + subjectKey),
-                TYPE, subjectKey, attributes, List.of(evidenceId)));
+                MapInBootConstants.FactType.BUSINESS_SECURITY_STATE, subjectKey, attributes, List.of(evidenceId)));
         evidence.add(new Evidence(evidenceId, EvidenceSource.DECLARATION, declaringMethod,
                 "업무 보안 상태 선언: " + action));
         return false;
@@ -259,10 +261,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         private static StateValue literal(String value) {
             return new StateValue(StateValueKind.OTHER, value);
         }
-
-        private StateValue withKind(StateValueKind valueKind) {
-            return new StateValue(valueKind, literal);
-        }
     }
 
     private record StateInstruction(int opcode, Label target, boolean denial, boolean business, boolean terminal) {
@@ -272,10 +270,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
     }
 
     private final class StateBytecodeAnalyzer {
-        private static final String JWT = "org/springframework/security/oauth2/jwt/Jwt";
-        private static final String RESPONSE_ENTITY = "org/springframework/http/ResponseEntity";
-        private static final String HTTP_STATUS = "org/springframework/http/HttpStatus";
-        private static final String MAP = "java/util/Map";
         private static final String BOOLEAN = "java/lang/Boolean";
         private static final int MAX_DEPTH = 2;
 
@@ -427,7 +421,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                         if (target != null) {
                             pending.add(target);
                         }
-                    } else if (isConditional(instruction.opcode())) {
+                    } else if (BytecodeUsageScanner.isConditional(instruction.opcode())) {
                         Integer target = labels.get(instruction.target());
                         if (target != null) {
                             pending.add(target);
@@ -438,11 +432,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                     }
                 }
                 return false;
-            }
-
-            private boolean isConditional(int opcode) {
-                return (opcode >= Opcodes.IFEQ && opcode <= Opcodes.IF_ACMPNE)
-                        || opcode == Opcodes.IFNULL || opcode == Opcodes.IFNONNULL;
             }
 
             private final class UsageVisitor extends MethodVisitor {
@@ -463,7 +452,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                     }
                     Type[] parameters = Type.getArgumentTypes(descriptor);
                     for (Type parameter : parameters) {
-                        locals.put(local, parameter.getClassName().equals(JWT.replace('/', '.'))
+                        locals.put(local, parameter.getClassName().equals(SecurityConstants.BytecodeType.JWT.replace('/', '.'))
                                 ? StateValue.jwt() : StateValue.other());
                         local += parameter.getSize();
                     }
@@ -488,7 +477,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                 @Override
                 public void visitFieldInsn(int opcode, String owner, String name, String fieldDescriptor) {
                     boolean forbidden = opcode == Opcodes.GETSTATIC
-                            && HTTP_STATUS.equals(owner) && "FORBIDDEN".equals(name);
+                            && SecurityConstants.BytecodeType.HTTP_STATUS.equals(owner) && "FORBIDDEN".equals(name);
                     if (opcode == Opcodes.GETFIELD) {
                         popValue();
                         stack.push(StateValue.other());
@@ -553,14 +542,15 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                     boolean business = isBusinessCall(owner, name, opcode, receiver);
                     boolean nestedDenial = false;
                     boolean forbiddenBuilder = isForbiddenBuilder(owner, name, receiver)
-                            || (forbiddenBuilderPending && owner.endsWith("ResponseEntity$BodyBuilder")
+                            || (forbiddenBuilderPending && owner.endsWith(
+                                    SecurityConstants.BytecodeType.RESPONSE_ENTITY + "$BodyBuilder")
                             && ("build".equals(name) || "body".equals(name)));
                     StateValue returned = StateValue.other();
 
                     if ((receiver.kind() == StateValueKind.JWT
                             || arguments.stream().anyMatch(value -> value.kind() == StateValueKind.JWT))
-                            && !helperCall && !JWT.equals(owner) && !MAP.equals(owner)
-                            && !BOOLEAN.equals(owner) && !RESPONSE_ENTITY.equals(owner)) {
+                            && !helperCall && !SecurityConstants.BytecodeType.JWT.equals(owner) && !SecurityConstants.BytecodeType.JAVA_MAP.equals(owner)
+                            && !BOOLEAN.equals(owner) && !SecurityConstants.BytecodeType.RESPONSE_ENTITY.equals(owner)) {
                         uncertain = true;
                     }
                     if (denial) {
@@ -569,10 +559,10 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                         forbiddenBuilderPending = false;
                     }
 
-                    if (JWT.equals(owner) && "getClaims".equals(name)
+                    if (SecurityConstants.BytecodeType.JWT.equals(owner) && "getClaims".equals(name)
                             && receiver.kind() == StateValueKind.JWT) {
                         returned = new StateValue(StateValueKind.MAP, null);
-                    } else if (MAP.equals(owner) && "get".equals(name)
+                    } else if (SecurityConstants.BytecodeType.JAVA_MAP.equals(owner) && "get".equals(name)
                             && receiver.kind() == StateValueKind.MAP) {
                         String requestedClaim = arguments.isEmpty() ? null : arguments.get(0).literal();
                         if (requestedClaim == null) {
@@ -609,7 +599,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                     }
                     addInstruction(opcode, null, nestedDenial, business, false);
                     if (denial || forbiddenBuilder
-                            || isAccessDeniedConstructor(owner, name)) {
+                            || BytecodeUsageScanner.isAccessDeniedConstructor(owner, name)) {
                         returned = new StateValue(StateValueKind.DENIAL, null);
                     }
                     if (!Type.VOID_TYPE.equals(Type.getReturnType(methodDescriptor))) {
@@ -656,24 +646,20 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
                 private boolean isBusinessCall(String owner, String name, int opcode, StateValue receiver) {
                     return opcode != Opcodes.INVOKESTATIC
                             && receiver.kind() != StateValueKind.UNKNOWN
-                            && !isFrameworkOwner(owner)
+                            && !BytecodeUsageScanner.isFrameworkOwner(owner)
                             && owner.endsWith("Repository")
                             && Set.of("save", "persist", "insert", "update", "delete").contains(name);
                 }
 
                 private boolean isForbiddenStatus(String owner, String name, List<StateValue> arguments) {
-                    return RESPONSE_ENTITY.equals(owner) && "status".equals(name)
+                    return SecurityConstants.BytecodeType.RESPONSE_ENTITY.equals(owner) && "status".equals(name)
                             && arguments.stream().anyMatch(value -> value.kind() == StateValueKind.DENIAL_STATUS);
                 }
 
                 private boolean isForbiddenBuilder(String owner, String name, StateValue receiver) {
                     return receiver.kind() == StateValueKind.DENIAL
                             && ("build".equals(name) || "body".equals(name))
-                            && owner.endsWith("ResponseEntity$BodyBuilder");
-                }
-
-                private boolean isAccessDeniedConstructor(String owner, String name) {
-                    return "<init>".equals(name) && owner.endsWith("AccessDeniedException");
+                            && owner.endsWith(SecurityConstants.BytecodeType.RESPONSE_ENTITY + "$BodyBuilder");
                 }
 
                 private List<StateValue> arguments(String methodDescriptor) {
@@ -704,10 +690,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
 
-        private boolean isFrameworkOwner(String owner) {
-            return owner.startsWith("java/") || owner.startsWith("javax/")
-                    || owner.startsWith("jakarta/") || owner.startsWith("org/springframework/");
-        }
     }
 
     private List<Method> declarationMethods(Class<?> targetClass) {
@@ -744,10 +726,6 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         return targetClass.getName() + "#" + method.getName() + "(" + parameters + ")";
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

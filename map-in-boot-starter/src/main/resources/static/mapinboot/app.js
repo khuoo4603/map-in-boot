@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
   const viewNames = {
     "all-flow": "전체 Flow Map",
@@ -644,7 +646,7 @@
 
   function sortedEndpoints() {
     if (!state.graph || !Array.isArray(state.graph.nodes)) return [];
-    return state.graph.nodes.filter((node) => node.type === "ENDPOINT").slice().sort((left, right) => {
+    return state.graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT).slice().sort((left, right) => {
       const leftDetails = endpointDetails(left);
       const rightDetails = endpointDetails(right);
       return leftDetails.label.localeCompare(rightDetails.label)
@@ -662,12 +664,12 @@
     const endpointsByFinding = new Map();
     const findingsByEndpoint = new Map();
     const endpoints = state.flowIndex && state.flowIndex.endpoints
-      ? state.flowIndex.endpoints : Array.from(nodesById.values()).filter((node) => node.type === "ENDPOINT");
+      ? state.flowIndex.endpoints : Array.from(nodesById.values()).filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT);
     state.findingIndex.forEach((entry) => {
       const endpointIds = new Set();
       const addEndpoint = (id) => {
         const node = nodesById.get(id);
-        if (node && node.type === "ENDPOINT") endpointIds.add(id);
+        if (node && node.type === GRAPH_NODE_TYPE.ENDPOINT) endpointIds.add(id);
       };
       entry.nodeIds.forEach(addEndpoint);
       entry.edgeIds.forEach((id) => {
@@ -681,15 +683,15 @@
         const findingEvidence = new Set(ids);
         const mappings = state.flowIndex && Array.isArray(state.flowIndex.validEdges)
           ? state.flowIndex.validEdges : Array.from(edgesById.values());
-        const directMappings = mappings.filter((edge) => edge.type === "FLOWS_TO"
-          && nodesById.get(edge.sourceId)?.type === "ENDPOINT"
-          && nodesById.get(edge.targetId)?.type === "HANDLER"
+        const directMappings = mappings.filter((edge) => edge.type === GRAPH_EDGE_TYPE.FLOWS_TO
+          && nodesById.get(edge.sourceId)?.type === GRAPH_NODE_TYPE.ENDPOINT
+          && nodesById.get(edge.targetId)?.type === GRAPH_NODE_TYPE.HANDLER
           && edge.confidence === "CONFIRMED"
           && (edge.evidenceIds || []).some((id) => findingEvidence.has(id)));
         const directEndpointIds = new Set(directMappings.map((edge) => edge.sourceId));
         if (directEndpointIds.size === 1) addEndpoint(Array.from(directEndpointIds)[0]);
         if (endpointIds.size === 0 && ["STATE_BYPASS", "OBJECT_BINDING"].includes(entry.finding.ruleId)) {
-          const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : "AUTHORIZATION";
+          const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : GRAPH_NODE_TYPE.AUTHORIZATION;
           const handlers = new Set(Array.from(nodesById.values()).filter((node) => node.type === type
             && node.attributes && node.attributes.handler
             && (entry.finding.ruleId === "STATE_BYPASS"
@@ -937,6 +939,7 @@
   }
 
   function invalidateView() {
+    // 화면 전환 뒤 이전 Layout 응답을 무효화하되 Snapshot 범위 캐시는 재사용 가능 상태로 유지
     state.viewVersion += 1;
     state.layoutRequestId += 1;
     state.layout = null;
@@ -967,6 +970,7 @@
   }
 
   function currentViewGraphKey() {
+    // Snapshot 세대·화면·선택 Endpoint·고립 Node 설정을 표시 Graph 캐시 범위로 사용
     const viewSelection = isDetailView() ? state.selectedEndpointId
       : isFindingDetailView() ? state.detailApiId || `finding:${state.selectedFindingId || "none"}` : "";
     return `${state.snapshotGeneration}|${state.view}|${viewSelection}|${state.view === "all-flow" && state.includeUnconnectedNodes}`;
@@ -1009,6 +1013,18 @@
     return viewGraph;
   }
 
+  function applyPreparedView(key, graph) {
+    cacheSet(state.viewGraphCache, key, graph, 12);
+    if (currentViewGraphKey() !== key) {
+      if (state.preparingViewKey === key) state.preparingViewKey = null;
+      return;
+    }
+    state.preparingViewKey = null;
+    state.viewGraph = graph;
+    renderGraphView("initial");
+    if (graph.nodes.length > 0) void layoutGraph();
+  }
+
   function requestPreparedView(key, task, endpointId) {
     if (state.pendingViewPreparations.has(key) || !layoutClient || !layoutClient.prepareGraph) return;
     const generation = state.snapshotGeneration;
@@ -1024,30 +1040,14 @@
         return;
       }
       const graph = hydratePreparedView(result);
-      cacheSet(state.viewGraphCache, key, graph, 12);
-      if (currentViewGraphKey() !== key) {
-        if (state.preparingViewKey === key) state.preparingViewKey = null;
-        return;
-      }
-      state.preparingViewKey = null;
-      state.viewGraph = graph;
-      renderGraphView("initial");
-      if (graph.nodes.length > 0) void layoutGraph();
+      applyPreparedView(key, graph);
     }).catch(() => {
       state.pendingViewPreparations.delete(key);
       if (generation !== state.snapshotGeneration) return;
       const graph = task === "connectedGraph"
         ? flowClient.deriveConnectedGraph(state.graph, state.flowIndex)
         : flowClient.deriveEndpointGraph(state.graph, endpointId, state.flowIndex);
-      cacheSet(state.viewGraphCache, key, graph, 12);
-      if (currentViewGraphKey() !== key) {
-        if (state.preparingViewKey === key) state.preparingViewKey = null;
-        return;
-      }
-      state.preparingViewKey = null;
-      state.viewGraph = graph;
-      renderGraphView("initial");
-      if (graph.nodes.length > 0) void layoutGraph();
+      applyPreparedView(key, graph);
     });
   }
 
@@ -1064,7 +1064,7 @@
       requestPreparedView(key, "connectedGraph", "");
       return null;
     }
-    if (state.graph.nodes.length >= threshold && endpoint && endpoint.type === "ENDPOINT"
+    if (state.graph.nodes.length >= threshold && endpoint && endpoint.type === GRAPH_NODE_TYPE.ENDPOINT
       && (isDetailView() || isFindingDetailView()) && flowClient && flowClient.deriveEndpointGraph) {
       requestPreparedView(key, "endpointGraph", endpointId);
       return null;
@@ -1076,7 +1076,7 @@
         : flowClient.deriveConnectedGraph(state.graph, state.flowIndex);
     } else if (isFindingDetailView()) {
       const endpoint = state.flowIndex && state.flowIndex.nodeById.get(state.detailApiId);
-      if (!endpoint || endpoint.type !== "ENDPOINT" || !flowClient || !flowClient.deriveEndpointGraph) return null;
+      if (!endpoint || endpoint.type !== GRAPH_NODE_TYPE.ENDPOINT || !flowClient || !flowClient.deriveEndpointGraph) return null;
       graph = flowClient.deriveEndpointGraph(state.graph, endpoint.id, state.flowIndex);
     } else if (isDetailView()) {
       if (!state.selectedEndpointId || !flowClient || !flowClient.deriveEndpointGraph) return null;
@@ -1085,12 +1085,6 @@
       graph = state.graph;
     }
     return cacheSet(state.viewGraphCache, key, graph, 12);
-  }
-
-  function detailMatchChainId() {
-    if (!isDetailView() || !state.selectedEndpointId || !state.flowIndex) return null;
-    const match = state.flowIndex.firstMatchedChain(state.selectedEndpointId);
-    return match.status === "CONFIRMED" ? match.chain.id : null;
   }
 
   // 교육 상태 판정에 사용할 현재 상세 Endpoint의 확인된 첫 매칭 Chain
@@ -1156,7 +1150,7 @@
   // 선택 Endpoint의 실제 상세 MAP으로 명시적 진입
   function openEndpointDetail(endpointId, returnFindingId = null) {
     const endpoint = graphElement("node", endpointId);
-    if (!endpoint || endpoint.type !== "ENDPOINT") return null;
+    if (!endpoint || endpoint.type !== GRAPH_NODE_TYPE.ENDPOINT) return null;
     state.findingReturnId = returnFindingId;
     state.selectedEndpointId = endpointId;
     state.selection = { kind: "node", id: endpointId };
@@ -1403,7 +1397,7 @@
       const handlerName = handler && handler.attributes && handler.attributes.handler;
       const evidenceIds = new Set(Array.isArray(entry.finding.evidenceIds) ? entry.finding.evidenceIds : []);
       if (handlerName && evidenceIds.size > 0 && ["STATE_BYPASS", "OBJECT_BINDING"].includes(entry.finding.ruleId)) {
-        const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : "AUTHORIZATION";
+        const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : GRAPH_NODE_TYPE.AUTHORIZATION;
         const factTypes = entry.finding.ruleId === "STATE_BYPASS"
           ? ["BUSINESS_STATE_EVALUATION"] : ["OBJECT_AUTHORIZATION_REQUIREMENT", "OBJECT_ACCESS_PATH"];
         // 선택 Endpoint의 확정 FLOWS_TO 대상 Handler와 동일한 실제 근거 Fact만 보강
@@ -1595,22 +1589,6 @@
       : []);
   }
 
-  function graphRelated(graph, focus) {
-    const plan = state.layout && state.layout.plan;
-    return inspectorClient && focus
-      ? inspectorClient.related(graph, focus, displayGroups(), state.snapshot, plan && plan.displayModel,
-        plan && plan.overviewRouting)
-      : { nodeIds: new Set(), edgeIds: new Set() };
-  }
-
-  function updateGraphEmphasis() {
-    const graph = state.visibleGraph || state.viewGraph || state.graph;
-    const focus = state.selection;
-    if (!graphRenderer || !state.graphRender || !graph || !graphRenderer.updateEmphasis) return;
-    const related = graphRelated(graph, focus);
-    graphRenderer.updateEmphasis(state.graphRender, graph, focus, related);
-  }
-
   function clearSelection() {
     state.selection = null;
     state.graphHover = null;
@@ -1643,7 +1621,7 @@
     const item = graphElement(selectedKind, selectedId);
     if (!item) return null;
     state.graphHover = null;
-    if (selectedKind === "node" && item.type === "ENDPOINT" && isDetailView()
+    if (selectedKind === "node" && item.type === GRAPH_NODE_TYPE.ENDPOINT && isDetailView()
       && state.selectedEndpointId !== item.id) return openEndpointDetail(item.id);
     state.selection = { kind: selectedKind, id: selectedId };
     if (selectedKind === "edge" && Array.isArray(segmentEdgeIds) && segmentEdgeIds.length > 1) {
@@ -1980,6 +1958,7 @@
     const previousDetailApiId = state.detailApiId;
     const previousModalId = state.findingModalId;
     const modalWasOpen = Boolean(findingModal && !findingModal.hidden);
+    // 새 Snapshot마다 세대 키와 파생 Graph·Layout 캐시를 함께 교체
     const graph = graphRenderer.normalize(snapshot);
     state.snapshotGeneration += 1;
     state.viewGraphCache.clear();
@@ -1997,7 +1976,7 @@
       && state.findingIndex.some((item) => item.finding.id === previousFindingId) ? previousFindingId : null;
     state.findingReturnId = null;
     state.detailApiId = state.flowIndex && state.flowIndex.nodeById.has(previousDetailApiId)
-      && state.flowIndex.nodeById.get(previousDetailApiId).type === "ENDPOINT" ? previousDetailApiId : "";
+      && state.flowIndex.nodeById.get(previousDetailApiId).type === GRAPH_NODE_TYPE.ENDPOINT ? previousDetailApiId : "";
     if (findingRule) {
       const knownRules = new Set(Object.keys(graphRenderer.findingRuleNames));
       Array.from(findingRule.children).filter((option) => option.dataset && option.dataset.extraRule).forEach((option) => option.remove());
@@ -2045,6 +2024,7 @@
   }
 
   function layoutCacheKey(graph) {
+    // 표시 Context와 Runtime 지문, 원본 관계 및 Finding 구성이 달라지면 Layout 재사용 금지
     const findingSections = (graph.findingSections || []).map((section) => [
       section.finding && section.finding.id,
       (section.nodeIds || []).slice().sort()
@@ -2126,6 +2106,7 @@
       runtimeArchitecture: state.snapshot && state.snapshot.runtimeArchitecture || null,
       findingSections: layoutSections
     };
+    // 요청 당시 화면 문맥을 캡처해 전환 후 도착한 Layout의 상태 덮어쓰기 차단
     const requestId = ++state.layoutRequestId;
     const viewVersion = state.viewVersion;
     const requestedView = state.view;
@@ -2371,7 +2352,7 @@
         }
         if (previousView === "feature-flow") {
           state.selectedEndpointId = previousEndpointId
-            && graphElement("node", previousEndpointId)?.type === "ENDPOINT"
+            && graphElement("node", previousEndpointId)?.type === GRAPH_NODE_TYPE.ENDPOINT
             ? previousEndpointId
             : null;
           state.inspectorDismissed = previousInspectorDismissed;
@@ -2501,7 +2482,7 @@
 
   function firstTutorialGraphNode() {
     const nodes = state.visibleGraph && state.visibleGraph.nodes || [];
-    const preferred = ["ENDPOINT", "SECURITY_CHAIN", "FILTER"];
+    const preferred = [GRAPH_NODE_TYPE.ENDPOINT, GRAPH_NODE_TYPE.SECURITY_CHAIN, GRAPH_NODE_TYPE.FILTER];
     const ordered = [...nodes.filter((node) => preferred.includes(node.type)), ...nodes];
     return ordered.map((node) => graphNodeTarget(node.id)).find(Boolean) || null;
   }
@@ -2712,7 +2693,7 @@
     const registered = state.flowIndex.securityFiltersForChain(match.chain.id);
     for (const edge of registered && registered.edges || []) {
       const filter = state.flowIndex.nodeById.get(edge.targetId);
-      if (filter && filter.type === "FILTER" && filter.attributes.registrationKind === "SECURITY") {
+      if (filter && filter.type === GRAPH_NODE_TYPE.FILTER && filter.attributes.registrationKind === "SECURITY") {
         const target = graphNodeTarget(filter.id);
         if (target) return target;
       }

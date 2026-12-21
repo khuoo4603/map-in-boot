@@ -12,7 +12,6 @@ import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.finding.Finding;
-import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.graph.StableIdGenerator;
 import com.mapinboot.core.graph.GraphFingerprintGenerator;
 import com.mapinboot.core.graph.model.GraphEdge;
@@ -33,16 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SnapshotJsonCodecTest {
-
-    @Test
-    void assemblerPersistsDisplayCodesForFinalEvidence() {
-        Snapshot snapshot = new SnapshotAssembler(List.of(), sdkVersion())
-                .assemble(report(), "service", "instance", "1.2.3", com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler.unknown());
-
-        String encoded = new SnapshotJsonCodec().encode(snapshot);
-
-        assertTrue(encoded.contains("\"evidenceDisplayCodes\":{\"evidence-1\":\"EP-MAPPING-001\"}"));
-    }
 
     @Test
     void codecRejectsNewSnapshotWithoutDisplayCodeMapping() {
@@ -143,6 +132,7 @@ class SnapshotJsonCodecTest {
         assertNotNull(snapshot.graphFingerprint());
         assertEquals(2, snapshot.nodes().size());
         assertEquals(List.of(finding), snapshot.findings());
+        assertEquals(Map.of("evidence-1", "EP-MAPPING-001"), snapshot.evidenceDisplayCodes());
         assertEquals(Map.of("collector", AnalysisStatus.READY, "analyzer", AnalysisStatus.READY),
                 snapshot.analysisStatus());
     }
@@ -245,15 +235,7 @@ class SnapshotJsonCodecTest {
 
         assertTrue(encoded.contains("\"evidenceDisplayCodes\":{\"evidence-1\":\"EP-MAPPING-001\"}"));
         assertEquals(snapshot, decoded);
-        assertEquals(Map.of(evidence.id(), "EP-MAPPING-001"), decoded.evidenceDisplayCodes());
-        assertEquals(snapshot.schemaVersion(), decoded.schemaVersion());
-        assertEquals(snapshot.evidence(), decoded.evidence());
-        assertEquals(snapshot.nodes().get(0).evidenceIds(), decoded.nodes().get(0).evidenceIds());
-        assertEquals(snapshot.edges().get(0).evidenceIds(), decoded.edges().get(0).evidenceIds());
-        assertEquals(snapshot.findings().get(0).evidenceIds(), decoded.findings().get(0).evidenceIds());
-        assertEquals(snapshot.graphFingerprint(), decoded.graphFingerprint());
-        assertEquals(snapshot.capturedAt(), decoded.capturedAt());
-        assertEquals(Confidence.UNKNOWN, decoded.edges().get(0).confidence());
+
     }
 
     @Test

@@ -21,7 +21,7 @@ button { font: inherit; font-weight: 400; cursor: pointer; }
 .content { width: 100%; min-width: 0; max-width: none; padding: 24px; }
 .dashboard-status { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 14px; border: 1px solid #e2e6eb; border-radius: 7px; background: #fff; overflow: hidden; }
 .dashboard-status div { min-height: 75px; padding: 14px; border-right: 1px solid #e8ebef; }.dashboard-status div:last-child { border-right: 0; }
-.dashboard-status span { display: block; color: #8994a2; font-size: 12px; }.dashboard-status .status-value { margin-top: 7px; color: #46576a; font-size: 14px; }
+.dashboard-status span, .dashboard-counts span { display: block; color: #8994a2; font-size: 12px; }.dashboard-status .status-value { margin-top: 7px; color: #46576a; font-size: 14px; }
 .dashboard-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
 .dashboard-counts div { min-height: 61px; padding: 11px 13px; border: 1px solid #e2e6eb; border-radius: 6px; background: #fff; }.dashboard-counts span { display: block; color: #8994a2; font-size: 12px; }.dashboard-counts .count-value { margin-top: 5px; color: #3f5063; font-size: 17px; }
 .analysis-notice { margin: 0 0 16px; padding: 11px 13px; border: 1px solid #eadfb9; border-radius: 6px; color: #77621d; background: #fffbed; font-size: 12px; line-height: 1.6; }.analysis-notice strong { color: #5e4b0c; font-weight: 600; }.analysis-notice span { margin-left: 4px; }

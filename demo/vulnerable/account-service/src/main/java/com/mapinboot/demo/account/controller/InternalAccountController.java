@@ -4,7 +4,6 @@ import com.mapinboot.core.annotation.RequiresObjectAuthorization;
 import com.mapinboot.demo.account.model.DemoAccount;
 import com.mapinboot.demo.account.repository.InMemoryAccountRepository;
 import java.util.Map;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;

@@ -2,6 +2,11 @@
   "use strict";
 
   const scope = typeof window !== "undefined" ? window : self;
+  if (typeof window === "undefined" && !scope.MapInBootFlow && typeof importScripts === "function") {
+    importScripts("/mapinboot/graph-flow.js");
+  }
+  const GRAPH_NODE_TYPE = scope.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = scope.MapInBootFlow.edgeTypes;
 
   const ELK_VERSION = "0.12.1";
   const WORKER_URL = "/mapinboot/vendor/elk-worker.min.js";
@@ -27,8 +32,8 @@
   const OVERVIEW_MAJOR_SECTION_GAP = 600;
   const NODE_SAFE_MARGIN = 24;
   const ROUTE_CORRIDOR_CLEARANCE = 18;
-  const API_HANDLER_CORRIDOR = 240;
   const ROUTE_REPLAN_COST = 96;
+  // Route 객체 수명에만 연결된 파생 Geometry 캐시로 Layout 간 재사용 방지
   const routeGeometryCache = new WeakMap();
   const FINDING_SECTION_PADDING_X = 28;
   const FINDING_SECTION_TOP_PADDING = 48;
@@ -46,11 +51,10 @@
     "SPRING_SECURITY_JWT", "SPRING_SECURITY_JWT_DECODER", "SPRING_SECURITY_NIMBUS_DECODER",
     "SPRING_SECURITY_JWT_VALIDATION"]);
   const SUPPORT_EDGE_TYPES = new Set([
-    "SECURED_BY", "READS_SECURITY_DATA", "WRITES_SECURITY_DATA", "CONVERTS_TO_AUTHORITY",
-    "USES_FOR_AUTHORIZATION", "SECURITY_STATE"
+    GRAPH_EDGE_TYPE.SECURED_BY, GRAPH_EDGE_TYPE.READS_SECURITY_DATA, GRAPH_EDGE_TYPE.WRITES_SECURITY_DATA, GRAPH_EDGE_TYPE.CONVERTS_TO_AUTHORITY,
+    GRAPH_EDGE_TYPE.USES_FOR_AUTHORIZATION, GRAPH_EDGE_TYPE.SECURITY_STATE
   ]);
   const ACTUAL_Y = TOP_PADDING + 168;
-  const BRANCH_Y = TOP_PADDING + 360;
   const LAYOUT_OPTIONS = Object.freeze({
     "org.eclipse.elk.algorithm": "layered",
     "org.eclipse.elk.direction": "RIGHT",
@@ -262,7 +266,7 @@
     const policyKind = text(data.policyKind || data.requirementKind).toUpperCase();
     const authority = text(data.requiredAuthority);
     const detailParts = [];
-    const result = (key, primary, detail) => ({ key, kind: "AUTHORIZATION", primary, detail });
+    const result = (key, primary, detail) => ({ key, kind: GRAPH_NODE_TYPE.AUTHORIZATION, primary, detail });
 
     if (factType === "OBJECT_AUTHORIZATION_REQUIREMENT") {
       return result("OBJECT:REQUIREMENT", "객체 인가 요구",
@@ -331,8 +335,8 @@
 
   function supportDisplaySemantic(node) {
     if (!node) return { key: "UNKNOWN", kind: "UNKNOWN", primary: "보안 정보 확인 필요", detail: "원본 확인 필요" };
-    if (node.type === "SECURITY_DATA") return securityDataSemantic(attributes(node));
-    if (node.type === "AUTHORIZATION") return authorizationSemantic(attributes(node));
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_DATA) return securityDataSemantic(attributes(node));
+    if (node.type === GRAPH_NODE_TYPE.AUTHORIZATION) return authorizationSemantic(attributes(node));
     return { key: node.type, kind: node.type, primary: "보안 근거", detail: "원본 확인 필요" };
   }
 
@@ -358,21 +362,21 @@
 
   function blueprintNodePresentation(node) {
     const data = attributes(node);
-    if (node.type === "ENDPOINT") {
+    if (node.type === GRAPH_NODE_TYPE.ENDPOINT) {
       return { label: [text(data.httpMethod), text(data.path)].filter(Boolean).join(" ") || text(node.label), detail: "" };
     }
-    if (node.type === "FILTER") {
+    if (node.type === GRAPH_NODE_TYPE.FILTER) {
       return { label: compactClassName(data.filterClass || node.label) || "Filter", detail: "" };
     }
-    if (node.type === "HANDLER") {
+    if (node.type === GRAPH_NODE_TYPE.HANDLER) {
       return { label: handlerDisplayName(data.handler || node.label), detail: "" };
     }
-    if (["AUTHORIZATION", "SECURITY_DATA"].includes(node.type)) {
+    if ([GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA].includes(node.type)) {
       const semantic = supportDisplaySemantic(node);
       return { label: semantic.primary, detail: semantic.detail };
     }
-    if (node.type === "SECURITY_CHAIN") return { label: "SecurityFilterChain", detail: "" };
-    if (node.type === "BUSINESS_SECURITY_STATE") {
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return { label: "SecurityFilterChain", detail: "" };
+    if (node.type === GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE) {
       const action = text(data.stateAction).toUpperCase();
       const actionLabel = action === "REQUIRES" ? "상태 요구" : action === "PRODUCES" ? "상태 생성" : "";
       return { label: text(data.stateName) || text(node.label) || "업무 보안 상태",
@@ -387,8 +391,8 @@
 
   function supportDisplayScope(node) {
     if (!node) return "";
-    if (node.type === "SECURITY_DATA") return securityDataSemanticKey(attributes(node));
-    return node.type === "AUTHORIZATION" ? supportDisplaySemantic(node).key : "";
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_DATA) return securityDataSemanticKey(attributes(node));
+    return node.type === GRAPH_NODE_TYPE.AUTHORIZATION ? supportDisplaySemantic(node).key : "";
   }
 
   function supportDisplayGroupKey(node, rowId) {
@@ -616,7 +620,7 @@
         .map((component) => ({ componentId: component.id }))).map((entry) => ({ ...entry,
         status: "UNKNOWN", order: null, delegating: false })) });
     const environment = architecture && architecture.environment || {};
-    if (text(environment.webApplicationType).toUpperCase() !== "SERVLET"
+    if (text(environment.webApplicationType).toUpperCase() !== GRAPH_NODE_TYPE.SERVLET
       || text(environment.serverKind).toUpperCase() !== "TOMCAT") return unknown("컨테이너 순서 규칙 확인 불가");
     const servletContexts = runtimeComponents.filter((component) => component.kind === "SERVLET_CONTEXT");
     if (servletContexts.length !== 1 || !servletContexts[0].contextId) return unknown("ServletContext 범위 확인 불가");
@@ -726,7 +730,7 @@
     }
     const entries = Array.from(entryById.values());
     const graphServletIds = (selectedServlet.graphNodeIds || []).filter((id) =>
-      (graph.nodes || []).some((node) => node.id === id && node.type === "SERVLET"));
+      (graph.nodes || []).some((node) => node.id === id && node.type === GRAPH_NODE_TYPE.SERVLET));
     if (graphServletIds.length === 1 && flowIndex
       && typeof flowIndex.servletFiltersForServlet === "function") {
       const graphOrder = flowIndex.servletFiltersForServlet(graphServletIds[0]);
@@ -791,15 +795,15 @@
 
   function laneForNode(node) {
     if (!node) return "request";
-    if (node.type === "APPLICATION") return "request";
-    if (node.type === "SERVLET") return "mvc";
-    if (node.type === "FILTER") {
+    if (node.type === GRAPH_NODE_TYPE.APPLICATION) return "request";
+    if (node.type === GRAPH_NODE_TYPE.SERVLET) return "mvc";
+    if (node.type === GRAPH_NODE_TYPE.FILTER) {
       return attributes(node).registrationKind === "SERVLET" ? "servlet-filter" : "security-filter";
     }
-    if (node.type === "SECURITY_CHAIN") return "security-chain";
-    if (node.type === "ENDPOINT") return "endpoint";
-    if (node.type === "HANDLER") return "handler";
-    if (["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"].includes(node.type)) {
+    if (node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return "security-chain";
+    if (node.type === GRAPH_NODE_TYPE.ENDPOINT) return "endpoint";
+    if (node.type === GRAPH_NODE_TYPE.HANDLER) return "handler";
+    if ([GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA, GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(node.type)) {
       return "security-checks";
     }
     return "mvc-mapping";
@@ -818,15 +822,6 @@
     return nodeOrder(left, elkPositions).localeCompare(nodeOrder(right, elkPositions));
   }
 
-  function compareByNumber(left, right, numberOf, elkPositions) {
-    const leftNumber = numberOf(left);
-    const rightNumber = numberOf(right);
-    if (leftNumber !== null && rightNumber !== null && leftNumber !== rightNumber) return leftNumber - rightNumber;
-    if (leftNumber !== null && rightNumber === null) return -1;
-    if (leftNumber === null && rightNumber !== null) return 1;
-    return compareNodes(left, right, elkPositions);
-  }
-
   function servletReference(node) {
     const className = text(attributes(node).filterClass || node && node.label);
     const reference = [
@@ -843,16 +838,16 @@
 
   function confirmedEndpointChains(graph, flowIndex) {
     if (flowIndex && typeof flowIndex.firstMatchedChain === "function") {
-      return new Map(graph.nodes.filter((node) => node.type === "ENDPOINT").flatMap((endpoint) => {
+      return new Map(graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT).flatMap((endpoint) => {
         const result = flowIndex.firstMatchedChain(endpoint.id);
         return result.status === "CONFIRMED" && result.chain ? [[endpoint.id, result.chain]] : [];
       }));
     }
     const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
     const matches = new Map();
-    graph.edges.filter((edge) => edge.type === "MATCHED_BY").forEach((edge) => {
+    graph.edges.filter((edge) => edge.type === GRAPH_EDGE_TYPE.MATCHED_BY).forEach((edge) => {
       const chain = nodes.get(edge.targetId);
-      if (!chain || chain.type !== "SECURITY_CHAIN" || text(edge.confidence) !== "CONFIRMED") return;
+      if (!chain || chain.type !== GRAPH_NODE_TYPE.SECURITY_CHAIN || text(edge.confidence) !== "CONFIRMED") return;
       const current = matches.get(edge.sourceId) || [];
       current.push({ chain, edge });
       matches.set(edge.sourceId, current);
@@ -866,12 +861,12 @@
 
   function confirmedEndpointHandlers(graph, flowIndex) {
     if (flowIndex && typeof flowIndex.handlerFor === "function") {
-      return new Map(graph.nodes.filter((node) => node.type === "ENDPOINT").flatMap((endpoint) => {
+      return new Map(graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT).flatMap((endpoint) => {
         const result = flowIndex.handlerFor(endpoint.id);
         return result.status === "CONFIRMED" && result.node ? [[endpoint.id, result.node]] : [];
       }));
     }
-    const handlers = graph.nodes.filter((node) => node.type === "HANDLER");
+    const handlers = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.HANDLER);
     const byKey = new Map();
     handlers.forEach((handler) => {
       const key = text(attributes(handler).handler);
@@ -881,7 +876,7 @@
       byKey.set(key, list);
     });
     const confirmed = new Map();
-    graph.nodes.filter((node) => node.type === "ENDPOINT").forEach((endpoint) => {
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT).forEach((endpoint) => {
       const key = text(attributes(endpoint).handler);
       const candidates = byKey.get(key) || [];
       if (key && candidates.length === 1) confirmed.set(endpoint.id, candidates[0]);
@@ -1022,69 +1017,49 @@
       + segmentCongestionCost(segment.start, segment.end, existingSegments), 0);
   }
 
-  function collinearOverlapLength(left, right) {
-    const leftHorizontal = left.start.y === left.end.y;
-    const rightHorizontal = right.start.y === right.end.y;
-    if (leftHorizontal && rightHorizontal && left.start.y === right.start.y) {
-      return Math.max(0, Math.min(Math.max(left.start.x, left.end.x), Math.max(right.start.x, right.end.x))
-        - Math.max(Math.min(left.start.x, left.end.x), Math.min(right.start.x, right.end.x)));
-    }
-    if (!leftHorizontal && !rightHorizontal && left.start.x === right.start.x) {
-      return Math.max(0, Math.min(Math.max(left.start.y, left.end.y), Math.max(right.start.y, right.end.y))
-        - Math.max(Math.min(left.start.y, left.end.y), Math.min(right.start.y, right.end.y)));
-    }
-    return 0;
+  function pathLength(points) {
+    return points.slice(1).reduce((sum, point, index) => sum
+      + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
   }
 
   function routeCost(route, existingRoutes) {
     const points = routePoints(route);
-    const length = points.slice(1).reduce((sum, point, index) => sum
-      + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+    const length = pathLength(points);
     return length + Math.max(0, points.length - 2) * 40 + routeCongestionCost(route, existingRoutes);
+  }
+
+  function horizontalDetour(start, end, channelY, offset) {
+    return {
+      sections: [{
+        startPoint: start,
+        bendPoints: [{ x: start.x + offset, y: start.y }, { x: start.x + offset, y: channelY },
+          { x: end.x - offset, y: channelY }, { x: end.x - offset, y: end.y }],
+        endPoint: end
+      }]
+    };
   }
 
   function baseRouteFor(source, target, parallelIndex = 0, edgeType = "", sourceNode, targetNode, routeBoundary) {
     if (!source || !target) return { sections: [] };
-    if (edgeType === "MATCHED_BY") {
+    if (edgeType === GRAPH_EDGE_TYPE.MATCHED_BY) {
       const start = { x: source.x, y: source.y + NODE_HEIGHT / 2 };
       const end = { x: target.x + NODE_WIDTH, y: target.y + NODE_HEIGHT / 2 };
       const channelY = target.y - NODE_SAFE_MARGIN - 42 - parallelIndex * 16;
-      return {
-        sections: [{
-          startPoint: start,
-          bendPoints: [{ x: start.x - 20, y: start.y }, { x: start.x - 20, y: channelY },
-            { x: end.x + 20, y: channelY }, { x: end.x + 20, y: end.y }],
-          endPoint: end
-        }]
-      };
+      return horizontalDetour(start, end, channelY, -20);
     }
-    if (edgeType === "FILTERED_BY" && sourceNode && targetNode
-      && sourceNode.type === "SECURITY_CHAIN" && targetNode.type === "FILTER") {
+    if (edgeType === GRAPH_EDGE_TYPE.FILTERED_BY && sourceNode && targetNode
+      && sourceNode.type === GRAPH_NODE_TYPE.SECURITY_CHAIN && targetNode.type === GRAPH_NODE_TYPE.FILTER) {
       const start = { x: source.x + NODE_WIDTH, y: source.y + NODE_HEIGHT / 2 };
       const end = { x: target.x, y: target.y + NODE_HEIGHT / 2 };
       const channelY = start.y - NODE_HEIGHT / 2 - NODE_SAFE_MARGIN - 42 - parallelIndex * 14;
-      return {
-        sections: [{
-          startPoint: start,
-          bendPoints: [{ x: start.x + 20, y: start.y }, { x: start.x + 20, y: channelY },
-            { x: end.x - 20, y: channelY }, { x: end.x - 20, y: end.y }],
-          endPoint: end
-        }]
-      };
+      return horizontalDetour(start, end, channelY, 20);
     }
-    if (edgeType === "FILTERED_BY" && sourceNode && targetNode
-      && sourceNode.type === "SERVLET" && targetNode.type === "FILTER") {
+    if (edgeType === GRAPH_EDGE_TYPE.FILTERED_BY && sourceNode && targetNode
+      && sourceNode.type === GRAPH_NODE_TYPE.SERVLET && targetNode.type === GRAPH_NODE_TYPE.FILTER) {
       const start = { x: source.x, y: source.y + NODE_HEIGHT / 2 };
       const end = { x: target.x + NODE_WIDTH, y: target.y + NODE_HEIGHT / 2 };
       const channelY = Math.min(start.y, end.y) - NODE_HEIGHT * 2 - NODE_SAFE_MARGIN - 48 - parallelIndex * 14;
-      return {
-        sections: [{
-          startPoint: start,
-          bendPoints: [{ x: start.x - 20, y: start.y }, { x: start.x - 20, y: channelY },
-            { x: end.x + 20, y: channelY }, { x: end.x + 20, y: end.y }],
-          endPoint: end
-        }]
-      };
+      return horizontalDetour(start, end, channelY, -20);
     }
     if (SUPPORT_EDGE_TYPES.has(edgeType) && sourceNode && targetNode) {
       const forward = target.x >= source.x;
@@ -1115,8 +1090,7 @@
         const section = route.sections[0];
         const points = [section.startPoint, ...section.bendPoints, section.endPoint];
         if (routeIntersectsAnyNode(route, sourceNode.id, targetNode.id, routeBoundary && routeBoundary.positions || {})) return;
-        const length = points.slice(1).reduce((total, point, index) => total
-          + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+        const length = pathLength(points);
         const bends = Math.max(0, points.length - 2);
         const wrongSourceSide = startRight !== forward;
         const wrongTargetSide = targetWest !== forward;
@@ -1554,7 +1528,7 @@
       const targetId = viewId(edge.targetId);
       const source = nodeById.get(edge.sourceId);
       const target = nodeById.get(edge.targetId);
-      if (edge.type === "FILTERED_BY" && source && source.type === "SECURITY_CHAIN") return;
+      if (edge.type === GRAPH_EDGE_TYPE.FILTERED_BY && source && source.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return;
       const sourcePosition = positions[sourceId];
       const targetPosition = positions[targetId];
       const directionFromBounds = sourcePosition && targetPosition
@@ -1756,8 +1730,7 @@
           cost + routeCongestionCost(route, externalRoutes), 0);
         const length = Array.from(commonPaths.values()).reduce((total, route) => {
           const points = routePoints(route);
-          return total + points.slice(1).reduce((sum, point, index) => sum
-            + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
+          return total + pathLength(points);
         }, 0);
         const score = length + congestion * 0.2;
         if (score >= bestCongestion) continue;
@@ -1844,7 +1817,7 @@
   }
 
   function supportSource(graph, positions, node) {
-    const preferredTypes = new Set(["HANDLER", "FILTER", "AUTHORIZATION", "AUTHENTICATION", "SECURITY_CHAIN"]);
+    const preferredTypes = new Set([GRAPH_NODE_TYPE.HANDLER, GRAPH_NODE_TYPE.FILTER, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.SECURITY_CHAIN]);
     const candidates = graph.edges
       .filter((edge) => edge.targetId === node.id && edge.confidence === "CONFIRMED" && SUPPORT_EDGE_TYPES.has(edge.type))
       .map((edge) => graph.nodes.find((candidate) => candidate.id === edge.sourceId))
@@ -1905,7 +1878,7 @@
       filterChainIds.set(filter.id, chainIds);
     }));
     const filterRowsByNode = new Map();
-    graph.nodes.filter((node) => node.type === "FILTER" && attributes(node).registrationKind === "SECURITY")
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER && attributes(node).registrationKind === "SECURITY")
       .forEach((filter) => {
         const chainIds = filterChainIds.get(filter.id) || new Set();
         const rowsForFilter = Array.from(chainIds).map((id) => chainRows.get(id)).filter(Boolean);
@@ -1913,7 +1886,7 @@
         filterRowsByNode.set(filter.id, new Set(targetRows.map((row) => row.id)));
         targetRows.forEach((row) => add(row, "filters", filter.id));
       });
-    graph.nodes.filter((node) => node.type === "FILTER"
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER
       && !["SECURITY", "SERVLET"].includes(attributes(node).registrationKind))
       .forEach((filter) => add(unresolved(), "filters", filter.id));
 
@@ -1980,17 +1953,17 @@
           uncertain = true;
           return;
         }
-        const relatedRows = other.type === "SECURITY_CHAIN" ? ["chain:" + other.id]
-          : other.type === "FILTER" && attributes(other).registrationKind === "SECURITY"
+        const relatedRows = other.type === GRAPH_NODE_TYPE.SECURITY_CHAIN ? ["chain:" + other.id]
+          : other.type === GRAPH_NODE_TYPE.FILTER && attributes(other).registrationKind === "SECURITY"
             ? Array.from(filterRowsByNode.get(other.id) || [])
-            : other.type === "HANDLER" ? Array.from(handlerRowsByNode.get(other.id) || [])
-              : other.type === "ENDPOINT" ? rowIdsFor(other.id)
+            : other.type === GRAPH_NODE_TYPE.HANDLER ? Array.from(handlerRowsByNode.get(other.id) || [])
+              : other.type === GRAPH_NODE_TYPE.ENDPOINT ? rowIdsFor(other.id)
                 : [];
         relatedRows.forEach((rowId) => candidates.add(rowId));
-        if (other.type === "ENDPOINT") endpointIds.add(other.id);
-        else if (other.type === "HANDLER") (endpointsByHandler.get(other.id) || []).forEach((id) => endpointIds.add(id));
-        else if (other.type === "SECURITY_CHAIN") (endpointsByChain.get(other.id) || []).forEach((id) => endpointIds.add(id));
-        else if (other.type === "FILTER" && attributes(other).registrationKind === "SECURITY") {
+        if (other.type === GRAPH_NODE_TYPE.ENDPOINT) endpointIds.add(other.id);
+        else if (other.type === GRAPH_NODE_TYPE.HANDLER) (endpointsByHandler.get(other.id) || []).forEach((id) => endpointIds.add(id));
+        else if (other.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) (endpointsByChain.get(other.id) || []).forEach((id) => endpointIds.add(id));
+        else if (other.type === GRAPH_NODE_TYPE.FILTER && attributes(other).registrationKind === "SECURITY") {
           (filterChainIds.get(other.id) || []).forEach((chainId) =>
             (endpointsByChain.get(chainId) || []).forEach((id) => endpointIds.add(id)));
         }
@@ -2001,7 +1974,7 @@
         supportChecksByEndpoint.set(endpointId, checks);
       }));
       const directUrlPolicies = component.map((id) => nodeById.get(id)).filter((node) => node
-        && node.type === "AUTHORIZATION" && attributes(node).policySource === "URL" && text(attributes(node).chainKey));
+        && node.type === GRAPH_NODE_TYPE.AUTHORIZATION && attributes(node).policySource === "URL" && text(attributes(node).chainKey));
       const connected = candidates.size > 0;
       if (!connected && !hasExternalRelation && directUrlPolicies.length === 0) {
         isolatedSupportComponents.push({ nodeIds: component });
@@ -2090,7 +2063,7 @@
       row.members.securityChecks.forEach((nodeId) => {
         const node = nodeById.get(nodeId);
         if (!node) return;
-        if (!["AUTHORIZATION", "SECURITY_DATA"].includes(node.type)) {
+        if (![GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA].includes(node.type)) {
           individualSecurityChecks.push({ id: nodeId, key: `node:${nodeId}`, nodeId, nodeIds: [nodeId],
             type: node.type, entryKind: "node" });
           return;
@@ -2111,10 +2084,10 @@
           const data = attributes(nodeById.get(id));
           return JSON.stringify([text(data.requiredAuthority), text(data.authorityOperator)]);
         }));
-        const splitAuthority = group.type === "AUTHORIZATION" && authorityKeys.size > 1
+        const splitAuthority = group.type === GRAPH_NODE_TYPE.AUTHORIZATION && authorityKeys.size > 1
           && group.nodeIds.some((id) => text(attributes(nodeById.get(id)).requiredAuthority));
         const claims = new Set(group.nodeIds.map((id) => text(attributes(nodeById.get(id)).claimName)).filter(Boolean));
-        const splitClaim = group.type === "SECURITY_DATA" && group.semanticKey === "JWT_CLAIM:READ" && claims.size > 1;
+        const splitClaim = group.type === GRAPH_NODE_TYPE.SECURITY_DATA && group.semanticKey === "JWT_CLAIM:READ" && claims.size > 1;
         if (!splitAuthority && !splitClaim && group.nodeIds.length <= 5) return [group];
         const subgroups = new Map();
         group.nodeIds.forEach((nodeId) => {
@@ -2123,15 +2096,15 @@
           let scope = "";
           if (splitAuthority) scope = JSON.stringify([text(data.requiredAuthority), text(data.authorityOperator)]);
           else if (splitClaim) scope = text(data.claimName);
-          else if (group.type === "AUTHORIZATION" && text(data.policySource).toUpperCase() === "URL") {
+          else if (group.type === GRAPH_NODE_TYPE.AUTHORIZATION && text(data.policySource).toUpperCase() === "URL") {
             const matcher = text(data.policyMatcherCondition || data.matcherCondition);
             scope = (matcher.match(/\/[a-zA-Z0-9_.-]+/) || [""])[0];
-          } else if (group.type === "SECURITY_DATA") {
+          } else if (group.type === GRAPH_NODE_TYPE.SECURITY_DATA) {
             const owners = graph.edges.filter((edge) => edge.confidence === "CONFIRMED"
               && (edge.sourceId === nodeId || edge.targetId === nodeId))
               .map((edge) => nodeById.get(edge.sourceId === nodeId ? edge.targetId : edge.sourceId))
-              .filter((owner) => owner && ["HANDLER", "FILTER"].includes(owner.type))
-              .map((owner) => owner.type === "HANDLER" ? controllerFqcn(owner) || owner.id : owner.id);
+              .filter((owner) => owner && [GRAPH_NODE_TYPE.HANDLER, GRAPH_NODE_TYPE.FILTER].includes(owner.type))
+              .map((owner) => owner.type === GRAPH_NODE_TYPE.HANDLER ? controllerFqcn(owner) || owner.id : owner.id);
             scope = Array.from(new Set(owners)).sort().join("|");
           }
           const bucket = subgroups.get(scope) || [];
@@ -2149,11 +2122,11 @@
         return entries.map(([scope, nodeIds]) => {
           const key = JSON.stringify([group.key, scope]);
           const remaining = scope.startsWith('["remaining",');
-          const subgroupLabel = remaining ? (group.type === "SECURITY_DATA" ? "그 외·미확인 사용 주체" : "그 외·미확인 경로")
-            : !scope ? (splitClaim ? "Claim 확인 불가" : group.type === "SECURITY_DATA" ? "사용 주체 확인 불가" : "적용 범위 확인 불가")
+          const subgroupLabel = remaining ? (group.type === GRAPH_NODE_TYPE.SECURITY_DATA ? "그 외·미확인 사용 주체" : "그 외·미확인 경로")
+            : !scope ? (splitClaim ? "Claim 확인 불가" : group.type === GRAPH_NODE_TYPE.SECURITY_DATA ? "사용 주체 확인 불가" : "적용 범위 확인 불가")
               : splitAuthority ? [text(attributes(nodeById.get(nodeIds[0])).requiredAuthority), text(attributes(nodeById.get(nodeIds[0])).authorityOperator)].filter(Boolean).join(" · ")
                 : splitClaim ? `Claim ${scope}`
-                : group.type === "SECURITY_DATA" ? scope.split("|").map((owner) => owner.split(".").pop()).join(" · ")
+                : group.type === GRAPH_NODE_TYPE.SECURITY_DATA ? scope.split("|").map((owner) => owner.split(".").pop()).join(" · ")
                   : `${scope} 경로`;
           return { ...group, id: `display-group:${key}`, key, nodeIds, subgroupLabel };
         });
@@ -2970,10 +2943,16 @@
             .sort((a, b) => Math.abs(a - midY) - Math.abs(b - midY) || a - b);
           let alternate = routeSingleDetour(relation, group.source, target,
             sourcePort, targetPort, traversalSide, group.row, blocked, overlapsOtherGroup);
-          const routeLength = (candidate) => candidate.slice(1).reduce((sum, point, index) => sum
-            + Math.abs(point.x - candidate[index].x) + Math.abs(point.y - candidate[index].y), 0);
           // 외곽 후보는 유효성 확보용으로 먼저 두되 내부 경로보다 비용을 높게 평가
-          let alternateScore = alternate ? routeLength(alternate.points) + ROW_STEP * 2 : Infinity;
+          let alternateScore = alternate ? pathLength(alternate.points) + ROW_STEP * 2 : Infinity;
+          const considerCandidate = (candidate, from, to, sourceSide) => {
+            if (blocked(candidate) || overlapsOtherGroup(candidate)) return;
+            const score = pathLength(candidate) + (sourceSide === traversalSide ? 0 : NODE_WIDTH / 2);
+            if (score < alternateScore) {
+              alternate = { points: candidate, sourcePort: from, targetPort: to };
+              alternateScore = score;
+            }
+          };
           for (const sourceSide of [traversalSide]) {
             for (const targetSide of [-traversalSide]) {
               const from = { ...groupSourcePort,
@@ -2986,15 +2965,7 @@
                 const candidate = [from, { x: fromX, y: from.y }, { x: fromX, y }, { x: toX, y },
                   { x: toX, y: to.y }, to]
                   .filter((point, index, all) => index === 0 || point.x !== all[index - 1].x || point.y !== all[index - 1].y);
-                if (!blocked(candidate) && !overlapsOtherGroup(candidate)) {
-                  const score = candidate.slice(1).reduce((sum, point, index) => sum
-                    + Math.abs(point.x - candidate[index].x) + Math.abs(point.y - candidate[index].y), 0)
-                    + (sourceSide === traversalSide ? 0 : NODE_WIDTH / 2);
-                  if (score < alternateScore) {
-                    alternate = { points: candidate, sourcePort: from, targetPort: to };
-                    alternateScore = score;
-                  }
-                }
+                considerCandidate(candidate, from, to, sourceSide);
               }
             }
           }
@@ -3126,15 +3097,7 @@
                 pointsInGrid.reverse();
                 const candidate = [from, ...pointsInGrid, to].filter((point, index, all) => index === 0
                   || point.x !== all[index - 1].x || point.y !== all[index - 1].y);
-                if (!blocked(candidate) && !overlapsOtherGroup(candidate)) {
-                  const score = candidate.slice(1).reduce((sum, point, index) => sum
-                    + Math.abs(point.x - candidate[index].x) + Math.abs(point.y - candidate[index].y), 0)
-                    + (sourceSide === traversalSide ? 0 : NODE_WIDTH / 2);
-                  if (score < alternateScore) {
-                    alternate = { points: candidate, sourcePort: from, targetPort: to };
-                    alternateScore = score;
-                  }
-                }
+                considerCandidate(candidate, from, to, sourceSide);
                 if (alternateScore <= directDistance + ROW_STEP) break;
                 }
                 if (alternateScore <= directDistance + ROW_STEP) break;
@@ -3524,7 +3487,7 @@
     const entryForNode = (node, kind = node.type) => {
       const semantic = supportDisplaySemantic(node);
       const presentation = blueprintNodePresentation(node);
-      if (node.type === "FILTER") {
+      if (node.type === GRAPH_NODE_TYPE.FILTER) {
         const info = attributes(node).registrationKind === "SERVLET"
           ? servletFilterOrder[node.id] : securityFilterOrder[node.id];
         const status = info && info.status || "UNKNOWN";
@@ -3533,21 +3496,20 @@
           detail: order !== null ? String(order).padStart(2, "0") : "순서 확인 불가",
           orderStatus: status, order };
       }
-      if (node.type === "ENDPOINT") {
+      if (node.type === GRAPH_NODE_TYPE.ENDPOINT) {
         return { kind, key: node.id, nodeIds: [node.id], label: presentation.label, detail: presentation.detail };
       }
-      if (node.type === "HANDLER") {
+      if (node.type === GRAPH_NODE_TYPE.HANDLER) {
         const parts = handlerParts(attributes(node).handler || node.label);
         return { kind, key: node.id, nodeIds: [node.id], label: parts.method || presentation.label, detail: "",
           handlerMethod: parts.method, handlerSignature: parts.signature };
       }
-      if (["AUTHORIZATION", "SECURITY_DATA"].includes(node.type)) {
+      if ([GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA].includes(node.type)) {
         return { kind, key: node.id, nodeIds: [node.id], label: presentation.label, detail: presentation.detail };
       }
       return { kind, key: node.id, nodeIds: [node.id], label: presentation.label,
         detail: presentation.detail || (semantic.detail === "원본 확인 필요" ? "" : semantic.detail) };
     };
-    const rowsById = new Map(rows.map((row) => [row.id, row]));
     const sortNodes = (ids, comparator) => ids.map((id) => nodeById.get(id)).filter(Boolean).sort(comparator);
     const stableNodeOrder = (left, right) => text(left.id).localeCompare(text(right.id));
     const servletByService = new Map();
@@ -3565,19 +3527,19 @@
           - (["CONFIRMED", "REGISTRATION"].includes(rightInfo.status) ? rightInfo.order : Number.POSITIVE_INFINITY)
           || text(left.id).localeCompare(text(right.id));
       });
-      makeCard({ kind: "SERVLET_FILTERS", displayType: "FILTER", areaId: "servlet-filter", laneId: "servlet-filter",
+      makeCard({ kind: "SERVLET_FILTERS", displayType: GRAPH_NODE_TYPE.FILTER, areaId: "servlet-filter", laneId: "servlet-filter",
         key: serviceId, title: "Servlet 필터", subtitle: `${nodes.length}개 등록${nodes.some((node) => servletFilterOrder[node.id]?.status === "REGISTRATION") ? " · FilterMap 등록 순서" : ""}`,
         entries: nodes.map((node) => entryForNode(node)) });
     });
-    const applicationNodes = graph.nodes.filter((node) => node.type === "APPLICATION");
-    applicationNodes.forEach((node) => makeCard({ kind: "APPLICATION_CONTEXT", displayType: "APPLICATION",
+    const applicationNodes = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.APPLICATION);
+    applicationNodes.forEach((node) => makeCard({ kind: "APPLICATION_CONTEXT", displayType: GRAPH_NODE_TYPE.APPLICATION,
       areaId: "servlet-filter", laneId: "servlet-filter", key: node.id,
       title: text(attributes(node).applicationName || attributes(node).applicationClass || node.label) || "Application",
       subtitle: text(node.serviceId), entries: [entryForNode(node)] }));
-    const servletNodes = graph.nodes.filter((node) => node.type === "SERVLET"
+    const servletNodes = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SERVLET
       && !(attributes(node).servletKind === "DISPATCHER" || text(attributes(node).servletClass).endsWith(".DispatcherServlet")
         || text(attributes(node).servletName).toLowerCase() === "dispatcherservlet"));
-    servletNodes.forEach((node) => makeCard({ kind: "SERVLET_ENTRY", displayType: "SERVLET", areaId: "servlet-filter",
+    servletNodes.forEach((node) => makeCard({ kind: "SERVLET_ENTRY", displayType: GRAPH_NODE_TYPE.SERVLET, areaId: "servlet-filter",
       laneId: "servlet-filter", key: node.id, title: text(attributes(node).servletName || node.label),
       subtitle: text(attributes(node).urlPattern), entries: [entryForNode(node)] }));
 
@@ -3586,7 +3548,7 @@
     rows.forEach((row) => {
       const rowId = row.id;
       const chain = row.chainId ? nodeById.get(row.chainId) : null;
-      const rowFilters = row.members.filters.filter((id) => nodeById.get(id)?.type === "FILTER");
+      const rowFilters = row.members.filters.filter((id) => nodeById.get(id)?.type === GRAPH_NODE_TYPE.FILTER);
       if (chain) {
         const confirmed = chainFilterOrderStatus[chain.id] === "CONFIRMED";
         const order = text(attributes(chain).chainOrder);
@@ -3605,7 +3567,7 @@
           if (!confirmed) { entry.orderStatus = "UNKNOWN"; entry.order = null; entry.detail = "Filter 순서 확인 불가"; }
           return entry;
         });
-        makeCard({ kind: "SECURITY_CHAIN", displayType: "SECURITY_CHAIN", areaId: "spring-security",
+        makeCard({ kind: GRAPH_NODE_TYPE.SECURITY_CHAIN, displayType: GRAPH_NODE_TYPE.SECURITY_CHAIN, areaId: "spring-security",
           laneId: "security-chain", rowId, key: chain.id, title: "SecurityFilterChain",
           subtitle: [`순서 ${order || "확인 불가"}`, matcher,
             confirmed ? "Filter 순서 확인" : "Filter 순서 확인 불가"].join(" · "),
@@ -3613,10 +3575,10 @@
       } else if (rowFilters.length) {
         const filterIds = rowFilters.filter((id) => attributes(nodeById.get(id)).registrationKind === "SECURITY")
           .sort((leftId, rightId) => text(leftId).localeCompare(text(rightId)));
-        const unclassifiedFilterIds = rowFilters.filter((id) => !["SECURITY", "SERVLET"]
+        const unclassifiedFilterIds = rowFilters.filter((id) => !["SECURITY", GRAPH_NODE_TYPE.SERVLET]
           .includes(attributes(nodeById.get(id)).registrationKind))
           .sort((leftId, rightId) => text(leftId).localeCompare(text(rightId)));
-        if (filterIds.length) makeCard({ kind: "SECURITY_UNRESOLVED", displayType: "FILTER", areaId: "spring-security",
+        if (filterIds.length) makeCard({ kind: "SECURITY_UNRESOLVED", displayType: GRAPH_NODE_TYPE.FILTER, areaId: "spring-security",
           laneId: "security-chain", rowId, key: rowId, title: "보안 Filter",
           subtitle: "Chain 소속 확인 불가", entries: filterIds.map((id) => {
             const item = entryForNode(nodeById.get(id));
@@ -3625,14 +3587,14 @@
             item.detail = "Chain 소속 및 순서 확인 불가";
             return item;
           }) });
-        if (unclassifiedFilterIds.length) makeCard({ kind: "UNRESOLVED_FILTERS", displayType: "FILTER",
+        if (unclassifiedFilterIds.length) makeCard({ kind: "UNRESOLVED_FILTERS", displayType: GRAPH_NODE_TYPE.FILTER,
           areaId: "spring-security", laneId: "security-chain", rowId, key: rowId,
           title: "미확정 Filter", subtitle: "등록 종류 확인 불가",
           entries: unclassifiedFilterIds.map((id) => ({ ...entryForNode(nodeById.get(id)),
             detail: "등록 종류와 순서 확인 불가", orderStatus: "UNKNOWN", order: null })) });
       }
 
-      const checkTypes = ["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"];
+      const checkTypes = [GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA, GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE];
       checkTypes.forEach((kind) => {
         const entries = (row.securityEntries || []).filter((entry) => entry.type === kind).map((entry) => {
           const nodeIds = entry.nodeIds || [entry.nodeId];
@@ -3641,7 +3603,7 @@
           const originalAttributes = originals.map((node) => attributes(node));
           let label = semantic.primary;
           let detail = semantic.detail;
-          if (kind === "AUTHORIZATION" && originals.length > 1) {
+          if (kind === GRAPH_NODE_TYPE.AUTHORIZATION && originals.length > 1) {
             const authorities = unique(originalAttributes.map((data) => text(data.requiredAuthority)).filter(Boolean));
             if (semantic.key === "URL:AUTHORITY_REQUIRED") {
               label = authorities.length === 1 ? `${authorities[0]} 권한 필요` : "권한 요구";
@@ -3655,7 +3617,7 @@
               conditions.length === 1 ? `조건 ${conditions[0]}` : conditions.length > 1 ? `조건 ${conditions.length}종` : "",
               orders.length ? `정책 순서 ${orders.join(", ")}` : ""]
               .filter(Boolean).join(" · ");
-          } else if (kind === "SECURITY_DATA" && originals.length > 1) {
+          } else if (kind === GRAPH_NODE_TYPE.SECURITY_DATA && originals.length > 1) {
             const semantics = originals.map((node) => supportDisplaySemantic(node));
             const labels = unique(semantics.map((item) => item.primary));
             if (labels.length > 1) {
@@ -3665,7 +3627,7 @@
             } else {
               detail = [entry.subgroupLabel, `관련 정보 ${originals.length}건`].filter(Boolean).join(" · ");
             }
-          } else if (kind === "BUSINESS_SECURITY_STATE" && originals.length === 1) {
+          } else if (kind === GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE && originals.length === 1) {
             const data = originalAttributes[0];
             const stateName = text(data.stateName).trim();
             const stateAction = text(data.stateAction).trim().toUpperCase();
@@ -3674,7 +3636,7 @@
             const declaringMethod = [method.owner, method.method].filter(Boolean).join(" · ");
             if (stateName || stateAction) label = [actionLabel, stateName].filter(Boolean).join(" · ");
             if (declaringMethod) detail = declaringMethod;
-          } else if (originals.length === 1 && !["AUTHORIZATION", "SECURITY_DATA"].includes(kind)) {
+          } else if (originals.length === 1 && ![GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA].includes(kind)) {
             label = text(originals[0].label) || semantic.primary;
           }
           return { kind, key: entry.key || entry.id || nodeIds.join("|"), nodeIds, label, detail,
@@ -3703,7 +3665,7 @@
           const rightKey = `${text(attributes(right).httpMethod)} ${text(attributes(right).path)}`;
           return leftKey.localeCompare(rightKey) || stableNodeOrder(left, right);
         }).map((node) => entryForNode(node));
-        const card = makeCard({ kind: "API_MAPPING", displayType: "ENDPOINT", areaId: "api-mapping",
+        const card = makeCard({ kind: "API_MAPPING", displayType: GRAPH_NODE_TYPE.ENDPOINT, areaId: "api-mapping",
           laneId: "endpoint", rowId, key, title: compactClassName(fqcn) || "매핑 확인 불가",
           subtitle: "", entries });
         endpointGroupByRow.set(rowNodeKey(rowId, key), card);
@@ -3755,7 +3717,7 @@
         });
         const group = controllerGroups.find((candidate) => candidate.layoutGroupId === rowId
           && candidate.handlerIds.some((id) => nodes.some((node) => node.id === id)));
-        const card = makeCard({ kind: "CONTROLLER_HANDLER", displayType: "HANDLER", areaId: "controller-handler",
+        const card = makeCard({ kind: "CONTROLLER_HANDLER", displayType: GRAPH_NODE_TYPE.HANDLER, areaId: "controller-handler",
           laneId: "handler", rowId, key, title: compactClassName(fqcn) || "Controller 확인 불가",
           subtitle: "", entries, groupId: group && group.id });
         handlerGroupByRow.set(rowNodeKey(rowId, key), card);
@@ -3764,14 +3726,14 @@
 
     const laneById = new Map(lanes.map((lane) => [lane.id, lane]));
     const cardHeight = (card) => {
-      const headerHeight = card.kind === "SECURITY_CHAIN" ? OVERVIEW_CHAIN_HEADER_HEIGHT : OVERVIEW_HEADER_HEIGHT;
+      const headerHeight = card.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN ? OVERVIEW_CHAIN_HEADER_HEIGHT : OVERVIEW_HEADER_HEIGHT;
       const width = laneById.get(card.laneId)?.cardWidth || OVERVIEW_CARD_WIDTHS[card.kind] || OVERVIEW_CARD_WIDTHS.CONTEXT;
       return blueprintCardGeometry(card.items, { x: 0, y: 0, width, headerHeight }).bounds.height;
     };
     const setCardGeometry = (card, x, y) => {
       const lane = laneById.get(card.laneId);
       const width = lane && lane.cardWidth || OVERVIEW_CARD_WIDTHS[card.kind] || OVERVIEW_CARD_WIDTHS.CONTEXT;
-      const headerHeight = card.kind === "SECURITY_CHAIN" ? OVERVIEW_CHAIN_HEADER_HEIGHT : OVERVIEW_HEADER_HEIGHT;
+      const headerHeight = card.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN ? OVERVIEW_CHAIN_HEADER_HEIGHT : OVERVIEW_HEADER_HEIGHT;
       const geometry = blueprintCardGeometry(card.items, { x, y, width, headerHeight });
       Object.assign(card, geometry);
       card.position = { x, y, width, height: card.bounds.height };
@@ -3783,9 +3745,9 @@
     let cursorY = TOP_PADDING + 24;
     rows.forEach((row) => {
       const rowCards = cards.filter((card) => card.rowId === row.id);
-      const security = rowCards.filter((card) => ["SECURITY_CHAIN", "SECURITY_UNRESOLVED", "UNRESOLVED_FILTERS"].includes(card.kind));
-      const checks = rowCards.filter((card) => ["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA",
-        "BUSINESS_SECURITY_STATE"].includes(card.kind));
+      const security = rowCards.filter((card) => [GRAPH_NODE_TYPE.SECURITY_CHAIN, "SECURITY_UNRESOLVED", "UNRESOLVED_FILTERS"].includes(card.kind));
+      const checks = rowCards.filter((card) => [GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA,
+        GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(card.kind));
       const apiCards = rowCards.filter((card) => card.kind === "API_MAPPING");
       const handlerCards = rowCards.filter((card) => card.kind === "CONTROLLER_HANDLER");
       const pairedKeys = unique(apiCards.map((card) => card.key).filter((key) => !key.startsWith("unresolved:")
@@ -3870,7 +3832,7 @@
         setCardGeometry(card, lane.x, belowFilters + index * (cardHeight(card) + OVERVIEW_ROW_GAP));
       });
 
-    const chainCardByRow = new Map(cards.filter((card) => card.kind === "SECURITY_CHAIN").map((card) => [card.rowId, card]));
+    const chainCardByRow = new Map(cards.filter((card) => card.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN).map((card) => [card.rowId, card]));
     rows.forEach((row) => {
       const chainCard = chainCardByRow.get(row.id);
       if (!chainCard) return;
@@ -3878,7 +3840,7 @@
       row.bounds = { ...chainCard.bounds };
     });
     cards.forEach((card) => {
-      const headerHeight = card.kind === "SECURITY_CHAIN" ? OVERVIEW_CHAIN_HEADER_HEIGHT : OVERVIEW_HEADER_HEIGHT;
+      const headerHeight = card.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN ? OVERVIEW_CHAIN_HEADER_HEIGHT : OVERVIEW_HEADER_HEIGHT;
       Object.assign(card, blueprintCardGeometry(card.items, { x: card.bounds.x, y: card.bounds.y,
         width: card.bounds.width, headerHeight }));
       card.position = { x: card.bounds.x, y: card.bounds.y, width: card.bounds.width, height: card.bounds.height };
@@ -3897,7 +3859,7 @@
     const value = text(kind).toUpperCase();
     if (value === "APPLICATION_CONTEXT" || value === "WEB_SERVER" || value.startsWith("TOMCAT_")) return "host";
     if (value === "DISPATCHER_SERVLET") return "mvc";
-    if (value.startsWith("SERVLET")) return "servlet";
+    if (value.startsWith(GRAPH_NODE_TYPE.SERVLET)) return "servlet";
     if (value.startsWith("SECURITY_") || value === "FILTER_CHAIN_PROXY" || value === "REQUEST_MATCHER"
       || value.startsWith("AUTHENTICATION_") || value.endsWith("_REPOSITORY") || value === "REQUEST_CACHE") return "security";
     if (value.startsWith("HANDLER_") || value === "ARGUMENT_RESOLVER" || value === "MESSAGE_CONVERTER"
@@ -3933,7 +3895,7 @@
     const components = architecture.components.filter((item) => item && item.id && runtimeArea(item.kind));
     const componentById = new Map(components.map((item) => [item.id, item]));
     const graphNodeIds = new Set((graph.nodes || []).map((node) => node.id));
-    const endpoint = endpointId && (graph.nodes || []).find((node) => node.id === endpointId && node.type === "ENDPOINT");
+    const endpoint = endpointId && (graph.nodes || []).find((node) => node.id === endpointId && node.type === GRAPH_NODE_TYPE.ENDPOINT);
     if (endpointId && !endpoint) return null;
     const included = new Set();
     const applicationContexts = components.filter((item) => item.kind === "APPLICATION_CONTEXT");
@@ -3944,24 +3906,27 @@
 
     // 실제 상위 객체와 확인된 소유 관계를 따라 선택 API의 환경 범위만 확장
     const relationships = Array.isArray(architecture.relationships) ? architecture.relationships : [];
-    let changed = true;
-    while (changed) {
-      changed = false;
-      components.forEach((component) => {
-        if (!included.has(component.id)) return;
-        if (component.parentId && componentById.has(component.parentId) && !included.has(component.parentId)) {
-          included.add(component.parentId);
-          changed = true;
-        }
-      });
-      relationships.filter((relation) => relation && relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED")
-        .forEach((relation) => {
-          if (included.has(relation.targetId) && componentById.has(relation.sourceId) && !included.has(relation.sourceId)) {
-            included.add(relation.sourceId);
+    const includeAncestors = () => {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        components.forEach((component) => {
+          if (!included.has(component.id)) return;
+          if (component.parentId && componentById.has(component.parentId) && !included.has(component.parentId)) {
+            included.add(component.parentId);
             changed = true;
           }
         });
-    }
+        relationships.filter((relation) => relation && relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED")
+          .forEach((relation) => {
+            if (included.has(relation.targetId) && componentById.has(relation.sourceId) && !included.has(relation.sourceId)) {
+              included.add(relation.sourceId);
+              changed = true;
+            }
+          });
+      }
+    };
+    includeAncestors();
 
     const selectedMvc = components.some((item) => included.has(item.id) && runtimeArea(item.kind) === "mvc")
       || ["PRESENT", "PARTIAL"].includes(coverageFor("MVC"));
@@ -3971,7 +3936,7 @@
       components.filter((item) => runtimeArea(item.kind) === "mvc" && contextIds.has(item.contextId)
         && ["HANDLER_ADAPTER", "ARGUMENT_RESOLVER", "MESSAGE_CONVERTER", "MVC_INTERCEPTOR", "EXCEPTION_RESOLVER"].includes(item.kind))
         .forEach((item) => included.add(item.id));
-      changed = true;
+      let changed = true;
       while (changed) {
         changed = false;
         components.forEach((component) => {
@@ -3991,7 +3956,7 @@
         if (candidates.length === 1) included.add(candidates[0].id);
       });
       if (selectedMvc) {
-        components.filter((item) => ["SERVLET", "DISPATCHER_SERVLET", "SERVLET_REGISTRATION"].includes(item.kind)
+        components.filter((item) => [GRAPH_NODE_TYPE.SERVLET, "DISPATCHER_SERVLET", "SERVLET_REGISTRATION"].includes(item.kind)
           && item.contextId === contextId).forEach((item) => included.add(item.id));
       }
     });
@@ -4007,25 +3972,8 @@
     components.filter((item) => item.kind === "TOMCAT_FILTER_MAPPING" && servletContextIds.has(item.contextId)
       && (servletContextComponentIds.has(item.parentId) || tomcatContextComponentIds.has(item.parentId)))
       .forEach((item) => included.add(item.id));
-    changed = true;
-    while (changed) {
-      changed = false;
-      components.forEach((component) => {
-        if (!included.has(component.id)) return;
-        if (component.parentId && componentById.has(component.parentId) && !included.has(component.parentId)) {
-          included.add(component.parentId);
-          changed = true;
-        }
-      });
-      relationships.filter((relation) => relation && relation.kind === "CONTAINS" && relation.confidence === "CONFIRMED")
-        .forEach((relation) => {
-          if (included.has(relation.targetId) && componentById.has(relation.sourceId) && !included.has(relation.sourceId)) {
-            included.add(relation.sourceId);
-            changed = true;
-          }
-        });
-    }
-    changed = true;
+    includeAncestors();
+    let changed = true;
     while (changed) {
       changed = false;
       components.forEach((component) => {
@@ -4055,7 +4003,7 @@
     scoped.forEach((item) => grouped.get(runtimeArea(item.kind)).push(item));
     const typeOrder = new Map(["APPLICATION_CONTEXT", "WEB_SERVER", "TOMCAT_SERVER", "TOMCAT_SERVICE",
       "TOMCAT_CONNECTOR", "TOMCAT_ENGINE", "TOMCAT_HOST", "TOMCAT_CONTEXT", "TOMCAT_WRAPPER",
-      "SERVLET_CONTEXT", "SERVLET", "DISPATCHER_SERVLET", "SERVLET_REGISTRATION", "SERVLET_FILTER_REGISTRATION",
+      "SERVLET_CONTEXT", GRAPH_NODE_TYPE.SERVLET, "DISPATCHER_SERVLET", "SERVLET_REGISTRATION", "SERVLET_FILTER_REGISTRATION",
       "FILTER_CHAIN_PROXY", "SECURITY_FILTER_CHAIN",
       "REQUEST_MATCHER", "SECURITY_FILTER", "AUTHENTICATION_MANAGER", "AUTHENTICATION_PROVIDER",
       "SECURITY_CONTEXT_REPOSITORY", "CSRF_TOKEN_REPOSITORY", "REQUEST_CACHE", "HANDLER_MAPPING",
@@ -4086,7 +4034,7 @@
     [
       { id: "host", title: environment.serverKind && environment.serverKind !== "UNKNOWN"
         ? `${text(environment.serverKind).toUpperCase()} / WAS`
-        : webType === "SERVLET" ? "SERVLET APPLICATION" : "APPLICATION RUNTIME" },
+        : webType === GRAPH_NODE_TYPE.SERVLET ? "SERVLET APPLICATION" : "APPLICATION RUNTIME" },
       { id: "servlet", title: "SERVLET CONTAINER" },
       { id: "security", title: "SPRING SECURITY" },
       { id: "mvc", title: "SPRING MVC" }
@@ -4164,9 +4112,9 @@
       title: hostGroup.title, bounds: itemBounds(16, 24, right - 16, bottom - 24), coverage: coverageFor("WEB_SERVER"),
       componentIds: hostGroup.items.map((item) => item.id) });
     if (servletGroup) regions.push({ id: "runtime-region:servlet", parentId: hostGroup ? "runtime-region:host" : null,
-      kind: "SERVLET", title: servletGroup.title,
+      kind: GRAPH_NODE_TYPE.SERVLET, title: servletGroup.title,
       bounds: itemBounds(servletGroup.x - 8, servletGroup.y - 8, right - servletGroup.x + 8, bottom - servletGroup.y + 8),
-      coverage: coverageFor("SERVLET"), componentIds: servletGroup.items.map((item) => item.id) });
+      coverage: coverageFor(GRAPH_NODE_TYPE.SERVLET), componentIds: servletGroup.items.map((item) => item.id) });
     ["security", "mvc"].forEach((id) => {
       const group = groups.find((item) => item.id === id);
       if (!group) return;
@@ -4201,7 +4149,7 @@
       servletFilterExecution,
       runtimeRelationships: relationships.filter((relation) => included.has(relation.sourceId) && included.has(relation.targetId)),
       bounds: { left: 16, top: 24, right, bottom, width: right, height: bottom },
-      showServletLearning: coverageFor("SERVLET") !== "ABSENT",
+      showServletLearning: coverageFor(GRAPH_NODE_TYPE.SERVLET) !== "ABSENT",
       showSecurityLearning: coverageFor("SECURITY") !== "ABSENT",
       showMvcLearning: coverageFor("MVC") !== "ABSENT"
     };
@@ -4216,7 +4164,7 @@
     const label = text(item.label);
     const limit = Math.max(12, Math.floor((width - 100) / 9));
     item.labelLines = [];
-    if (item.kind === "ENDPOINT" && label.length > limit) {
+    if (item.kind === GRAPH_NODE_TYPE.ENDPOINT && label.length > limit) {
       let remaining = label;
       while (remaining.length > limit) {
         const slash = remaining.lastIndexOf("/", limit);
@@ -4258,12 +4206,12 @@
     const endpointId = graph.detailEndpointId;
     const chain = graph.nodes.find((node) => node.id === chainId);
     if (!endpointId || !chain) return null;
-    const handlers = graph.edges.filter((edge) => edge.type === "FLOWS_TO" && edge.confidence === "CONFIRMED"
+    const handlers = graph.edges.filter((edge) => edge.type === GRAPH_EDGE_TYPE.FLOWS_TO && edge.confidence === "CONFIRMED"
       && edge.sourceId === endpointId).map((edge) => edge.targetId);
     const subjects = new Set([endpointId, ...handlers]);
-    const ids = new Set(graph.edges.filter((edge) => edge.type === "SECURED_BY" && edge.confidence === "CONFIRMED"
+    const ids = new Set(graph.edges.filter((edge) => edge.type === GRAPH_EDGE_TYPE.SECURED_BY && edge.confidence === "CONFIRMED"
       && subjects.has(edge.sourceId)).map((edge) => edge.targetId));
-    const policies = graph.nodes.filter((node) => ids.has(node.id) && node.type === "AUTHORIZATION"
+    const policies = graph.nodes.filter((node) => ids.has(node.id) && node.type === GRAPH_NODE_TYPE.AUTHORIZATION
       && attributes(node).policySource === "URL" && text(attributes(node).chainKey)
       && text(attributes(node).chainKey) === text(attributes(chain).chainKey));
     return policies.length === 1 ? policies[0] : null;
@@ -4280,10 +4228,10 @@
       AUTHORIZATION: "인가 정책", SECURITY_DATA: "보안 정보", BUSINESS_SECURITY_STATE: "업무 보안 상태"
     };
     const areaForNode = (node) => {
-      if (node.type === "APPLICATION") return "host";
-      if (node.type === "SERVLET" || node.type === "FILTER" && attributes(node).registrationKind === "SERVLET") return "servlet";
-      if (["FILTER", "SECURITY_CHAIN", "AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA",
-        "BUSINESS_SECURITY_STATE"].includes(node.type)) return "security";
+      if (node.type === GRAPH_NODE_TYPE.APPLICATION) return "host";
+      if (node.type === GRAPH_NODE_TYPE.SERVLET || node.type === GRAPH_NODE_TYPE.FILTER && attributes(node).registrationKind === "SERVLET") return "servlet";
+      if ([GRAPH_NODE_TYPE.FILTER, GRAPH_NODE_TYPE.SECURITY_CHAIN, GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA,
+        GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(node.type)) return "security";
       return "mvc";
     };
     const runtimeByGraphNode = new Map();
@@ -4391,15 +4339,15 @@
       members.forEach((node) => assignedNodeIds.add(node.id));
       graphNodeGroups.push({ id, title, kind, areaId, nodes: members, ...filterOrder });
     };
-    graph.nodes.filter((node) => node.type === "SECURITY_CHAIN").forEach((chain) => {
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN).forEach((chain) => {
       const order = flowIndex && typeof flowIndex.securityFiltersForChain === "function"
         ? flowIndex.securityFiltersForChain(chain.id) : { filters: [], orderStatus: "UNKNOWN", orderInfo: {} };
       addGraphGroup(`detail-card:security-chain:${chain.id}`, "보안 필터 체인",
-        "SECURITY_CHAIN", "security", [chain, ...(order.filters || [])], {
+        GRAPH_NODE_TYPE.SECURITY_CHAIN, "security", [chain, ...(order.filters || [])], {
           filterOrderStatus: order.orderStatus || "UNKNOWN", filterOrderInfo: order.orderInfo || {}
         });
     });
-    graph.nodes.filter((node) => node.type === "SERVLET").forEach((servlet) => {
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SERVLET).forEach((servlet) => {
       const order = flowIndex && typeof flowIndex.servletFiltersForServlet === "function"
         ? flowIndex.servletFiltersForServlet(servlet.id) : { filters: [], orderStatus: "UNKNOWN", orderInfo: {} };
       if (!order.filters || !order.filters.length) return;
@@ -4420,10 +4368,10 @@
       const linkedRuntime = runtimeByGraphNode.get(node.id) || [];
       const presentation = blueprintNodePresentation(node);
       const label = presentation.label;
-      const detail = node.type === "SECURITY_CHAIN" ? chainSummary(node)
-        : node.type === "ENDPOINT" ? handlerDisplayName(attributes(node).handler)
-          : ["AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"].includes(node.type) ? presentation.detail
-            : node.type === "HANDLER" ? presentation.detail
+      const detail = node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN ? chainSummary(node)
+        : node.type === GRAPH_NODE_TYPE.ENDPOINT ? handlerDisplayName(attributes(node).handler)
+          : [GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA, GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(node.type) ? presentation.detail
+            : node.type === GRAPH_NODE_TYPE.HANDLER ? presentation.detail
         : linkedRuntime.map((component) => component.beanName || handlerDisplayName(component.className)
           || runtimeKindTitle(component.kind)).filter(Boolean).join(" · ")
           || presentation.detail
@@ -4438,8 +4386,8 @@
         projectionNodeIds: []
       };
       graphNodeGroups.push({ id: `detail-card:graph:${node.id}`, title: typeTitle[node.type] || node.type,
-        kind: node.type === "ENDPOINT" ? "API_MAPPING" : node.type === "HANDLER" ? "CONTROLLER_HANDLER" : node.type,
-        areaId: node.type === "SERVLET" && (text(attributes(node).servletClass).endsWith("DispatcherServlet")
+        kind: node.type === GRAPH_NODE_TYPE.ENDPOINT ? "API_MAPPING" : node.type === GRAPH_NODE_TYPE.HANDLER ? "CONTROLLER_HANDLER" : node.type,
+        areaId: node.type === GRAPH_NODE_TYPE.SERVLET && (text(attributes(node).servletClass).endsWith("DispatcherServlet")
           || linkedRuntime.some((component) => text(component.className).endsWith("DispatcherServlet")))
           ? "mvc" : areaForNode(node),
         nodes: [node], items: [item] });
@@ -4453,10 +4401,10 @@
         const linkedRuntime = runtimeByGraphNode.get(node.id) || [];
         const presentation = blueprintNodePresentation(node);
         const label = presentation.label;
-        const detail = node.type === "SECURITY_CHAIN" ? chainSummary(node)
-          : node.type === "ENDPOINT" ? handlerDisplayName(attributes(node).handler)
-            : ["AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"].includes(node.type) ? presentation.detail
-              : node.type === "HANDLER" ? presentation.detail
+        const detail = node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN ? chainSummary(node)
+          : node.type === GRAPH_NODE_TYPE.ENDPOINT ? handlerDisplayName(attributes(node).handler)
+            : [GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA, GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(node.type) ? presentation.detail
+              : node.type === GRAPH_NODE_TYPE.HANDLER ? presentation.detail
                 : linkedRuntime.map((component) => component.beanName || runtimeKindTitle(component.kind)).filter(Boolean).join(" · ")
                 || presentation.detail
                 || text(attributes(node).requiredAuthority || attributes(node).stateName || attributes(node).policyKind);
@@ -4470,7 +4418,7 @@
         };
       });
       items.forEach((item) => {
-        if (item.kind !== "FILTER") return;
+        if (item.kind !== GRAPH_NODE_TYPE.FILTER) return;
         const nodeId = (item.originalNodeIds || [])[0];
         const orderInfo = group.filterOrderInfo && group.filterOrderInfo[nodeId];
         const runtimeMatches = executionByGraphNodeId.get(nodeId) || [];
@@ -4580,7 +4528,7 @@
         key: `mvc:adapter:${component.id}`, title: "핸들러 어댑터", kind: "HANDLER_ADAPTER", areaId: "mvc"
       };
       if (["AUTHENTICATION_MANAGER", "AUTHENTICATION_PROVIDER"].includes(component.kind)) return {
-        key: `security:authentication:${component.contextId}`, title: "인증 처리", kind: "AUTHENTICATION", areaId: "security"
+        key: `security:authentication:${component.contextId}`, title: "인증 처리", kind: GRAPH_NODE_TYPE.AUTHENTICATION, areaId: "security"
       };
       const areaId = runtimeArea(component.kind) || "mvc";
       const title = runtimeKindTitle(component.kind);
@@ -4770,8 +4718,8 @@
       ? selectedUrlPolicy(graph, selectedChain.chain.id) : null;
     const stageForCard = (card) => {
       const confirmedFilterFlow = card.items.length > 0
-        && card.items.filter((item) => ["FILTER", "SERVLET_FILTER_REGISTRATION"].includes(item.kind)).length > 0
-        && card.items.filter((item) => ["FILTER", "SERVLET_FILTER_REGISTRATION"].includes(item.kind))
+        && card.items.filter((item) => [GRAPH_NODE_TYPE.FILTER, "SERVLET_FILTER_REGISTRATION"].includes(item.kind)).length > 0
+        && card.items.filter((item) => [GRAPH_NODE_TYPE.FILTER, "SERVLET_FILTER_REGISTRATION"].includes(item.kind))
           .every((item) => item.executionOrderStatus === "CONFIRMED");
       if (card.id === "detail-card:learning:request-context") return { area: "entry", rank: 0 };
       if (card.id === "detail-card:learning:servlet-container") return { area: "servlet", rank: 0 };
@@ -4782,7 +4730,7 @@
         if (card.kind === "RUNTIME_SERVLET" && card.items.some((item) =>
           (item.projectionNodeIds || []).includes("education-servlet-container"))) return { area: "servlet", rank: 0 };
         if (card.kind === "SERVLET_FILTERS" && confirmedFilterFlow
-          || card.kind === "FILTER" && confirmedFilterFlow || card.kind === "SERVLET") {
+          || card.kind === GRAPH_NODE_TYPE.FILTER && confirmedFilterFlow || card.kind === GRAPH_NODE_TYPE.SERVLET) {
           return { area: "servlet", rank: 2 };
         }
         return null;
@@ -4790,7 +4738,7 @@
       if (card.areaId === "security") {
         if (card.id === "detail-card:learning:security-delegation") return { area: "security", rank: 0 };
         if (card.kind === "RUNTIME_FILTER_CHAIN_PROXY") return { area: "security", rank: 1 };
-        if (card.kind === "SECURITY_CHAIN" || card.kind === "RUNTIME_SECURITY_FILTER_CHAIN") {
+        if (card.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN || card.kind === "RUNTIME_SECURITY_FILTER_CHAIN") {
           return { area: "security", rank: 2 };
         }
         if (card.kind === "SECURITY_FILTERS" && confirmedFilterFlow) return { area: "security", rank: 3 };
@@ -4800,7 +4748,7 @@
       if (card.areaId === "mvc") {
         if (card.id === "detail-card:learning:http-response") return { area: "mvc", rank: 7 };
         if (card.kind === "SERVLET_FILTERS_AFTER" || card.id === "detail-card:learning:servlet-continue") return { area: "mvc", rank: 0 };
-        if (card.kind === "RUNTIME_SERVLET_ENTRY" || card.kind === "SERVLET") return { area: "mvc", rank: 1 };
+        if (card.kind === "RUNTIME_SERVLET_ENTRY" || card.kind === GRAPH_NODE_TYPE.SERVLET) return { area: "mvc", rank: 1 };
         if (card.id === "detail-card:learning:mvc-mapping" || card.kind === "HANDLER_MAPPING") {
           return { area: "mvc", rank: 2 };
         }
@@ -4829,8 +4777,8 @@
       else sideByArea.get(card.areaId)?.push(card);
     });
     const mappedNodeOrder = new Map();
-    const mappedEndpoints = graph.edges.filter((edge) => edge.type === "FLOWS_TO" && edge.confidence === "CONFIRMED"
-      && nodeById.get(edge.sourceId)?.type === "ENDPOINT" && nodeById.get(edge.targetId)?.type === "HANDLER")
+    const mappedEndpoints = graph.edges.filter((edge) => edge.type === GRAPH_EDGE_TYPE.FLOWS_TO && edge.confidence === "CONFIRMED"
+      && nodeById.get(edge.sourceId)?.type === GRAPH_NODE_TYPE.ENDPOINT && nodeById.get(edge.targetId)?.type === GRAPH_NODE_TYPE.HANDLER)
       .sort((left, right) => text(left.sourceId).localeCompare(text(right.sourceId)));
     mappedEndpoints.forEach((edge, index) => {
       mappedNodeOrder.set(edge.sourceId, index);
@@ -4887,7 +4835,6 @@
       position: card.position || { x: card.bounds.x, y: card.bounds.y, width: card.bounds.width, height: card.bounds.height },
       width: card.bounds.width, height: card.bounds.height, bounds: card.bounds,
       areaId: card.areaId, composite: card }));
-    const instanceById = new Map(instances.map((instance) => [instance.id, instance]));
     const ports = [];
     const portByKey = new Map();
     const ensurePort = (item, card, side, channel, direction) => {
@@ -5001,14 +4948,14 @@
       }
       const source = nodeById.get(edge.sourceId);
       const target = nodeById.get(edge.targetId);
-      const mapping = edge.type === "FLOWS_TO" && source.type === "ENDPOINT" && target.type === "HANDLER";
+      const mapping = edge.type === GRAPH_EDGE_TYPE.FLOWS_TO && source.type === GRAPH_NODE_TYPE.ENDPOINT && target.type === GRAPH_NODE_TYPE.HANDLER;
       addRelation({ id: `detail-edge:${edge.id}`, role: mapping ? "API_MAPPING" : "ANALYSIS_REFERENCE",
         type: edge.type, sourceCard, targetCard, sourceItem: itemByNodeId.get(edge.sourceId), targetItem: itemByNodeId.get(edge.targetId),
         originalEdgeIds: [edge.id], originalDirections: [{ edgeId: edge.id, sourceId: edge.sourceId, targetId: edge.targetId }],
         evidenceIds: edge.evidenceIds || [], relatedNodeIds: [edge.sourceId, edge.targetId],
         provenance: [{ kind: "GRAPH_EDGE", id: edge.id }],
-        referenceOnly: edge.type === "MATCHED_BY" && edge.confidence === "CONFIRMED"
-          && source.type === "ENDPOINT" && target.type === "SECURITY_CHAIN",
+        referenceOnly: edge.type === GRAPH_EDGE_TYPE.MATCHED_BY && edge.confidence === "CONFIRMED"
+          && source.type === GRAPH_NODE_TYPE.ENDPOINT && target.type === GRAPH_NODE_TYPE.SECURITY_CHAIN,
         presentationKind: mapping ? "CONFIRMED_API_MAPPING" : "GRAPH_RELATION" });
     });
     projectionEdges.forEach((edge) => {
@@ -5022,7 +4969,7 @@
         || itemByRuntimeId.get(edge.targetId);
       if (!sourceCard || !targetCard) return;
       const matchedMembership = edge.projectionKind === "security-filter-order" && edge.orderIndex === 0
-        ? relations.find((relation) => relation.type === "FILTERED_BY"
+        ? relations.find((relation) => relation.type === GRAPH_EDGE_TYPE.FILTERED_BY
           && relation.originalDirections.some((direction) => direction.sourceId === edge.sourceId
             && direction.targetId === edge.targetId)) : null;
       if (matchedMembership) {
@@ -5059,7 +5006,7 @@
         && targetComponent?.kind === "HANDLER_METHOD";
       const configurationReference = ["CONTAINS", "CONFIGURES", "REGISTERS", "REGISTERED_IN"].includes(runtimeRelation.kind);
       addRelation({ id: `detail-runtime:${runtimeRelation.id}`, role: mapping ? "API_MAPPING" : "RUNTIME_REFERENCE",
-        type: mapping ? "FLOWS_TO" : runtimeRelation.kind,
+        type: mapping ? GRAPH_EDGE_TYPE.FLOWS_TO : runtimeRelation.kind,
         sourceCard, targetCard, sourceItem, targetItem, runtimeSourceId: runtimeRelation.sourceId,
         runtimeTargetId: runtimeRelation.targetId, runtimeRelationshipIds: [runtimeRelation.id],
         runtimeComponentIds: [runtimeRelation.sourceId, runtimeRelation.targetId],
@@ -5077,7 +5024,7 @@
     });
     const timelineTransitions = cards.flatMap((card) => {
       const cardItems = (card.items || []).filter((item) => !item.isHeader);
-      const orderedItems = cardItems.filter((item) => ((item.kind === "FILTER"
+      const orderedItems = cardItems.filter((item) => ((item.kind === GRAPH_NODE_TYPE.FILTER
         || item.kind === "SERVLET_FILTER_REGISTRATION") && item.orderStatus === "CONFIRMED")
         && Number.isInteger(Number(item.order)) && Number(item.order) > 0);
       return orderedItems.flatMap((item, index) => {
@@ -5331,11 +5278,11 @@
     const endpointHandlers = confirmedEndpointHandlers(graph, flowIndex);
     const positions = {};
     const elkPositions = elkLayout && elkLayout.positions ? elkLayout.positions : {};
-    const endpoints = graph.nodes.filter((node) => node.type === "ENDPOINT");
-    const handlers = graph.nodes.filter((node) => node.type === "HANDLER");
-    const supportNodes = graph.nodes.filter((node) => ["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA",
-      "BUSINESS_SECURITY_STATE"].includes(node.type));
-    const chains = graph.nodes.filter((node) => node.type === "SECURITY_CHAIN")
+    const endpoints = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT);
+    const handlers = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.HANDLER);
+    const supportNodes = graph.nodes.filter((node) => [GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA,
+      GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE].includes(node.type));
+    const chains = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN)
       .sort((left, right) => {
         const leftOrder = chainOrder(left);
         const rightOrder = chainOrder(right);
@@ -5344,11 +5291,11 @@
         if (leftOrder === null && rightOrder !== null) return 1;
         return text(left.id).localeCompare(text(right.id));
       });
-    const securityFilters = graph.nodes.filter((node) => node.type === "FILTER"
+    const securityFilters = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER
       && attributes(node).registrationKind === "SECURITY");
-    const servletFilters = graph.nodes.filter((node) => node.type === "FILTER"
+    const servletFilters = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER
       && attributes(node).registrationKind === "SERVLET");
-    const dispatcherServlets = graph.nodes.filter((node) => node.type === "SERVLET");
+    const dispatcherServlets = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SERVLET);
     const servletRegistration = dispatcherServlets.length === 1 && flowIndex
       && typeof flowIndex.servletFiltersForServlet === "function"
       ? flowIndex.servletFiltersForServlet(dispatcherServlets[0].id)
@@ -5451,15 +5398,15 @@
       : buildHiddenConceptualGroups(graph, chains, filtersByChain, endpoints, handlers, supportNodes,
         endpointChains, endpointHandlers, filterOrderByNode);
     const hiddenGroups = hiddenGroupPlan.rows;
-    const applications = graph.nodes.filter((node) => node.type === "APPLICATION");
+    const applications = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.APPLICATION);
     const maxSecurityFilters = Math.max(1, securityFilters.length,
       ...chains.map((chain) => orderedChainItems(chain).length));
-    const confirmedHandlerMappings = graph.edges.filter((edge) => edge.type === "FLOWS_TO"
-      && edge.confidence === "CONFIRMED" && nodeById.get(edge.sourceId)?.type === "ENDPOINT"
-      && nodeById.get(edge.targetId)?.type === "HANDLER").length;
+    const confirmedHandlerMappings = graph.edges.filter((edge) => edge.type === GRAPH_EDGE_TYPE.FLOWS_TO
+      && edge.confidence === "CONFIRMED" && nodeById.get(edge.sourceId)?.type === GRAPH_NODE_TYPE.ENDPOINT
+      && nodeById.get(edge.targetId)?.type === GRAPH_NODE_TYPE.HANDLER).length;
     const endpointSecurityReferences = graph.edges.filter((edge) => edge.confidence === "CONFIRMED"
       && SUPPORT_EDGE_TYPES.has(edge.type)
-      && [edge.sourceId, edge.targetId].some((id) => nodeById.get(id)?.type === "HANDLER")).length;
+      && [edge.sourceId, edge.targetId].some((id) => nodeById.get(id)?.type === GRAPH_NODE_TYPE.HANDLER)).length;
     const laneDefinitions = createLaneDefinitions({
       servletFilterCount: servletFilters.length,
       maxSecurityFilters,
@@ -5647,7 +5594,7 @@
         securityFilterOrder[filter.id] = securityFilterOrder[filter.id]
           || { status: "UNKNOWN", order: null, source: "NONE" };
       });
-    graph.nodes.filter((node) => node.type === "FILTER" && !positions[node.id])
+    graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER && !positions[node.id])
       .sort((left, right) => text(left.id).localeCompare(text(right.id)))
       .forEach((filter, index) => {
         positions[filter.id] = filterPosition(filterLane, index, chainCursorY);
@@ -5744,9 +5691,9 @@
     if (detailPresentation) {
       const ownerByNode = new Map();
       controllerGroups.forEach((group) => group.handlerIds.forEach((id) => ownerByNode.set(id, new Set([group.id]))));
-      graph.nodes.filter((node) => node.type === "FILTER" || node.type === "SECURITY_CHAIN")
+      graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER || node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN)
         .forEach((node) => ownerByNode.set(node.id, new Set([node.id])));
-      const detailSupportTypes = new Set(["AUTHORIZATION", "SECURITY_DATA"]);
+      const detailSupportTypes = new Set([GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA]);
       const uncertainOwners = new Set(graph.edges.filter((edge) => SUPPORT_EDGE_TYPES.has(edge.type)
         && edge.confidence !== "CONFIRMED").map((edge) => edge.targetId));
       for (let pass = 0; pass < graph.nodes.length; pass += 1) {
@@ -5961,13 +5908,6 @@
       endpoint: measuredSectionAlignment(endpoints.map((node) => node.id)),
       handler: measuredSectionAlignment(handlers.map((node) => node.id))
     };
-    const sharedRowsTop = hiddenGroups.length ? Math.min(...hiddenGroups.map((group) => group.rowTop)) : chainStartY;
-    const sharedRowsBottom = hiddenGroups.length ? Math.max(...hiddenGroups.map((group) => group.rowBottom)) : chainStartY + chainStackHeight;
-    const sharedRowsAlignment = {
-      top: sharedRowsTop,
-      height: sharedRowsBottom - sharedRowsTop,
-      centerY: (sharedRowsTop + sharedRowsBottom) / 2
-    };
     const groupedPositionByNode = new Map();
     if (!detailPresentation) {
       controllerGroups.forEach((group) => (group.handlerIds || []).forEach((id) => groupedPositionByNode.set(id, group.position)));
@@ -6027,7 +5967,7 @@
     if (securityProjectionAllowed) {
       const delegationComponent = runtimeComponents.find((item) => item.kind === "SERVLET_FILTER_REGISTRATION"
         && isDelegatingServletFilter(item));
-      const delegationNode = graph.nodes.find((node) => node.type === "FILTER"
+      const delegationNode = graph.nodes.find((node) => node.type === GRAPH_NODE_TYPE.FILTER
         && attributes(node).registrationKind === "SERVLET"
         && (runtimeRegistrationByGraphNode.get(node.id) || []).some((component) => {
           const entry = runtimeExecutionByComponentId.get(component.id);
@@ -6144,7 +6084,7 @@
     };
     const dispatcherRuntime = runtimeComponents.filter((component) => ["SERVLET", "DISPATCHER_SERVLET"].includes(component.kind)
       && /DispatcherServlet/.test(`${component.className || ""} ${attributes(component).servletClass || ""}`));
-    const dispatcherGraphNodes = graph.nodes.filter((node) => node.type === "SERVLET"
+    const dispatcherGraphNodes = graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.SERVLET
       && (attributes(node).servletKind === "DISPATCHER"
         || /DispatcherServlet/.test(text(attributes(node).servletClass))
         || text(attributes(node).servletName).toLowerCase() === "dispatcherservlet"));
@@ -6246,9 +6186,9 @@
           const eligible = (nodeId) => {
             const node = graph.nodes.find((candidate) => candidate.id === nodeId);
             if (!node) return false;
-            if (node.type === "BUSINESS_SECURITY_STATE"
-              || (node.type === "AUTHORIZATION" && attributes(node).policySource !== "URL")) return false;
-            if (node.type === "AUTHORIZATION" && attributes(node).policySource === "URL"
+            if (node.type === GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE
+              || (node.type === GRAPH_NODE_TYPE.AUTHORIZATION && attributes(node).policySource !== "URL")) return false;
+            if (node.type === GRAPH_NODE_TYPE.AUTHORIZATION && attributes(node).policySource === "URL"
               && text(attributes(node).chainKey) === text(attributes(chain).chainKey)
               && text(attributes(chain).chainKey)) return true;
             return graph.edges.some((edge) => edge.confidence === "CONFIRMED" && SUPPORT_EDGE_TYPES.has(edge.type)
@@ -6280,14 +6220,14 @@
         { flowGroup: "mvc", projectionKind: "servlet-dispatch" });
     }
     const selectedHandlerEdge = detailPresentation && graph.detailEndpointId
-      ? graph.edges.find((edge) => edge.type === "FLOWS_TO" && edge.confidence === "CONFIRMED"
-        && edge.sourceId === graph.detailEndpointId && nodeById.get(edge.targetId)?.type === "HANDLER")
+      ? graph.edges.find((edge) => edge.type === GRAPH_EDGE_TYPE.FLOWS_TO && edge.confidence === "CONFIRMED"
+        && edge.sourceId === graph.detailEndpointId && nodeById.get(edge.targetId)?.type === GRAPH_NODE_TYPE.HANDLER)
       : null;
     const selectedEndpointId = detailPresentation ? text(graph.detailEndpointId) : "";
     if (dispatcherAnchorId && mvcLearningAllowed) {
       addProjectionEdge("dispatcher-to-handler-mapping", dispatcherAnchorId, "education-handler-mapping",
         { flowGroup: "mvc", projectionKind: "handler-mapping" });
-      if (selectedEndpointId && nodeById.get(selectedEndpointId)?.type === "ENDPOINT") {
+      if (selectedEndpointId && nodeById.get(selectedEndpointId)?.type === GRAPH_NODE_TYPE.ENDPOINT) {
         addProjectionEdge("handler-mapping-to-selected-endpoint", "education-handler-mapping", selectedEndpointId,
           { flowGroup: "mvc", projectionKind: "endpoint-mapping" });
         addProjectionEdge("selected-endpoint-to-handler-adapter", selectedEndpointId, "education-handler-adapter",
@@ -6313,7 +6253,7 @@
     let instanceByNode = new Map(graph.nodes.map((node) => [node.id, []]));
     const groupInstances = controllerGroups.map((group) => ({
       id: group.id, rowId: group.layoutGroupId, originalNodeIds: group.handlerIds.slice(),
-      displayType: "HANDLER", kind: "controller-group", position: group.position
+      displayType: GRAPH_NODE_TYPE.HANDLER, kind: "controller-group", position: group.position
     })).concat(groups.map((group) => ({
       id: group.id, rowId: group.rowId || null, originalNodeIds: group.nodeIds.slice(),
       displayType: group.type, kind: "support-group", position: group.position
@@ -6380,7 +6320,7 @@
         Object.assign(section, { top, height: bottom - top, centerY: (top + bottom) / 2 });
       });
       chainGroups.forEach((group) => {
-        const card = cards.find((candidate) => candidate.kind === "SECURITY_CHAIN" && candidate.rowId === `chain:${group.id}`);
+        const card = cards.find((candidate) => candidate.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN && candidate.rowId === `chain:${group.id}`);
         if (!card) return;
         group.left = card.bounds.x - NODE_SAFE_MARGIN;
         group.right = card.bounds.x + card.bounds.width + NODE_SAFE_MARGIN;
@@ -6927,9 +6867,7 @@
       const relations = [];
       const edgeRoles = {};
       const uniqueIds = (values) => Array.from(new Set(values));
-      const securityCheckTypes = new Set(["AUTHENTICATION", "AUTHORIZATION", "SECURITY_DATA", "BUSINESS_SECURITY_STATE"]);
-      const findItem = (nodeId, cardId) => (displayModel.originalNodeToItemIds[nodeId] || [])
-        .map((id) => itemById[id]).find((item) => item.cardId === cardId) || null;
+      const securityCheckTypes = new Set([GRAPH_NODE_TYPE.AUTHENTICATION, GRAPH_NODE_TYPE.AUTHORIZATION, GRAPH_NODE_TYPE.SECURITY_DATA, GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE]);
       const endpointReferencesByHandlerAndRow = new Map();
       endpointHandlers.forEach((handler, endpointId) => {
         const endpointItem = (displayModel.originalNodeToItemIds[endpointId] || []).map((id) => itemById[id])
@@ -6981,12 +6919,12 @@
         const sourceItem = itemById[instance.sourceItemId];
         const targetItem = itemById[instance.targetItemId];
         const edgeIds = instance.originalEdgeIds;
-        if (instance.type === "MATCHED_BY") {
+        if (instance.type === GRAPH_EDGE_TYPE.MATCHED_BY) {
           edgeIds.forEach((edgeId) => { edgeRoles[edgeId] = "ROW_MEMBERSHIP"; });
           displayModel.relationRoles[instance.id] = { role: "ROW_MEMBERSHIP", originalEdgeIds: edgeIds.slice() };
           return;
         }
-        if (instance.type === "FILTERED_BY" && sourceCard?.rowId === targetCard?.rowId) {
+        if (instance.type === GRAPH_EDGE_TYPE.FILTERED_BY && sourceCard?.rowId === targetCard?.rowId) {
           edgeIds.forEach((edgeId) => { edgeRoles[edgeId] = "REGISTERED_IN_CARD"; });
           displayModel.relationRoles[instance.id] = { role: "REGISTERED_IN_CARD", originalEdgeIds: edgeIds.slice() };
           return;
@@ -6996,15 +6934,15 @@
           displayModel.relationRoles[instance.id] = { role: "INTERNAL_CARD_REFERENCE", originalEdgeIds: edgeIds.slice() };
           return;
         }
-        if (instance.type === "FILTERED_BY" || sourceItem?.isHeader || targetItem?.isHeader) {
+        if (instance.type === GRAPH_EDGE_TYPE.FILTERED_BY || sourceItem?.isHeader || targetItem?.isHeader) {
           edgeIds.forEach((edgeId) => { edgeRoles[edgeId] = "INSPECTOR_REFERENCE"; });
           displayModel.relationRoles[instance.id] = { role: "INSPECTOR_REFERENCE", originalEdgeIds: edgeIds.slice() };
           return;
         }
         const endpointHandlerMapping = edgeIds.map((edgeId) => edgeById.get(edgeId)).filter((edge) => {
-          if (!edge || edge.type !== "FLOWS_TO" || edge.confidence !== "CONFIRMED") return false;
-          return nodeById.get(edge.sourceId)?.type === "ENDPOINT"
-            && nodeById.get(edge.targetId)?.type === "HANDLER";
+          if (!edge || edge.type !== GRAPH_EDGE_TYPE.FLOWS_TO || edge.confidence !== "CONFIRMED") return false;
+          return nodeById.get(edge.sourceId)?.type === GRAPH_NODE_TYPE.ENDPOINT
+            && nodeById.get(edge.targetId)?.type === GRAPH_NODE_TYPE.HANDLER;
         });
         if (endpointHandlerMapping.length > 0) {
           const mappingRelationId = `api-mapping:${edgeIds.map((edgeId) => encodeURIComponent(edgeId)).join("|")}`;
@@ -7023,16 +6961,16 @@
             if (!edge) return false;
             const source = nodeById.get(edge.sourceId);
             const target = nodeById.get(edge.targetId);
-            return source?.type === "HANDLER" && securityCheckTypes.has(target?.type)
-              || target?.type === "HANDLER" && securityCheckTypes.has(source?.type);
+            return source?.type === GRAPH_NODE_TYPE.HANDLER && securityCheckTypes.has(target?.type)
+              || target?.type === GRAPH_NODE_TYPE.HANDLER && securityCheckTypes.has(source?.type);
           });
           if (handlerSupportEdges.length) {
             edgeIds.forEach((edgeId) => { edgeRoles[edgeId] = "INSPECTOR_REFERENCE"; });
             handlerSupportEdges.forEach((edge) => {
               const source = nodeById.get(edge.sourceId);
               const target = nodeById.get(edge.targetId);
-              const handler = source.type === "HANDLER" ? source : target;
-              const supportNode = source.type === "HANDLER" ? target : source;
+              const handler = source.type === GRAPH_NODE_TYPE.HANDLER ? source : target;
+              const supportNode = source.type === GRAPH_NODE_TYPE.HANDLER ? target : source;
               const supportItem = (displayModel.originalNodeToItemIds[supportNode.id] || []).map((id) => itemById[id])
                 .find((item) => item && item.rowId === instance.rowId);
               const endpoints = endpointReferencesByHandlerAndRow.get(JSON.stringify([handler.id, instance.rowId])) || [];
@@ -7041,7 +6979,7 @@
               endpoints.forEach(({ endpointId, item: endpointItem }) => {
                 const endpointCard = displayModel.cardById[endpointItem.cardId];
                 if (!supportCard || !endpointCard || supportCard.id === endpointCard.id) return;
-                const mappingEdges = graph.edges.filter((candidate) => candidate.type === "FLOWS_TO"
+                const mappingEdges = graph.edges.filter((candidate) => candidate.type === GRAPH_EDGE_TYPE.FLOWS_TO
                   && candidate.confidence === "CONFIRMED"
                   && ((candidate.sourceId === handler.id && candidate.targetId === endpointId)
                     || (candidate.targetId === handler.id && candidate.sourceId === endpointId)));
@@ -7069,7 +7007,7 @@
           displayModel.relationRoles[instance.id] = { role: "UNRESOLVED_ITEM", originalEdgeIds: edgeIds.slice() };
           return;
         }
-        const role = instance.type === "FLOWS_TO" ? "STRUCTURAL_FLOW" : "ANALYSIS_REFERENCE";
+        const role = instance.type === GRAPH_EDGE_TYPE.FLOWS_TO ? "STRUCTURAL_FLOW" : "ANALYSIS_REFERENCE";
         edgeIds.forEach((edgeId) => { edgeRoles[edgeId] = role; });
         addVisualRelation({ id: instance.id, rowId: instance.rowId, type: instance.type, role,
           originalEdgeIds: edgeIds, originalDirections: instance.originalDirections,
@@ -7093,7 +7031,7 @@
           if (!chain || (chain.graphNodeIds || []).length !== 1) return;
           const chainId = chain.graphNodeIds[0];
           const targetItem = (displayModel.originalNodeToItemIds[chainId] || []).map((id) => itemById[id])
-            .find((item) => item?.isHeader && displayModel.cardById[item.cardId]?.kind === "SECURITY_CHAIN");
+            .find((item) => item?.isHeader && displayModel.cardById[item.cardId]?.kind === GRAPH_NODE_TYPE.SECURITY_CHAIN);
           if (!targetItem) return;
           addVisualRelation({ id: `runtime-delegation:${registration.id}:${relation.id}`, rowId: null,
             type: "SECURITY_DELEGATION", role: "STRUCTURAL_FLOW", sourceInstanceId: sourceItem.cardId,
@@ -7294,6 +7232,7 @@
   }
 
   function createClient(ElkConstructor = scope.ELK) {
+    // Worker 요청을 ID·Generation·View 기준으로 추적해 지연된 Layout 결과 격리
     let elk = null;
     let latestRequest = 0;
     let requestSequence = 0;
@@ -7314,6 +7253,7 @@
         } catch (error) { request.reject(error); }
         return;
       }
+      // 화면 요청 순서가 뒤집힌 응답은 표시 결과에서 제외
       if (requestId !== latestRequest) { request.resolve({ requestId, stale: true }); return; }
       try {
         const result = fallback ? semanticLayout(request.graph, request.elkLayout) : layout;
@@ -7442,7 +7382,6 @@
     terminate: () => client.terminate()
   };
   if (typeof document === "undefined" && typeof self !== "undefined" && typeof self.importScripts === "function") {
-    if (!scope.MapInBootFlow) self.importScripts("/mapinboot/graph-flow.js");
     const snapshots = new Map();
     self.onmessage = (event) => {
       const message = event.data || {};

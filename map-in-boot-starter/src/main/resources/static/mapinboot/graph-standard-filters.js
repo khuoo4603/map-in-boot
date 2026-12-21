@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
   const STANDARD_FILTERS = Object.freeze([
     {
@@ -158,10 +160,11 @@
   }
 
   function classify(graph, analysisStatus = {}, endpointChainId = null) {
+    // 등록 누락과 현재 Chain 비적용을 구분하고 분석 상태 불완전 시 UNKNOWN 유지
     const nodes = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
     const edges = graph && Array.isArray(graph.edges) ? graph.edges : [];
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
-    const securityFilters = nodes.filter((node) => node.type === "FILTER"
+    const securityFilters = nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER
       && node.attributes && node.attributes.registrationKind === "SECURITY");
     const completeRegistrationAnalysis = ready(analysisStatus && analysisStatus["security-chain"])
       && ready(analysisStatus && analysisStatus["security-filter-registration-analysis"]);
@@ -169,7 +172,7 @@
     return STANDARD_FILTERS.map((reference) => {
       const matches = securityFilters.filter((node) => node.attributes.filterClass === reference.fqcn);
       const registrations = matches.flatMap((filter) => edges
-        .filter((edge) => edge.type === "FILTERED_BY" && edge.targetId === filter.id
+        .filter((edge) => edge.type === GRAPH_EDGE_TYPE.FILTERED_BY && edge.targetId === filter.id
           && (!edge.attributes || !edge.attributes.registrationKind
             || edge.attributes.registrationKind === "SECURITY"))
         .map((edge) => {
@@ -177,7 +180,7 @@
           return {
             filterId: filter.id,
             edgeId: edge.id,
-            chainId: chain && chain.type === "SECURITY_CHAIN" ? chain.id : null,
+            chainId: chain && chain.type === GRAPH_NODE_TYPE.SECURITY_CHAIN ? chain.id : null,
             pathStatus: endpointChainId && chain && chain.id === endpointChainId
               ? "CURRENT_PATH_APPLIED"
               : endpointChainId ? "CURRENT_PATH_NOT_APPLIED" : "REGISTERED"

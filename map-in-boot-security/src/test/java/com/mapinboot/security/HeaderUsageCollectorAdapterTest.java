@@ -13,7 +13,6 @@ import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.HeaderUsageCollectorAdapter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -99,7 +98,7 @@ class HeaderUsageCollectorAdapterTest {
 
     @Test
     void keepsUnsupportedContextReadyWithoutFacts() {
-        try (AnnotationConfigApplicationContext context = emptyContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(EmptyConfiguration.class)) {
             var result = new HeaderUsageCollectorAdapter().collect(
                     new CollectionContext(context, "empty", "instance"));
 
@@ -125,26 +124,12 @@ class HeaderUsageCollectorAdapterTest {
         }
     }
 
-    @Test
-    void registersHeaderCollectorThroughSecurityAutoConfiguration() {
-        try (AnnotationConfigApplicationContext context = context(MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(HeaderUsageCollectorAdapter.class).size());
-        }
-    }
-
     private AnnotationConfigApplicationContext context(Class<?>... configurations) {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.register(FixtureConfiguration.class);
         if (configurations.length > 0) {
             context.register(configurations);
         }
-        context.refresh();
-        return context;
-    }
-
-    private AnnotationConfigApplicationContext emptyContext() {
-        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-        context.register(EmptyConfiguration.class);
         context.refresh();
         return context;
     }

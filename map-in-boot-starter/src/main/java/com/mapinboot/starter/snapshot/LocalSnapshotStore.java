@@ -89,6 +89,7 @@ public class LocalSnapshotStore {
                 .max(Comparator.comparing(stored -> stored.snapshot().capturedAt()));
 
         if (!analysisComplete) {
+            // 동일 입력의 저장본을 우선 재사용하고 없을 때만 불완전 Snapshot 보관
             if (latestReusableComplete.isPresent()) {
                 return Optional.of(latestReusableComplete.get().snapshot());
             }
@@ -167,6 +168,7 @@ public class LocalSnapshotStore {
         } catch (IOException exception) {
             throw snapshotReadFailed(exception);
         }
+        // 관리 대상 파일이 있으나 유효본이 전혀 없을 때 복원 실패를 명시
         if (snapshots.isEmpty() && foundManagedFile && failIfNoValid && firstFailure != null) {
             throw firstFailure;
         }
@@ -208,6 +210,7 @@ public class LocalSnapshotStore {
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(target)) {
                 throw snapshotWriteFailed(null);
             }
+            // 완성된 임시 파일만 대상 경로에 원자적으로 교체
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             temporary = null;
         } catch (AtomicMoveNotSupportedException exception) {

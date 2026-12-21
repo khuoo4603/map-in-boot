@@ -1,5 +1,6 @@
 package com.mapinboot.starter.bootstrap;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.AnalysisAdapter;
 import com.mapinboot.core.analysis.AnalysisProvider;
 import com.mapinboot.core.analysis.model.AnalysisContext;
@@ -13,7 +14,6 @@ import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.status.AnalysisStatus;
-import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureCollector;
@@ -21,6 +21,7 @@ import com.mapinboot.starter.snapshot.LocalSnapshotStore;
 import com.mapinboot.starter.snapshot.SnapshotAssembler;
 import com.mapinboot.starter.snapshot.SnapshotJsonCodec;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -90,6 +91,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     // ApplicationReady 이후 단일 비동기 실행 위임
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
+        // 이 ApplicationContext의 기동 완료만 한 번 수락해 분석을 중복 실행하지 않음
         if (event.getApplicationContext() != applicationContext) {
             return;
         }
@@ -117,6 +119,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     private void analyze(String serviceId) {
         try {
             findingDiagnostics.set(List.of());
+            // 직전 보존본 조회는 현재 수집·분석 실행과 별도 상태로 유지
             restorePersistedSnapshot(serviceId);
             CollectionReport collected = collectionProvider.execute(
                     new CollectionContext(applicationContext, serviceId, instanceId), collectorAdapters);
@@ -143,7 +146,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 log.warn("Map in Boot 분석에 필요한 Adapter가 등록되지 않았습니다.");
                 return;
             }
-            if (hasIncompleteStatus(collected) || hasIncompleteStatus(analyzed)) {
+            if (hasIncompleteStatus(collected.statusByAdapter()) || hasIncompleteStatus(analyzed.statusByAdapter())) {
                 log.warn("Map in Boot 분석이 부분 상태로 완료되었습니다.");
                 return;
             }
@@ -201,17 +204,13 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         }
     }
 
-    private boolean hasIncompleteStatus(CollectionReport report) {
-        return report.statusByAdapter().containsValue(AnalysisStatus.PARTIAL)
-                || report.statusByAdapter().containsValue(AnalysisStatus.UNKNOWN);
-    }
-
-    private boolean hasIncompleteStatus(AnalysisReport report) {
-        return report.statusByAdapter().containsValue(AnalysisStatus.PARTIAL)
-                || report.statusByAdapter().containsValue(AnalysisStatus.UNKNOWN);
+    // PARTIAL·UNKNOWN 상태 포함 여부 확인
+    private boolean hasIncompleteStatus(Map<String, AnalysisStatus> statuses) {
+        return statuses.containsValue(AnalysisStatus.PARTIAL) || statuses.containsValue(AnalysisStatus.UNKNOWN);
     }
 
     private boolean isComplete(CollectionReport collection, AnalysisReport analysis) {
+        // 활성 Adapter 전체 READY와 필수 구조 Fact 존재를 Snapshot 재사용·보존 판단에 적용
         if (collection == null || analysis == null) {
             return false;
         }
@@ -239,7 +238,8 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 .map(com.mapinboot.core.evidence.Fact::type)
                 .collect(java.util.stream.Collectors.toSet());
         return collectedFactTypes.containsAll(requiredFactTypes)
-                && !hasIncompleteStatus(collection) && !hasIncompleteStatus(analysis);
+                && !hasIncompleteStatus(collection.statusByAdapter())
+                && !hasIncompleteStatus(analysis.statusByAdapter());
     }
 
     private Set<String> activeIds(List<?> adapters) {
@@ -287,7 +287,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 if (supportedTypes == null) {
                     return null;
                 }
-                for (String type : Set.of("ENDPOINT_MAPPING", "SERVLET_REGISTRATION", "SECURITY_CHAIN")) {
+                for (String type : Set.of(MapInBootConstants.FactType.ENDPOINT_MAPPING, MapInBootConstants.FactType.SERVLET_REGISTRATION, MapInBootConstants.FactType.SECURITY_CHAIN)) {
                     if (supportedTypes.contains(type)) {
                         required.add(type);
                     }
@@ -333,7 +333,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         if (!persistenceComplete.get()) {
             return "ANALYZING";
         }
-        if (hasIncompleteStatus(collected) || hasIncompleteStatus(analyzed)) {
+        if (hasIncompleteStatus(collected.statusByAdapter()) || hasIncompleteStatus(analyzed.statusByAdapter())) {
             return "PARTIAL";
         }
         if (!currentExecutionComplete.get() || persistenceSkipped.get()) {
