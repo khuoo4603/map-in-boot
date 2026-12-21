@@ -121,20 +121,41 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             findingDiagnostics.set(List.of());
             // 직전 보존본 조회는 현재 수집·분석 실행과 별도 상태로 유지
             restorePersistedSnapshot(serviceId);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             CollectionReport collected = collectionProvider.execute(
                     new CollectionContext(applicationContext, serviceId, instanceId), collectorAdapters);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             collectionReport.set(collected);
             AnalysisReport analyzed = analysisProvider.execute(new AnalysisContext(collected, serviceId), analysisAdapters);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             analysisReport.set(analyzed);
             var runtimeArchitecture = runtimeArchitectureAssembler.assemble(
                     serviceId, collected, runtimeArchitectureCollectors);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             Snapshot assembled = snapshotAssembler.assemble(
                     analyzed, serviceId, instanceId, applicationVersion(), runtimeArchitecture);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             boolean complete = isComplete(collected, analyzed);
             currentExecutionComplete.set(complete);
             snapshotJsonCodec.encode(assembled);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             snapshot.set(assembled);
             if (snapshotStore != null) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
                 Optional<Snapshot> persisted = snapshotStore.save(
                         assembled, complete);
                 persistenceSkipped.set(persisted.isEmpty());

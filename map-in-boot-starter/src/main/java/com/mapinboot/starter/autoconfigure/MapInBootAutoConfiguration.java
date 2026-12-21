@@ -29,7 +29,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -128,11 +127,7 @@ public class MapInBootAutoConfiguration {
         @Bean(name = "mapInBootExecutor", destroyMethod = "shutdown", defaultCandidate = false)
         @ConditionalOnMissingBean(name = "mapInBootExecutor")
         ExecutorService mapInBootExecutor() {
-            return Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "map-in-boot-runtime");
-                thread.setDaemon(true);
-                return thread;
-            });
+            return new MapInBootExecutor();
         }
 
         @Bean

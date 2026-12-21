@@ -40,6 +40,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
@@ -54,6 +57,7 @@ import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSec
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -314,6 +318,24 @@ class RuntimeCollectorIntegrationTest {
     }
 
     @Test
+    void hostHttpRemainsAvailableWhenSdkAnalysisFails() throws Exception {
+        try (ConfigurableApplicationContext context = webContext(Map.of(
+                "test.analysis.failure", "true"))) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            await(() -> bootstrap.failure() != null);
+
+            int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
+            HttpURLConnection connection = (HttpURLConnection) URI.create(
+                    "http://127.0.0.1:" + port + "/runtime/first").toURL().openConnection();
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(2000);
+            assertEquals(200, connection.getResponseCode());
+            assertEquals("ok", new String(connection.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            connection.disconnect();
+        }
+    }
+
+    @Test
     void disabledStarterDoesNotCreateRuntimeCollectorsOrBootstrap() {
         try (ConfigurableApplicationContext context = webContext(Map.of("mapinboot.enabled", "false"))) {
             assertTrue(context.getBeansOfType(EndpointMappingCollectorAdapter.class).isEmpty());
@@ -522,6 +544,18 @@ class RuntimeCollectorIntegrationTest {
         @ConditionalOnProperty(prefix = "test", name = "analyzer", havingValue = "true", matchIfMissing = true)
         CountingAnalyzer countingAnalyzer() {
             return new CountingAnalyzer();
+        }
+
+        @Bean
+        @ConditionalOnProperty(name = "test.analysis.failure", havingValue = "true")
+        AnalysisProvider failingAnalysisProvider() {
+            return new AnalysisProvider() {
+                @Override
+                public AnalysisReport execute(AnalysisContext context,
+                                              java.util.Collection<com.mapinboot.core.analysis.AnalysisAdapter> adapters) {
+                    throw new IllegalStateException("통제된 분석 실패");
+                }
+            };
         }
     }
 

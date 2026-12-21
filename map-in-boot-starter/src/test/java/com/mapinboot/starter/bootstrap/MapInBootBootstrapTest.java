@@ -33,6 +33,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executor;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -137,10 +140,51 @@ class MapInBootBootstrapTest {
     void executorShutsDownWhenApplicationContextCloses() {
         AnnotationConfigApplicationContext context = context(Map.of());
         ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+        context.publishEvent(readyEvent(context));
+        await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
 
         context.close();
 
         assertTrue(executor.isShutdown());
+        assertTrue(executor.isTerminated());
+    }
+
+    @Test
+    void closingContextInterruptsActiveAnalysisWithoutLateSnapshotWrite() throws Exception {
+        Path snapshots = tempDirectory.resolve("closing-analysis");
+        AnnotationConfigApplicationContext context = context(Map.of(
+                "spring.application.name", "closing-analysis",
+                "mapinboot.snapshot.directory", snapshots.toString()),
+                BlockingAnalysisConfiguration.class, HostExecutorConfiguration.class);
+        ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+        ExecutorService hostExecutor = context.getBean("hostExecutor", ExecutorService.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+        BlockingCollector collector = context.getBean(BlockingCollector.class);
+
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(collector.started.await(2, TimeUnit.SECONDS));
+
+            long start = System.nanoTime();
+            context.close();
+            long closeMillis = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+            assertTrue(closeMillis < 2500, "활성 분석 종료 대기가 제한 시간 안에 끝나야 합니다.");
+            assertTrue(collector.interrupted.await(1, TimeUnit.SECONDS));
+            assertTrue(collector.interruptPreserved());
+            assertTrue(executor.isTerminated());
+            assertNull(bootstrap.snapshot());
+            assertFalse(Files.exists(snapshots), "종료된 Context의 Snapshot 저장소가 생성되지 않아야 합니다.");
+            assertFalse(hostExecutor.isShutdown());
+            assertEquals("host-ready", hostExecutor.submit(() -> "host-ready").get(1, TimeUnit.SECONDS));
+        } finally {
+            collector.release.countDown();
+            if (context.isActive()) {
+                context.close();
+            }
+            hostExecutor.shutdownNow();
+        }
     }
 
     @Test
@@ -258,6 +302,41 @@ class MapInBootBootstrapTest {
             assertNull(bootstrap.collectionReport());
             assertNull(bootstrap.analysisReport());
             assertNull(bootstrap.snapshot());
+        }
+    }
+
+    @Test
+    void concurrentReadyEventsStartOneAnalysis() throws Exception {
+        try (AnnotationConfigApplicationContext context = context(Map.of(), AdapterConfiguration.class)) {
+            var callers = Executors.newFixedThreadPool(8);
+            try {
+                MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+                TestCollector collector = context.getBean(TestCollector.class);
+                TestAnalyzer analyzer = context.getBean(TestAnalyzer.class);
+                ApplicationReadyEvent event = readyEvent(context);
+                CountDownLatch ready = new CountDownLatch(8);
+                CountDownLatch start = new CountDownLatch(1);
+                List<? extends java.util.concurrent.Future<?>> calls = java.util.stream.IntStream.range(0, 8)
+                        .mapToObj(ignored -> callers.submit(() -> {
+                            ready.countDown();
+                            start.await();
+                            bootstrap.onApplicationEvent(event);
+                            return null;
+                        })).toList();
+
+                assertTrue(ready.await(2, TimeUnit.SECONDS));
+                start.countDown();
+                for (var call : calls) {
+                    call.get(2, TimeUnit.SECONDS);
+                }
+                await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
+
+                assertNull(bootstrap.failure());
+                assertEquals(1, collector.calls());
+                assertEquals(1, analyzer.calls());
+            } finally {
+                callers.shutdownNow();
+            }
         }
     }
 
@@ -621,6 +700,50 @@ class MapInBootBootstrapTest {
         @Bean
         ReadyAnalyzer readyAnalyzer() {
             return new ReadyAnalyzer();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class BlockingAnalysisConfiguration {
+        @Bean
+        BlockingCollector blockingCollector() {
+            return new BlockingCollector();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class HostExecutorConfiguration {
+        @Bean(destroyMethod = "")
+        ExecutorService hostExecutor() {
+            return Executors.newSingleThreadExecutor();
+        }
+    }
+
+    static class BlockingCollector extends AbstractCollectorAdapter {
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final CountDownLatch interrupted = new CountDownLatch(1);
+        private volatile boolean interruptPreserved;
+
+        BlockingCollector() {
+            super("blocking-collector", "종료 동기화 확인용 수집기", Set.of());
+        }
+
+        @Override
+        public CollectionResult collect(CollectionContext context) {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                interruptPreserved = Thread.currentThread().isInterrupted();
+                interrupted.countDown();
+            }
+            return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.READY, List.of());
+        }
+
+        boolean interruptPreserved() {
+            return interruptPreserved;
         }
     }
 

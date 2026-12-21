@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -222,8 +223,9 @@ class Run:
             self.resources.write_text(json.dumps(record, indent=2), encoding="utf-8")
         return values[0], values[1]
 
-    def save_container_logs(self, name: str, label: str) -> None:
+    def save_container_logs(self, name: str, label: str) -> Path:
         self.docker(f"logs-{label}", ["logs", "--timestamps", name], check=False)
+        return self.logs / f"logs-{label}.log"
 
     def start_embedded(self, war: Path, *, sdk_enabled: bool, web_enabled: bool,
                        host_security: bool, context_path: str, snapshot_dir: Path,
@@ -252,19 +254,224 @@ class Run:
         container_id, pid = self.container_identity(name)
         return name, port, pid
 
-    def start_external(self, app_base: Path, *, label: str) -> tuple[str, int, str]:
+    def start_external(self, app_base: Path, *, label: str, sdk_enabled: bool = False,
+                       snapshot_dir: Path | None = None,
+                       mount_app_base: bool = True) -> tuple[str, int, str]:
         port = self.free_loopback_port()
         name = f"{self.project}-{label}-{uuid.uuid4().hex[:6]}"
         app_base.mkdir(parents=True, exist_ok=True)
+        runtime = []
+        mounts = []
+        if sdk_enabled:
+            if snapshot_dir is None:
+                raise VerificationError("외부 SDK 런타임 Snapshot 경로가 필요")
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            runtime = ["--env", "MAPINBOOT_ENABLED=true",
+                       "--env", "MAPINBOOT_WEB_ENABLED=true",
+                       "--env", "MAPINBOOT_WEB_AUTH_MODE=HOST",
+                       "--env", "MAPINBOOT_WEB_REQUIRED_ROLE=MAP_IN_BOOT_ADMIN",
+                       "--env", "MAPINBOOT_SNAPSHOT_DIRECTORY=/run-snapshots"]
+            mounts = ["--mount", f"type=bind,source={snapshot_dir.as_posix()},target=/run-snapshots"]
+        if mount_app_base:
+            mounts = ["--mount", f"type=bind,source={app_base.as_posix()},target=/usr/local/tomcat/webapps",
+                      *mounts]
         args = ["run", "-d", "--name", name, "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
                 "-p", f"127.0.0.1:{port}:8080",
-                "--mount", f"type=bind,source={app_base.as_posix()},target=/usr/local/tomcat/webapps",
-                IMAGES["tomcat"]]
+                *mounts, *runtime, IMAGES["tomcat"]]
         self.docker(f"start-{label}", args)
         container_id, pid = self.container_identity(name)
         return name, port, pid
+
+    def external_jvm_identity(self, name: str, label: str) -> str:
+        identity = self.docker_text(f"{label}-jvm-identity",
+                                    ["exec", name, "sh", "-lc", "ps -p 1 -o pid=,lstart="])
+        if not identity.startswith("1 "):
+            raise VerificationError(f"Tomcat JVM 시작 식별자를 확인하지 못함: {identity}")
+        return identity
+
+    def capture_external_thread_dump(self, name: str, label: str) -> str:
+        result = self.docker(f"{label}-thread-dump", ["exec", name, "sh", "-lc", "jcmd 1 Thread.print"],
+                             check=False)
+        dump = (self.logs / f"{label}-thread-dump.log").read_text(encoding="utf-8", errors="replace")
+        if result.returncode != 0 or "Full thread dump" not in dump:
+            raise VerificationError(f"외부 Tomcat Thread dump를 확보하지 못함: {label}")
+        return dump
+
+    @staticmethod
+    def analysis_log_count(log: str) -> int:
+        return sum(log.count(marker) for marker in (
+            "Map in Boot 분석이 완료되었습니다.", "Map in Boot 분석이 부분 상태로 완료되었습니다."))
+
+    @staticmethod
+    def verify_external_servlet_topology(snapshot: dict) -> dict:
+        runtime = snapshot.get("runtimeArchitecture", {})
+        environment = runtime.get("environment", {})
+        components = runtime.get("components", [])
+        if environment.get("webApplicationType") != "SERVLET" or environment.get("deploymentMode") != "EXTERNAL":
+            raise VerificationError(f"외부 WAR 배포 유형이 실제 Servlet 환경과 다름: {environment}")
+        if environment.get("serverClassName") is not None or environment.get("serverKind") != "UNKNOWN":
+            raise VerificationError(f"외부 Tomcat에 없는 Boot WebServer topology가 생성됨: {environment}")
+        if any(component.get("kind", "").startswith(("WEB_SERVER", "TOMCAT_")) for component in components):
+            raise VerificationError("외부 Tomcat Snapshot에 확인하지 않은 Boot WebServer/Tomcat topology가 존재")
+        dispatcher = next((component for component in components
+                           if component.get("kind") == "DISPATCHER_SERVLET"
+                           and component.get("className") == "org.springframework.web.servlet.DispatcherServlet"), None)
+        if dispatcher is None:
+            raise VerificationError("외부 ServletContext의 실제 DispatcherServlet 등록이 Snapshot에 없음")
+        evidence_ids = {item.get("id") for item in runtime.get("evidence", [])}
+        if not dispatcher.get("evidenceIds") or not set(dispatcher["evidenceIds"]).issubset(evidence_ids):
+            raise VerificationError("외부 DispatcherServlet 등록의 Runtime Evidence 참조가 없음")
+        return {"dispatcherServletName": dispatcher.get("beanName"),
+                "dispatcherMappings": dispatcher.get("attributes", {}).get("urlPatterns"),
+                "componentCount": len(components), "fabricatedTopology": False}
+
+    def external_redeploy_smoke(self) -> None:
+        username, password = "host-viewer", "fixture-only-password"
+        app_base = self.output / "tomcat" / f"redeploy-{uuid.uuid4().hex[:8]}"
+        snapshots = self.output / "snapshots" / f"external-redeploy-{uuid.uuid4().hex[:8]}"
+        app_base.mkdir(parents=True)
+        war_a = app_base / "ROOT.war"
+        shutil.copy2(self.output / "maven" / "security-host-security"
+                     / "boot-compatibility-consumer.war", war_a)
+        name, port, host_pid = self.start_external(
+            app_base, label="external-redeploy", sdk_enabled=True, snapshot_dir=snapshots,
+            mount_app_base=False)
+        container_id, _ = self.container_identity(name)
+        try:
+            self.docker("copy-war-a", ["cp", str(war_a), f"{name}:/tmp/ROOT-a.war"])
+            self.docker("deploy-war-a", ["exec", name, "mv", "/tmp/ROOT-a.war",
+                                         "/usr/local/tomcat/webapps/ROOT.war"])
+            self.verify_tomcat_runtime(name)
+            jvm_before = self.external_jvm_identity(name, "external-redeploy-before")
+            self.verify_host_http(port, "", host_security=True, username=username, password=password)
+            status_a = self.read_analysis_status(port, "", username=username, password=password)
+            base = f"http://127.0.0.1:{port}"
+            snapshot_status, snapshot_body, _ = self.http_request(
+                base + "/mapinboot/api/snapshot", username, password)
+            if snapshot_status != 200:
+                raise VerificationError(f"외부 WAR A Snapshot 조회 실패: {snapshot_status}")
+            snapshot_a = json.loads(snapshot_body)
+            if not status_a.get("currentInstanceId"):
+                raise VerificationError("외부 WAR A 실행 식별자가 없음")
+            external_topology = self.verify_external_servlet_topology(snapshot_a)
+            log_a_path = self.save_container_logs(name, "external-redeploy-war-a")
+            log_a = log_a_path.read_text(encoding="utf-8", errors="replace")
+            count_a = self.analysis_log_count(log_a)
+            if count_a != 1:
+                raise VerificationError(f"외부 WAR A 분석 종료 로그가 한 번이 아님: {count_a}")
+            for _ in range(3):
+                repeated_status = self.read_analysis_status(port, "", username=username, password=password,
+                                                            deadline_seconds=5)
+                repeated_snapshot_status, _, _ = self.http_request(
+                    base + "/mapinboot/api/snapshot", username, password)
+                if repeated_status.get("currentInstanceId") != status_a.get("currentInstanceId"):
+                    raise VerificationError("상태 GET 이후 WAR A 실행 식별자가 바뀜")
+                if repeated_snapshot_status != 200:
+                    raise VerificationError("반복 Snapshot GET 실패")
+            print(f"EXTERNAL_WAR_A_PASS container={container_id[:12]} host_pid={host_pid} "
+                  f"jvm={jvm_before!r} current={status_a['currentInstanceId']} "
+                  f"snapshot={snapshot_a.get('instanceId')} analyses={count_a}")
+            print(f"EXTERNAL_SERVLET_TOPOLOGY_PASS {json.dumps(external_topology, ensure_ascii=False)}")
+
+            exploded = "/usr/local/tomcat/webapps/ROOT"
+            if self.docker("check-war-a-expanded", ["exec", name, "test", "-d", exploded],
+                           check=False).returncode != 0:
+                raise VerificationError("Tomcat 외부 WAR A 확장 디렉터리를 확인하지 못함")
+            self.docker("undeploy-war-a-files", ["exec", name, "sh", "-lc",
+                         "mkdir -p /tmp/bootcompat-retired && "
+                         "mv /usr/local/tomcat/webapps/ROOT.war /tmp/bootcompat-retired/ROOT-a.war && "
+                         "mv /usr/local/tomcat/webapps/ROOT /tmp/bootcompat-retired/ROOT-a"])
+            deadline = time.monotonic() + 120
+            removal_status = 0
+            while time.monotonic() < deadline:
+                removal_status, _, _ = self.http_request(base + "/host/marker")
+                if removal_status == 404:
+                    break
+                time.sleep(1)
+            if removal_status != 404:
+                raise VerificationError(f"WAR A 제거 뒤 Host 경로가 종료되지 않음: {removal_status}")
+            jvm_after_undeploy = self.external_jvm_identity(name, "external-redeploy-after-undeploy")
+            if jvm_after_undeploy != jvm_before:
+                raise VerificationError("WAR A undeploy 중 Tomcat JVM identity가 바뀜")
+            dump = self.capture_external_thread_dump(name, "external-redeploy-after-undeploy")
+            if '"map-in-boot-runtime"' in dump:
+                raise VerificationError("WAR A 종료 후 SDK executor thread가 남아 있음")
+            undeploy_log_path = self.save_container_logs(name, "external-redeploy-after-undeploy")
+            undeploy_log = undeploy_log_path.read_text(encoding="utf-8", errors="replace")
+            if "Undeploying context" not in undeploy_log:
+                raise VerificationError("Tomcat 로그에 WAR A context undeploy 근거가 없음")
+            if self.analysis_log_count(undeploy_log) != 1:
+                raise VerificationError("반복 status/snapshot GET 뒤 WAR A 분석 횟수가 한 번이 아님")
+            leak_markers = [marker for marker in ("clearReferencesThreads", "ThreadLocal leak", "memory leak")
+                            if marker.lower() in undeploy_log.lower()]
+            print(f"EXTERNAL_WAR_A_UNDEPLOY_PASS http={removal_status} "
+                  f"jvm={jvm_after_undeploy!r} sdk_thread_present=false leak_warnings={leak_markers}")
+
+            war_b = app_base / "ROOT.war"
+            shutil.copy2(self.output / "gradle" / "security-host-security" / "libs"
+                         / "boot-compatibility-consumer.war", war_b)
+            self.docker("copy-war-b", ["cp", str(war_b), f"{name}:/tmp/ROOT-b.war"])
+            self.docker("deploy-war-b", ["exec", name, "mv", "/tmp/ROOT-b.war",
+                                         "/usr/local/tomcat/webapps/ROOT.war"])
+            deadline = time.monotonic() + 120
+            host_status = 0
+            while time.monotonic() < deadline:
+                host_status, _, _ = self.http_request(base + "/host/marker")
+                if host_status == 200:
+                    break
+                time.sleep(1)
+            if host_status != 200:
+                raise VerificationError(f"같은 JVM WAR B Host 경로 준비 실패: {host_status}")
+            jvm_after_redeploy = self.external_jvm_identity(name, "external-redeploy-after-b")
+            if jvm_after_redeploy != jvm_before:
+                raise VerificationError("WAR B가 Tomcat 재기동 후 배포됨")
+            self.verify_host_http(port, "", host_security=True, username=username, password=password)
+            status_b = self.read_analysis_status(port, "", username=username, password=password)
+            if status_b.get("currentInstanceId") == status_a.get("currentInstanceId"):
+                raise VerificationError("WAR B가 새 SDK 실행 Instance ID를 만들지 않음")
+            for _ in range(3):
+                repeated_status = self.read_analysis_status(port, "", username=username, password=password,
+                                                            deadline_seconds=5)
+                repeated_snapshot_status, _, _ = self.http_request(
+                    base + "/mapinboot/api/snapshot", username, password)
+                if repeated_status.get("currentInstanceId") != status_b.get("currentInstanceId"):
+                    raise VerificationError("상태 GET 이후 WAR B 실행 식별자가 바뀜")
+                if repeated_snapshot_status != 200:
+                    raise VerificationError("반복 Snapshot GET 실패")
+            log_b_path = self.save_container_logs(name, "external-redeploy-war-b")
+            log_b = log_b_path.read_text(encoding="utf-8", errors="replace")
+            count_b = self.analysis_log_count(log_b)
+            if count_b != 2:
+                raise VerificationError(f"같은 JVM WAR A/B 총 분석 종료 로그가 두 번이 아님: {count_b}")
+            if not (snapshots / "snapshot").exists() and not list(snapshots.rglob("snapshot-*.json")):
+                raise VerificationError("WAR redeploy Snapshot 저장 경로에 결과가 없음")
+            report = {
+                "containerId": container_id,
+                "dockerHostPid": host_pid,
+                "tomcatJvmBefore": jvm_before,
+                "tomcatJvmAfterUndeploy": jvm_after_undeploy,
+                "tomcatJvmAfterRedeploy": jvm_after_redeploy,
+                "warAInstanceId": status_a.get("currentInstanceId"),
+                "warASnapshotInstanceId": snapshot_a.get("instanceId"),
+                "warBInstanceId": status_b.get("currentInstanceId"),
+                "warAAnalysisTerminalLogCount": count_a,
+                "warABAnalysisTerminalLogCount": count_b,
+                "externalServletTopology": external_topology,
+                "undeployHttpStatus": removal_status,
+                "sdkThreadPresentAfterUndeploy": False,
+                "threadDumpCaptured": True,
+                "tomcatLeakWarnings": leak_markers,
+                "classLoaderGcProven": False,
+                "limitations": "Thread 종료와 Tomcat 로그만 확인; ClassLoader GC는 증명하지 않음",
+            }
+            (self.output / "external-redeploy.json").write_text(
+                json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(f"EXTERNAL_WAR_B_PASS same_jvm=true current={status_b['currentInstanceId']} "
+                  f"analyses_total={count_b} host={host_status}")
+        finally:
+            self.stop_owned_container(name, "external-redeploy")
 
     def verify_tomcat_runtime(self, name: str) -> str:
         self.docker("tomcat-version", ["exec", name, "catalina.sh", "version"])
@@ -538,25 +745,43 @@ class Run:
         record = {}
         for artifact in ("map-in-boot-core", "map-in-boot-starter", "map-in-boot-security"):
             version_dir = destination / artifact / SDK_VERSION
-            jars = sorted(version_dir.glob("*.jar"))
-            main = [jar for jar in jars if "-sources" not in jar.name and "-javadoc" not in jar.name]
-            poms = sorted(version_dir.glob(f"{artifact}-*.pom"))
-            modules = sorted(version_dir.glob(f"{artifact}-*.module"))
             metadata = version_dir / "maven-metadata.xml"
-            if len(main) != 1 or len(poms) != 1 or len(modules) != 1 or not metadata.is_file():
-                raise VerificationError(f"{artifact} 게시 JAR 확인 실패: {[item.name for item in jars]}")
+            if not metadata.is_file():
+                raise VerificationError(f"{artifact} 게시 metadata가 없음")
+            entries = ET.parse(metadata).getroot().find("versioning/snapshotVersions")
+            versions = {} if entries is None else {
+                (entry.findtext("extension"), entry.findtext("classifier")): entry.findtext("value")
+                for entry in entries.findall("snapshotVersion")
+            }
+            main_value = versions.get(("jar", None))
+            source_value = versions.get(("jar", "sources"))
+            javadoc_value = versions.get(("jar", "javadoc"))
+            pom_value = versions.get(("pom", None))
+            module_value = versions.get(("module", None))
+            if not all((main_value, source_value, javadoc_value, pom_value, module_value)):
+                raise VerificationError(f"{artifact} 현재 Snapshot metadata에 필요한 좌표가 없음")
+            main_jar = version_dir / f"{artifact}-{main_value}.jar"
+            source_jar = version_dir / f"{artifact}-{source_value}-sources.jar"
+            javadoc_jar = version_dir / f"{artifact}-{javadoc_value}-javadoc.jar"
+            pom = version_dir / f"{artifact}-{pom_value}.pom"
+            module = version_dir / f"{artifact}-{module_value}.module"
+            current_files = (main_jar, source_jar, javadoc_jar, pom, module)
+            if not all(path.is_file() for path in current_files):
+                raise VerificationError(f"{artifact} metadata가 가리키는 게시 파일이 없음")
             source_dir = source / artifact / SDK_VERSION
             source_files = {item.name: sha256(item) for item in source_dir.iterdir() if item.is_file()}
             local_files = {item.name: sha256(item) for item in version_dir.iterdir() if item.is_file()}
             if source_files != local_files:
                 raise VerificationError(f"{artifact} 게시소 POM/module/JAR 메타데이터 불일치")
             details = {
-                "jar": main[0].name,
-                "sha256": sha256(main[0]),
-                "pom": poms[0].name,
-                "pomSha256": sha256(poms[0]),
-                "module": modules[0].name,
-                "moduleSha256": sha256(modules[0]),
+                "jar": main_jar.name,
+                "sha256": sha256(main_jar),
+                "sourcesJar": source_jar.name,
+                "javadocJar": javadoc_jar.name,
+                "pom": pom.name,
+                "pomSha256": sha256(pom),
+                "module": module.name,
+                "moduleSha256": sha256(module),
                 "snapshotMetadata": metadata.name,
                 "snapshotMetadataSha256": sha256(metadata),
             }
@@ -859,6 +1084,7 @@ def main() -> int:
         elif args.scenario == "runtime":
             run.ensure_images(("maven", "tomcat"))
             run.runtime_smoke()
+            run.external_redeploy_smoke()
             print(f"RUNTIME_SMOKE_PASS mode={args.mode} run-id={run_id}")
         return 0
     except VerificationError as error:

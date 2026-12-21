@@ -23,8 +23,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import org.springframework.boot.web.server.WebServer;
-import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ApplicationContext;
 import org.springframework.web.context.WebApplicationContext;
 
@@ -182,25 +180,31 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
     }
 
     private String serverId(String serviceId, String contextId) {
-        if (!(applicationContext instanceof WebServerApplicationContext webContext)) return null;
-        WebServer server = webContext.getWebServer();
+        Object server = webServer();
         return server == null ? null : RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER",
                 contextId, applicationContext.getClass().getName(), server.getClass().getName());
+    }
+
+    private Object webServer() {
+        try {
+            return invoke(applicationContext, "getWebServer");
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            return null;
+        }
     }
 
     // 기동 완료 Tomcat의 공개 Container API를 통해 실제 배포 객체 트리와 Servlet 연결 수집
     private TomcatCollection collectTomcat(String serviceId, String contextId, ServletContext servletContext,
                                           String webServerId, List<RuntimeComponent> components,
                                           List<RuntimeRelationship> relationships, List<RuntimeEvidence> evidence) {
-        if (!(applicationContext instanceof WebServerApplicationContext webContext)
-                || webContext.getWebServer() == null
-                || !webContext.getWebServer().getClass().getName().contains("TomcatWebServer")) {
+        Object webServer = webServer();
+        if (webServer == null || !webServer.getClass().getName().contains("TomcatWebServer")) {
             return TomcatCollection.notApplicable();
         }
         boolean partial = false;
         String matchedContextId = null;
         try {
-            Object tomcat = invoke(webContext.getWebServer(), "getTomcat");
+            Object tomcat = invoke(webServer, "getTomcat");
             Object server = invoke(tomcat, "getServer");
             String serverClass = server.getClass().getName();
             String serverId = addTomcatComponent(serviceId, contextId, "TOMCAT_SERVER", "server", serverClass,
