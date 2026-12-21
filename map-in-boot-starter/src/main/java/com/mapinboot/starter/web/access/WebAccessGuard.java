@@ -94,6 +94,7 @@ public final class WebAccessGuard {
 
     public static boolean isAnonymousPreviewEnabled(
             MapInBootProperties properties, Environment environment) {
+        // 명시 인증 모드에서는 익명 Preview를 열지 않고 develop Profile의 기본 모드에만 허용
         return properties != null
                 && properties.isEnabled()
                 && properties.getWeb() != null

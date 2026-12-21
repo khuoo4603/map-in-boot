@@ -19,10 +19,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-// Collector 실행 및 수집 결과 집계
-// Collector 의존성 실행 및 수집 결과 격리 집계
+// 의존성 순서에 따라 수집을 실행하고 실패 상태를 Collector 단위로 격리 집계
 public class CollectionProvider {
 
+    // 활성 상태와 선행 완료 여부를 확인하며 Fact·Evidence·진단을 누적
     public CollectionReport execute(CollectionContext context, Collection<CollectorAdapter> adapters) {
         if (context == null || adapters == null) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Collection 실행 입력이 올바르지 않습니다.");

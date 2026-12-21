@@ -60,6 +60,7 @@ public class SnapshotAssembler {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "FindingEvaluator가 중복 등록되었습니다.");
         }
 
+        // 같은 AnalysisReport로 Graph·Finding을 만든 뒤 상태와 Evidence 표시 코드를 묶어 검증
         SecurityGraph graph = graphBuilder.build(serviceId, report);
         String graphFingerprint = fingerprintGenerator.generate(graph);
         List<Finding> findings = evaluateFindings(report, graph);
@@ -150,6 +151,7 @@ public class SnapshotAssembler {
                     || evaluation.findings().stream().anyMatch(finding -> finding == null)) {
                 throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Finding 결과가 올바르지 않습니다.");
             }
+            // 진단이 포함된 Finding 결과는 완료 Snapshot으로 내보내지 않음
             if (!evaluation.diagnostics().isEmpty()) {
                 throw new FindingEvaluationException(evaluation.diagnostics());
             }

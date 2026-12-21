@@ -88,6 +88,7 @@
       && attributes(node).registrationKind === "SERVLET");
 
     function firstMatchedChain(endpointId) {
+      // 단일 CONFIRMED MATCHED_BY만 선택 Chain으로 인정
       const candidates = (outgoingByNode.get(endpointId) || []).filter((edge) => edge.type === EDGE_TYPES.MATCHED_BY);
       if (candidates.length !== 1) {
         return { status: "UNCERTAIN", reason: candidates.length === 0 ? "MISSING" : "MULTIPLE", chain: null, edge: null };
@@ -101,6 +102,7 @@
     }
 
     function filtersFor(sourceId, registrationKind) {
+      // 등록 종류·관계 신뢰도·순서 근거가 모두 일치할 때만 실행 순서 확정
       const memberships = (outgoingByNode.get(sourceId) || [])
         .filter((edge) => edge.type === EDGE_TYPES.FILTERED_BY);
       const relationships = memberships

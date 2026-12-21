@@ -68,6 +68,7 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                 continue;
             }
             entries.sort(Comparator.comparing(entry -> entry.getKey().toString()));
+            // 실제 등록된 Mapping을 수집하고 사용자 정의 조건은 평가 가능한 Endpoint로 추정하지 않음
             for (Map.Entry<RequestMappingInfo, HandlerMethod> entry : entries) {
                 try {
                     partial |= collectMapping(context.serviceId(), mappingEntry.getKey(), entry.getKey(), entry.getValue(), facts, evidence, diagnostics);

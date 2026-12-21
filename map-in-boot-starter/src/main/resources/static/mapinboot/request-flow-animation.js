@@ -100,6 +100,7 @@
   }
 
   function transitionBetween(source, target, graph, projection, displayModel) {
+    // 실제 관계 또는 같은 복합 카드의 명시 Timeline이 확인된 전이만 표시
     if (!source.anchorId || !target.anchorId || source.anchorId === target.anchorId) return null;
     const itemFor = (step) => {
       if (!displayModel || !step) return null;
@@ -133,6 +134,7 @@
   }
 
   function connectSteps(steps, graph, projection, displayModel, chainId) {
+    // 비확정 무위치 단계는 인접 안내에 보존하고 연결·표시 위치가 확인된 단계만 이동 경로로 사용
     const anchoredSteps = [];
     const notesByStep = new Map();
     steps.forEach((step, index) => {
@@ -527,6 +529,7 @@
   }
 
   function pathPointAt(path, progress, cachedLength, targetFrame) {
+    // SVG Path 길이 비율을 대상 Frame 좌표로 변환해 재생 점과 화면 좌표 일치
     if (Array.isArray(path)) {
       const measured = path.map((item) => {
         try {
@@ -630,6 +633,7 @@
     }
 
     function scheduleFrame() {
+      // 실행 중인 재생 프레임을 하나만 유지해 상태 변경마다 중복 예약 방지
       if (frameId !== null || status !== "running" || destroyed) return;
       frameId = clock.requestFrame(frame);
     }

@@ -40,6 +40,7 @@ public final class ObjectBindingFindingRule {
                 continue;
             }
             for (Fact path : paths.values()) {
+                // 선언된 요구와 완전 지원 경로가 연결되고 Evidence가 유효한 경우만 확정 Finding
                 if (!matches(requirement, path)
                         || !POSITIVE_OUTCOMES.contains(path.attributes().get("pathOutcome"))
                         || !"COMPLETE_SUPPORTED_PATH".equals(path.attributes().get("coverage"))

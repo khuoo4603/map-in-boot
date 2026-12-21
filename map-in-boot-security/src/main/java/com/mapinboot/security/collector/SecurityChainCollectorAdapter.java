@@ -159,6 +159,7 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
 
+        // Proxy가 등록되지 않은 상태와 등록 정보 전체를 읽지 못한 상태를 구분
         if (readableProxies == 0) {
             return new CollectionResult(id(), facts, evidence, AnalysisStatus.UNKNOWN, diagnostics);
         }

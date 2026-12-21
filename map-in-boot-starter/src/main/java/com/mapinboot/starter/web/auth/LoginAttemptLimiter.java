@@ -27,6 +27,7 @@ public final class LoginAttemptLimiter {
         String key = key(remoteAddress);
         AttemptState current = states.get(key);
         int failures = current == null ? 0 : current.failures;
+        // 상태 상한 도달 시 가장 오래 사용되지 않은 주소 상태부터 제거
         if (current == null && states.size() >= MAX_ADDRESSES) {
             Iterator<String> oldest = states.keySet().iterator();
             if (oldest.hasNext()) {

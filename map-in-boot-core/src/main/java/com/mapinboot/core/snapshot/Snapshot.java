@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+// Graph·Evidence·Finding·분석 상태와 Runtime 구조를 함께 보존하는 결과 계약
 public record Snapshot(
         String snapshotId,
         Instant capturedAt,

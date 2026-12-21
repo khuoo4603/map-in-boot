@@ -41,6 +41,7 @@ public class RuntimeArchitectureAssembler {
 
         for (RuntimeArchitectureCollector collector : collectors) {
             try {
+                // Collector별 기여를 합산하고 실패는 해당 범위 PARTIAL로 격리
                 RuntimeArchitectureContribution contribution = collector.collect(serviceId, collectionReport);
                 if (contribution == null) {
                     throw new IllegalStateException("empty architecture contribution");
@@ -84,6 +85,7 @@ public class RuntimeArchitectureAssembler {
                 || architecture.architectureFingerprint().isBlank()) {
             invalid("Runtime Architecture 필수 필드가 없습니다.");
         }
+        // 구성 요소·관계·Coverage가 실제 Evidence와 서로 유효한 참조를 갖는지 검증
         Set<String> evidenceIds = new HashSet<>();
         for (RuntimeEvidence item : architecture.evidence()) {
             if (item == null || blank(item.id()) || blank(item.source()) || blank(item.location()) || blank(item.summary())
@@ -190,6 +192,7 @@ public class RuntimeArchitectureAssembler {
     }
 
     private static List<RuntimeCoverage> mergeCoverage(List<RuntimeCoverage> entries) {
+        // 같은 영역·범위의 보고를 합치되 PARTIAL 우선, 상충하는 확정 상태는 UNKNOWN
         Map<String, List<RuntimeCoverage>> grouped = new TreeMap<>();
         for (RuntimeCoverage item : entries) grouped.computeIfAbsent(item.area() + "|" + item.scope(), ignored -> new ArrayList<>()).add(item);
         List<RuntimeCoverage> merged = new ArrayList<>();
@@ -228,6 +231,7 @@ public class RuntimeArchitectureAssembler {
     }
 
     private static Map<String, String> stableAttributes(Map<String, String> attributes) {
+        // 실행 중 포트 값은 Architecture 자료에 보존하고 Fingerprint 입력에서만 제외
         Map<String, String> stable = new TreeMap<>();
         attributes.forEach((key, value) -> { if (!VOLATILE_ATTRIBUTES.contains(key)) stable.put(key, value); });
         return stable;

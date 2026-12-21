@@ -62,6 +62,7 @@ final class MethodMismatchFindingRule {
     }
 
     private boolean ready(AnalysisReport report) {
+        // 필수 입력의 UNKNOWN은 제외하되 PARTIAL에서 확인된 결과는 개별 비교 허용
         if (report == null || report.collectionReport() == null) {
             return false;
         }
@@ -165,6 +166,7 @@ final class MethodMismatchFindingRule {
             Fact method,
             Relation relation
     ) {
+        // Proxy 미적용 Self Invocation을 뒷받침하는 코드 Evidence가 양 Handler를 함께 가리킬 때만 후보
         if (relation.confidence() != Confidence.UNKNOWN
                 || !"NOT_APPLICABLE".equals(relation.attributes().get("proxyApplicability"))
                 || !"SELF_INVOCATION".equals(relation.attributes().get("invocationKind"))

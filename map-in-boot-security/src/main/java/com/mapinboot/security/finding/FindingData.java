@@ -16,6 +16,7 @@ final class FindingData {
     }
 
     static boolean chainAnalysisReady(AnalysisReport report) {
+        // Endpoint·Chain 수집과 최초 일치 분석이 모두 READY일 때만 Chain Finding 판정 허용
         return report != null && report.collectionReport() != null
                 && report.collectionReport().statusByAdapter().get("starter-endpoint-mapping") == AnalysisStatus.READY
                 && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY

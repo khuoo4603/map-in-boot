@@ -52,6 +52,7 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         List<Map.Entry<String, RequestMappingHandlerMapping>> mappings = singletonBeans(RequestMappingHandlerMapping.class);
         List<Map.Entry<String, RequestMappingHandlerAdapter>> adapters = singletonBeans(RequestMappingHandlerAdapter.class);
         List<Map.Entry<String, MappedInterceptor>> interceptors = singletonBeans(MappedInterceptor.class);
+        // 이미 생성된 MVC Singleton만 조회해 수집 중 Host Bean 초기화를 유발하지 않음
         boolean partial = false;
 
         for (Map.Entry<String, RequestMappingHandlerMapping> entry : mappings) {
@@ -67,6 +68,7 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
                 relationships.add(RuntimeData.relationship(serviceId, contextId, applicationId, mappingId, "CONTAINS"));
                 List<Map.Entry<RequestMappingInfo, HandlerMethod>> methods = new ArrayList<>(mapping.getHandlerMethods().entrySet());
                 methods.sort(Comparator.comparing(item -> item.getKey().toString() + "|" + handlerKey(item.getValue())));
+                // Endpoint Graph 연결은 Mapping Bean과 Handler 서명이 모두 같은 원본 Fact만 허용
                 for (Map.Entry<RequestMappingInfo, HandlerMethod> item : methods) {
                     String handler = handlerKey(item.getValue());
                     List<String> graphNodeIds = facts.stream()

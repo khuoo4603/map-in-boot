@@ -28,6 +28,7 @@
   const NODE_SAFE_MARGIN = 24;
   const ROUTE_CORRIDOR_CLEARANCE = 18;
   const ROUTE_REPLAN_COST = 96;
+  // Route 객체 수명에만 연결된 파생 Geometry 캐시로 Layout 간 재사용 방지
   const routeGeometryCache = new WeakMap();
   const FINDING_SECTION_PADDING_X = 28;
   const FINDING_SECTION_TOP_PADDING = 48;
@@ -7226,6 +7227,7 @@
   }
 
   function createClient(ElkConstructor = scope.ELK) {
+    // Worker 요청을 ID·Generation·View 기준으로 추적해 지연된 Layout 결과 격리
     let elk = null;
     let latestRequest = 0;
     let requestSequence = 0;
@@ -7246,6 +7248,7 @@
         } catch (error) { request.reject(error); }
         return;
       }
+      // 화면 요청 순서가 뒤집힌 응답은 표시 결과에서 제외
       if (requestId !== latestRequest) { request.resolve({ requestId, stale: true }); return; }
       try {
         const result = fallback ? semanticLayout(request.graph, request.elkLayout) : layout;

@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+// 구조 입력만으로 재현 가능한 Node·Edge ID 생성
 public class StableIdGenerator {
 
     // 서비스·NodeType·구조 키 기반 Node Stable ID 생성

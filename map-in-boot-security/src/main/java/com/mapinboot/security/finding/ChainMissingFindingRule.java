@@ -29,6 +29,7 @@ final class ChainMissingFindingRule {
         }
         List<Finding> findings = new ArrayList<>();
         for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
+            // 접근 제어가 필요한 Endpoint 중 MATCHED_BY가 없는 경우만 누락 후보
             List<AccessControlRequirement> requirements = AccessControlRequirement.forEndpoint(report, endpoint);
             if (requirements.isEmpty() || hasMatchedChain(report, endpoint)) {
                 continue;

@@ -46,6 +46,7 @@ final class PublicEndpointFindingRule {
             Relation securedBy = securedBy(report, endpoint, chain, policy);
             List<AccessControlRequirement> requirements = AccessControlRequirement.forEndpoint(report, endpoint);
             List<ProtectedPeer> protectedPeers = protectedPeers(report, endpoint, chains, policies);
+            // PERMIT_ALL 단독 근거로 Finding을 만들지 않고 동일 Controller의 비교 근거도 요구
             if (securedBy == null || (requirements.isEmpty() && protectedPeers.isEmpty())) {
                 continue;
             }

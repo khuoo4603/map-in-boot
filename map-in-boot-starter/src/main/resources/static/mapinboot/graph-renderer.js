@@ -1795,6 +1795,7 @@
   }
 
   function render(graph, layers, options = {}) {
+    // 원본 Graph와 Layout 표시 모델을 함께 사용해 SVG 요소 및 Inspector 참조 구성
     const findings = Array.isArray(options.findings) ? options.findings : [];
     const displayIds = options.displayIds || createDisplayIds(graph);
     if (graph.nodes.length > 0 && layers.svg) layers.svg.removeAttribute("hidden");
@@ -2951,6 +2952,7 @@
   }
 
   function updateState(rendered, graph, options = {}, layers = {}) {
+    // 구조 재렌더링 없이 선택·Finding·관계 강조 상태만 기존 SVG에 반영
     if (!rendered) return null;
     applyGraphViewState(layers.svg, options);
     const selection = options.selection || null;

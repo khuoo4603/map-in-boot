@@ -76,6 +76,7 @@ public final class SdkLoginService {
             return LoginResult.CSRF_INVALID;
         }
 
+        // 동일 세션의 CSRF 확인과 인증 상태 변경을 한 임계 구역에서 처리
         synchronized (session) {
             if (!validCsrfToken(session, csrfToken)) {
                 return LoginResult.CSRF_INVALID;
@@ -94,6 +95,7 @@ public final class SdkLoginService {
             }
 
             attemptLimiter.reset(remoteAddress);
+            // 인증 성공 시 세션 식별자와 CSRF 토큰을 함께 갱신
             request.changeSessionId();
             Instant now = Instant.now();
             session.setAttribute(AUTHENTICATED, Boolean.TRUE);

@@ -158,6 +158,7 @@
   }
 
   function classify(graph, analysisStatus = {}, endpointChainId = null) {
+    // 등록 누락과 현재 Chain 비적용을 구분하고 분석 상태 불완전 시 UNKNOWN 유지
     const nodes = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
     const edges = graph && Array.isArray(graph.edges) ? graph.edges : [];
     const nodeById = new Map(nodes.map((node) => [node.id, node]));

@@ -287,6 +287,7 @@
   }
 
   function relatedFindings(snapshot, selection, controllerGroups = [], graph = null, displayModel = null, overviewRouting = null) {
+    // 복합 표시 항목 선택을 원본 Node·Edge ID로 펼쳐 연결 Finding 확인
     const findings = snapshot && Array.isArray(snapshot.findings) ? snapshot.findings : [];
     if (!selection) return [];
     if (graph && displayModel && overviewRouting) {
@@ -333,6 +334,7 @@
   }
 
   function directRelations(graph, selection, controllerGroups = [], snapshot = null, displayModel = null, overviewRouting = null) {
+    // 선택 표시 항목과 원본 Graph 관계의 참조를 함께 보존해 상세 관계 구성
     if (!graph || !selection) return [];
     if (displayModel && overviewRouting) {
       const scope = resolveOverviewSelection(graph, selection, controllerGroups, snapshot, displayModel, overviewRouting);
@@ -364,6 +366,7 @@
   }
 
   function resolveOverviewSelection(graph, selection, controllerGroups, snapshot, displayModel, overviewRouting) {
+    // Overview 표시 인스턴스·복합 카드 선택을 실제 Graph 식별자와 경로로 환원
     const nodeIds = new Set();
     const edgeIds = new Set();
     const displayItemIds = new Set();
@@ -549,6 +552,7 @@
   }
 
   function related(graph, selection, controllerGroups = [], snapshot = null, displayModel = null, overviewRouting = null) {
+    // 현재 View 모델의 직접 이웃과 묶음 항목을 Inspector 기준으로 계산
     if (displayModel && overviewRouting) {
       return resolveOverviewSelection(graph, selection, controllerGroups, snapshot, displayModel, overviewRouting);
     }
@@ -770,6 +774,7 @@
     }
 
     function appendEvidence(parent, snapshot, ids, showRawIds = false, heading = "근거") {
+      // Snapshot에 실제 등록된 Evidence만 렌더링하고 누락 참조는 별도 상태로 표시
       if (heading) appendHeading(parent, heading);
       const evidenceIds = Array.from(new Set(copyIds(ids)));
       if (evidenceIds.length === 0) {
@@ -1384,6 +1389,7 @@
     }
 
     function renderRelations(parent, graph, item, selection, snapshot) {
+      // 원본 Edge 방향·관계명·Evidence를 유지한 선택 대상 관계 표시
       appendHeading(parent, "연결 관계");
       const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
       const relations = directRelations(graph, selection, current.controllerGroups, current.snapshot,

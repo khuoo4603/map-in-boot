@@ -115,6 +115,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         String requirementKey = stateSubjectKey(targetClass, method, "REQUIRES",
                 requirement.value(), requirement.claim());
         String pathOutcome;
+        // 선언된 Claim을 Handler 내부에서 검사하는 경로의 확정 범위만 평가 Fact로 기록
         if (!outcome.available()) {
             pathOutcome = "UNRESOLVED";
         } else if (outcome.enforced()) {
@@ -124,6 +125,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         } else {
             pathOutcome = "UNRESOLVED";
         }
+        // 지원 Opcode 밖의 경로가 섞이면 BYPASS 여부를 확정하지 않고 Coverage 하향
         String coverage = outcome.uncertain() || !outcome.available()
                 ? "INCOMPLETE" : "COMPLETE_SUPPORTED_PATH";
         String codeLocation = outcome.codeLocation() == null

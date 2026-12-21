@@ -937,6 +937,7 @@
   }
 
   function invalidateView() {
+    // 화면 전환 뒤 이전 Layout 응답을 무효화하되 Snapshot 범위 캐시는 재사용 가능 상태로 유지
     state.viewVersion += 1;
     state.layoutRequestId += 1;
     state.layout = null;
@@ -967,6 +968,7 @@
   }
 
   function currentViewGraphKey() {
+    // Snapshot 세대·화면·선택 Endpoint·고립 Node 설정을 표시 Graph 캐시 범위로 사용
     const viewSelection = isDetailView() ? state.selectedEndpointId
       : isFindingDetailView() ? state.detailApiId || `finding:${state.selectedFindingId || "none"}` : "";
     return `${state.snapshotGeneration}|${state.view}|${viewSelection}|${state.view === "all-flow" && state.includeUnconnectedNodes}`;
@@ -1954,6 +1956,7 @@
     const previousDetailApiId = state.detailApiId;
     const previousModalId = state.findingModalId;
     const modalWasOpen = Boolean(findingModal && !findingModal.hidden);
+    // 새 Snapshot마다 세대 키와 파생 Graph·Layout 캐시를 함께 교체
     const graph = graphRenderer.normalize(snapshot);
     state.snapshotGeneration += 1;
     state.viewGraphCache.clear();
@@ -2019,6 +2022,7 @@
   }
 
   function layoutCacheKey(graph) {
+    // 표시 Context와 Runtime 지문, 원본 관계 및 Finding 구성이 달라지면 Layout 재사용 금지
     const findingSections = (graph.findingSections || []).map((section) => [
       section.finding && section.finding.id,
       (section.nodeIds || []).slice().sort()
@@ -2100,6 +2104,7 @@
       runtimeArchitecture: state.snapshot && state.snapshot.runtimeArchitecture || null,
       findingSections: layoutSections
     };
+    // 요청 당시 화면 문맥을 캡처해 전환 후 도착한 Layout의 상태 덮어쓰기 차단
     const requestId = ++state.layoutRequestId;
     const viewVersion = state.viewVersion;
     const requestedView = state.view;

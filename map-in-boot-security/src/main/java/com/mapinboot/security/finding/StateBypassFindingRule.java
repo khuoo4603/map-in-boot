@@ -35,6 +35,7 @@ public final class StateBypassFindingRule {
                 continue;
             }
             for (Fact evaluation : evaluations.values()) {
+                // 동일 요구의 완전 지원 BYPASS_PATH와 양쪽 Evidence를 모두 확인
                 if (!matches(requirement, evaluation)
                         || !"BYPASS_PATH".equals(evaluation.attributes().get("pathOutcome"))
                         || !"COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get("coverage"))

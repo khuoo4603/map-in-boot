@@ -81,6 +81,7 @@ public class SecurityRuleEngine implements FindingEvaluator {
 
     @Override
     public FindingEvaluation evaluateWithDiagnostics(AnalysisReport report, SecurityGraph graph) {
+        // Finding 계산과 Graph 참조 검증을 분리해 근거가 불완전한 연결을 방지
         FindingEvaluation evaluation = evaluateWithoutGraph(report);
         if (graph == null || !evaluation.diagnostics().isEmpty() || evaluation.findings().isEmpty()) {
             return evaluation;

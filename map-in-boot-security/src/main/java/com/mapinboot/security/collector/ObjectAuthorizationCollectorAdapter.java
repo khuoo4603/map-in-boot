@@ -80,6 +80,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         boolean partial = discovery.partial();
 
+        // 애플리케이션 Endpoint만 안정된 순서로 분석하고 SDK·프레임워크 클래스는 제외
         for (Class<?> targetClass : ApplicationClassDiscovery.sortedClasses(discovery.targetClasses())) {
             if (ApplicationClassDiscovery.isFrameworkClass(targetClass)
                     || ApplicationClassDiscovery.isSdkOwnedClass(targetClass)) {
@@ -111,12 +112,14 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                         requirement == null ? null : requirement.resourceType()).scan(
                         method, parameterOrigins(method, location), List.of(), 0, new HashSet<>());
                 if (!outcome.available()) {
+                    // 바이트코드 분석 불가를 미수집 상태로 남기고 다른 Handler 분석 지속
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
                             "객체 인가 Bytecode 조회 불가: " + location));
                     continue;
                 }
                 if (outcome.uncertain()) {
+                    // 일부 경로만 추적된 결과는 근거와 함께 PARTIAL 상태로 보존
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
                             "객체 인가 호출 경로 일부 미지원: " + location));
@@ -611,6 +614,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             String descriptor = Type.getMethodDescriptor(method);
             String key = targetClass.getName() + "#" + method.getName() + descriptor + "|"
                     + parameterOrigins.stream().map(value -> value.kind().name()).collect(Collectors.joining(","));
+            // 순환 호출과 보조 메서드 깊이 초과는 안전 판단이 아닌 미확정 분석으로 반환
             if (!visited.add(key) || depth > MAX_HELPER_DEPTH) {
                 return new ScanOutcome(true, true, List.of(), List.of(), Set.of(), Set.of(),
                         Set.of(), Set.of(), Set.of(), Map.of());
@@ -635,6 +639,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
         }
 
         private Method resolveMethod(String owner, String name, String descriptor) {
+            // 동일 애플리케이션 범위의 확인 가능한 구체 메서드만 보조 추적으로 확장
             String ownerName = owner.replace('/', '.');
             if (name.startsWith("<") || BytecodeUsageScanner.isFrameworkOwner(owner)
                     || !applicationRoot(ownerName).equals(applicationRoot(targetClass.getName()))) {
@@ -715,6 +720,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     return ScanOutcome.unavailable();
                 }
                 List<Check> localChecks = new ArrayList<>();
+                // 주체·소유자 비교만으로는 거부가 성립하지 않으므로 후속 거부 경로까지 확인
                 for (Branch branch : branches) {
                     if (!mismatchBranchHasDenial(branch)) {
                         continue;
@@ -727,6 +733,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 checks.addAll(nestedChecks);
                 List<Check> pathChecks = new ArrayList<>(localChecks);
                 pathChecks.addAll(nestedPathChecks);
+                // 거부 객체 생성과 종료·반환 연결이 모두 확인됐는지 분리 집계
                 boolean effectiveDenial = instructions.stream().anyMatch(Instruction::denial);
                 boolean relatedException = tryCatchBlocks.stream().anyMatch(block -> {
                     Integer start = labels.get(block.start());
@@ -1038,6 +1045,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                             }
                         }
                         default -> {
+                            // 값 의미를 모델링하지 않은 Opcode는 분석 불확실성으로 보존
                             if (opcode != Opcodes.NOP && opcode != Opcodes.RETURN) {
                                 uncertain = true;
                             }

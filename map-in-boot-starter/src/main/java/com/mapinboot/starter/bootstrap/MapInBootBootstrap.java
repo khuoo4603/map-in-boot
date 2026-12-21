@@ -90,6 +90,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     // ApplicationReady 이후 단일 비동기 실행 위임
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
+        // 이 ApplicationContext의 기동 완료만 한 번 수락해 분석을 중복 실행하지 않음
         if (event.getApplicationContext() != applicationContext) {
             return;
         }
@@ -117,6 +118,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     private void analyze(String serviceId) {
         try {
             findingDiagnostics.set(List.of());
+            // 직전 보존본 조회는 현재 수집·분석 실행과 별도 상태로 유지
             restorePersistedSnapshot(serviceId);
             CollectionReport collected = collectionProvider.execute(
                     new CollectionContext(applicationContext, serviceId, instanceId), collectorAdapters);
@@ -207,6 +209,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     }
 
     private boolean isComplete(CollectionReport collection, AnalysisReport analysis) {
+        // 활성 Adapter 전체 READY와 필수 구조 Fact 존재를 Snapshot 재사용·보존 판단에 적용
         if (collection == null || analysis == null) {
             return false;
         }

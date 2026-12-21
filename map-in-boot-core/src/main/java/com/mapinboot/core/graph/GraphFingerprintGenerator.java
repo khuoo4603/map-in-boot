@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+// 표시 정보와 수집 시각을 제외한 Graph 구조 변경 식별
 public class GraphFingerprintGenerator {
 
     // UI 표현을 제외한 보안 구조 지문 생성

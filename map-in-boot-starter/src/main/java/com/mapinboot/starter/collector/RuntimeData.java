@@ -15,6 +15,7 @@ final class RuntimeData {
     }
 
     static String contextScope(ApplicationContext context) {
+        // 동일 ID를 재사용하는 부모·자식 Context도 계층과 Servlet 경로로 구분
         List<String> hierarchy = new ArrayList<>();
         ApplicationContext current = context;
         while (current != null) {
@@ -25,6 +26,7 @@ final class RuntimeData {
         String path = "";
         if (context instanceof WebApplicationContext webContext && webContext.getServletContext() != null) {
             try { path = webContext.getServletContext().getContextPath(); }
+            // Context 식별에 필요한 경로를 읽지 못한 상태를 별도 값으로 보존
             catch (RuntimeException exception) { path = "UNKNOWN"; }
         }
         return RuntimeArchitectureAssembler.stableContextId(context.getId(), context.getClass().getName(),

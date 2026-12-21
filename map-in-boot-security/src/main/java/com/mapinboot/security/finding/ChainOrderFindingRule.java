@@ -38,6 +38,7 @@ final class ChainOrderFindingRule {
             }
             Fact selectedChain = chains.get(matchedBy.targetKey());
             Fact selectedPolicy = selectedPolicy(report, endpoint, selectedChain, policies);
+            // 최초 적용 Chain이 PERMIT_ALL이고 연속 순서의 뒤 Chain에 보호 정책이 있을 때만 판정
             if (selectedChain == null || selectedPolicy == null
                     || !"PERMIT_ALL".equals(selectedPolicy.attributes().get("policyKind"))) {
                 continue;

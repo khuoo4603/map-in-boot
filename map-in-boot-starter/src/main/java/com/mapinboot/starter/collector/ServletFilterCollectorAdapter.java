@@ -53,6 +53,7 @@ public class ServletFilterCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         boolean partial = false;
+        // ServletContext 등록 메타데이터만 수집하고 Filter를 새로 생성하거나 실행하지 않음
         for (Map.Entry<String, ? extends FilterRegistration> entry : registrations.entrySet()) {
             try {
                 String registrationName = entry.getKey();

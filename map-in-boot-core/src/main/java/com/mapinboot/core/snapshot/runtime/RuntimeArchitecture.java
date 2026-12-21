@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-// 실제 기동 환경에서 확인한 프레임워크 객체와 구성 관계
+// 기동 시 확인한 프레임워크 객체와 수집 범위 상태를 보존하는 Runtime 구조
 public record RuntimeArchitecture(
         RuntimeEnvironment environment,
         List<RuntimeComponent> components,

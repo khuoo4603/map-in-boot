@@ -47,6 +47,7 @@ public final class LoginController {
                 csrfToken = loginService.csrfToken(request);
             }
         }
+        // 인증 여부와 CSRF 토큰 응답의 캐시 저장 방지
         return ResponseEntity.ok()
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(new AuthStatus(mode, authenticated, csrfToken));
@@ -99,6 +100,7 @@ public final class LoginController {
 
     private LoginRequest parseLoginRequest(HttpServletRequest request) throws IOException {
         try {
+            // JSON 파싱 전에 요청 본문 크기를 제한해 초과 입력 거부
             byte[] body = request.getInputStream().readNBytes(MAX_LOGIN_BODY_BYTES + 1);
             if (body.length > MAX_LOGIN_BODY_BYTES) {
                 return null;

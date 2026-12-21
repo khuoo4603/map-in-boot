@@ -159,6 +159,7 @@ final class FilterOrderFindingRule {
     }
 
     private OrderIssue orderIssue(List<RegisteredFilter> filters, Map<String, Evidence> evidenceById) {
+        // 가장 이른 인증 제공자보다 앞서 실행되는 코드 근거 확인 Guard만 순서 오류 후보
         RegisteredFilter provider = filters.stream()
                 .filter(this::authenticationProvider)
                 .min(Comparator.comparingInt(item -> filterOrder(item.fact())))

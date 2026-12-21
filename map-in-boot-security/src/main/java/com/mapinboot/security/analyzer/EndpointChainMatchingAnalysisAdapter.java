@@ -117,6 +117,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
                 expectedOrder++;
                 Coverage coverage = coverage(chain.matcher(), request);
                 if (coverage == Coverage.ALL) {
+                    // 실제 FilterChainProxy와 같은 등록 순서에서 첫 확정 일치만 적용
                     relations.add(relation(context.serviceId(), endpoint, chain.fact()));
                     PolicySelection policy = selectPolicy(policyCollection, chain, request, endpoint, endpoints);
                     if (policy.coverage() == Coverage.ALL) {
@@ -131,6 +132,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
                     break;
                 }
                 if (coverage == Coverage.PARTIAL || coverage == Coverage.UNKNOWN) {
+                    // 앞선 Chain의 적용 여부가 불확실하면 뒤 Chain을 선택하지 않음
                     partial = true;
                     diagnostics.add(diagnostic("선행 Chain 적용 여부 불확실: " + chain.fact().subjectKey()));
                     resolved = true;
@@ -315,6 +317,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             MatcherExpression matcher = policyMatcher(policy.fact());
             Coverage coverage = coverage(matcher, endpoint);
             if (coverage == Coverage.ALL) {
+                // 현재 Chain에서 처음 일치한 정책만 확정하고 뒤 정책은 shadowing 처리
                 return knownPolicy(policy.fact().attributes().get("policyKind"))
                         ? new PolicySelection(Coverage.ALL, policy, List.copyOf(shadowEvidence))
                         : new PolicySelection(Coverage.UNKNOWN, null);

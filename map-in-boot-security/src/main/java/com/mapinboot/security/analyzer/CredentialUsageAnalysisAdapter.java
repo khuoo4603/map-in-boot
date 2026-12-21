@@ -94,6 +94,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         Map<MethodLocation, ScanResult> scanCache = new HashMap<>();
         List<ResolvedUsage> resolvedUsages = new ArrayList<>();
 
+        // Handler에서 관찰 API까지 제한된 호출 경로와 인자 출처가 확인된 경우에만 관계 생성
         for (Fact endpoint : endpoints) {
             HandlerSignature handler = HandlerSignature.parse(endpoint.attributes().get("handler"));
             MethodLocation handlerLocation = handlerLocation(handler);
@@ -320,6 +321,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             }
             ScanResult scan = scan(current.location(), scanCache);
             if (!scan.available() || !scan.found()) {
+                // 추적 불가 메서드에 인증정보 인자 전달 가능성이 있을 때만 UNKNOWN 사유 누적
                 if (!scan.available() || hasCredentialArgument(current, start, usage)) {
                     String reason = scan.available() ? "메서드 구현 확인 불가" : "바이트코드 조회 불가";
                     unknownReasons.add(current.location().value() + " -> " + target.value()
@@ -646,6 +648,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private Map<Integer, Integer> forwardedParameters(MethodCall call, Map<Integer, Integer> currentOrigins) {
+        // 단일 원본 매개변수로 확인된 인자만 다음 호출의 출처로 전달
         Map<Integer, Integer> forwarded = new LinkedHashMap<>();
         for (int argumentIndex = 0; argumentIndex < call.argumentOrigins().size(); argumentIndex++) {
             Set<Origin> origins = call.argumentOrigins().get(argumentIndex);
@@ -696,6 +699,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private ScanResult scan(MethodLocation location, Map<MethodLocation, ScanResult> cache) {
+        // 분석 실행 안에서만 Bytecode 결과를 재사용해 반복 class resource 읽기 방지
         ScanResult cached = cache.get(location);
         if (cached != null) {
             return cached;

@@ -6,6 +6,7 @@ import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import java.util.List;
 
+// 필수 입력이나 Runtime 대상을 확보하지 못한 수집 결과의 UNKNOWN·Diagnostic 표준화
 final class CollectorResults {
     private CollectorResults() {
     }

@@ -224,6 +224,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         @Override
         public void visitLdcInsn(Object value) {
+            // 상수 문자열만 Claim 이름 추적 대상으로 보존
             pushValue(value instanceof String string ? new StackValue(string, null) : StackValue.unknown(),
                     value instanceof Long || value instanceof Double ? 2 : 1);
         }
@@ -286,6 +287,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         @Override
         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+            // 분기 이후 Stack 출처를 이어 붙이지 않아 동적 경로 Claim을 추정하지 않음
             stack.clear();
         }
 
@@ -318,6 +320,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         @Override
         public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+            // JWT API 호출과 Claims Map 접근을 호출 위치 기준으로 연결
             List<StackValue> arguments = arguments(descriptor);
             StackValue receiver = opcode == Opcodes.INVOKESTATIC ? null : peek();
             List<String> argumentLiterals = arguments.stream().map(StackValue::literal).toList();

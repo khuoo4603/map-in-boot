@@ -203,6 +203,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private Applicability applicability(Fact method) {
+        // Annotation 선언만으로 집행을 단정하지 않고 Proxy와 보안 인프라 근거까지 요구
         String annotationType = method.attributes().get("annotationType");
         if (!METHOD_ANNOTATIONS.contains(annotationType)) {
             return Applicability.UNKNOWN;
@@ -225,6 +226,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             return new UrlAnalysis(AnalysisStatus.UNKNOWN, Map.of());
         }
         try {
+            // URL Chain 판정은 Endpoint Analyzer의 우선순위 계약을 재사용
             AnalysisResult result = new EndpointChainMatchingAnalysisAdapter().analyze(context);
             if (result.status() == AnalysisStatus.UNKNOWN) {
                 diagnostics.add(diagnostic("기존 Endpoint·URL 정책 분석 결과 UNKNOWN"));
