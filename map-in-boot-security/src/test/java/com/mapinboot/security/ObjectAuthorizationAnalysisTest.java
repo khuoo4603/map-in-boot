@@ -19,7 +19,6 @@ import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.security.analyzer.AuthorizationAnalysisAdapter;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.HeaderUsageCollectorAdapter;
 import com.mapinboot.security.collector.JwtUsageCollectorAdapter;
 import com.mapinboot.security.collector.ObjectAuthorizationCollectorAdapter;
@@ -113,15 +112,6 @@ class ObjectAuthorizationAnalysisTest {
                     .count());
             assertTrue(graph.edges().stream()
                     .anyMatch(edge -> edge.type() == EdgeType.USES_FOR_AUTHORIZATION));
-        }
-    }
-
-    @Test
-    void registersObjectAdaptersWithoutChangingExistingRuleEngine() {
-        try (AnnotationConfigApplicationContext context = context(
-                FixtureConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(ObjectAuthorizationCollectorAdapter.class).size());
-            assertEquals(1, context.getBeansOfType(AuthorizationAnalysisAdapter.class).size());
         }
     }
 

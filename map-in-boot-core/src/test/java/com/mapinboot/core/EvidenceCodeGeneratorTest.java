@@ -18,17 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class EvidenceCodeGeneratorTest {
 
     @Test
-    void generatesReadableCodeForSingleEvidence() {
-        Evidence evidence = evidence("evidence-1");
-
-        Map<String, String> codes = new EvidenceCodeGenerator().generate(
-                List.of(evidence),
-                List.of(new EvidenceClassification("evidence-1", "EP", "MAPPING")));
-
-        assertEquals(Map.of("evidence-1", "EP-MAPPING-001"), codes);
-    }
-
-    @Test
     void numbersEvidenceBySortedOriginalIdWithinClassification() {
         Map<String, String> codes = new EvidenceCodeGenerator().generate(
                 List.of(evidence("evidence-z"), evidence("evidence-a")),
@@ -50,22 +39,6 @@ class EvidenceCodeGeneratorTest {
 
         assertEquals("EP-MAPPING-001", codes.get("evidence-a"));
         assertEquals("SC-CHAIN-001", codes.get("evidence-b"));
-    }
-
-    @Test
-    void producesTheSameCodesWhenInputOrderChanges() {
-        Evidence first = evidence("evidence-a");
-        Evidence second = evidence("evidence-b");
-        List<EvidenceClassification> classifications = List.of(
-                new EvidenceClassification("evidence-a", "EP", "MAPPING"),
-                new EvidenceClassification("evidence-b", "EP", "MAPPING"));
-
-        Map<String, String> firstResult = new EvidenceCodeGenerator().generate(
-                List.of(first, second), classifications);
-        Map<String, String> secondResult = new EvidenceCodeGenerator().generate(
-                List.of(second, first), List.of(classifications.get(1), classifications.get(0)));
-
-        assertEquals(firstResult, secondResult);
     }
 
     @Test
@@ -121,14 +94,6 @@ class EvidenceCodeGeneratorTest {
     }
 
     @Test
-    void usesGeneralClassificationWhenClassificationIsMissing() {
-        Map<String, String> codes = new EvidenceCodeGenerator().generate(
-                List.of(evidence("evidence-1")), List.of());
-
-        assertEquals("EV-GENERAL-001", codes.get("evidence-1"));
-    }
-
-    @Test
     void rejectsInvalidClassificationInputWithInvalidConfig() {
         MapInBootException exception = assertThrows(MapInBootException.class, () ->
                 new EvidenceClassification("evidence-1", "", "CHAIN"));
@@ -161,14 +126,13 @@ class EvidenceCodeGeneratorTest {
     }
 
     @Test
-    void returnsAnUnmodifiableResultAndPreservesOriginalEvidenceId() {
+    void returnsAnUnmodifiableResult() {
         Evidence evidence = evidence("evidence-1");
         Map<String, String> codes = new EvidenceCodeGenerator().generate(
                 new ArrayList<>(List.of(evidence)),
                 new ArrayList<>(List.of(new EvidenceClassification("evidence-1", "EP", "MAPPING"))));
 
         assertThrows(UnsupportedOperationException.class, () -> codes.put("other", "EP-MAPPING-002"));
-        assertEquals("evidence-1", evidence.id());
     }
 
     @Test

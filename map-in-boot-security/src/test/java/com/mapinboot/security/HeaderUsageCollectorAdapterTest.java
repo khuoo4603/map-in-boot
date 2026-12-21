@@ -13,7 +13,6 @@ import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.HeaderUsageCollectorAdapter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -122,13 +121,6 @@ class HeaderUsageCollectorAdapterTest {
             SecurityGraph graph = new GraphBuilder().build("account", report);
 
             assertEquals(collection.facts().size(), graph.nodes().size());
-        }
-    }
-
-    @Test
-    void registersHeaderCollectorThroughSecurityAutoConfiguration() {
-        try (AnnotationConfigApplicationContext context = context(MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(HeaderUsageCollectorAdapter.class).size());
         }
     }
 

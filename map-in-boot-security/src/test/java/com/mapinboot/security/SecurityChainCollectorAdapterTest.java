@@ -451,24 +451,6 @@ class SecurityChainCollectorAdapterTest {
     }
 
     @Test
-    void registersCollectorWhenSecurityRuntimeIsAvailable() {
-        try (AnnotationConfigApplicationContext withSecurity = context(
-                RuntimeSecurityConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, withSecurity.getBeansOfType(SecurityChainCollectorAdapter.class).size());
-            assertEquals(1, withSecurity.getBeansOfType(EndpointChainMatchingAnalysisAdapter.class).size());
-            assertEquals(1, withSecurity.getBeansOfType(FilterRegistrationAnalysisAdapter.class).size());
-            assertEquals(1, withSecurity.getBeansOfType(com.mapinboot.security.finding.SecurityRuleEngine.class).size());
-        }
-        try (AnnotationConfigApplicationContext withoutSecurity = context(
-                NoSecurityConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, withoutSecurity.getBeansOfType(SecurityChainCollectorAdapter.class).size());
-            assertEquals(1, withoutSecurity.getBeansOfType(EndpointChainMatchingAnalysisAdapter.class).size());
-            assertEquals(1, withoutSecurity.getBeansOfType(FilterRegistrationAnalysisAdapter.class).size());
-            assertEquals(1, withoutSecurity.getBeansOfType(com.mapinboot.security.finding.SecurityRuleEngine.class).size());
-        }
-    }
-
-    @Test
     void doesNotRegisterSecurityAdaptersWhenMapInBootIsDisabled() {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources().addFirst(

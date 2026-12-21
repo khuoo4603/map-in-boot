@@ -18,7 +18,6 @@ import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.security.analyzer.CredentialUsageAnalysisAdapter;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.starter.snapshot.SnapshotAssembler;
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -29,7 +28,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Type;
-import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -481,17 +479,12 @@ class CredentialUsageAnalysisAdapterTest {
     }
 
     @Test
-    void registersAnalyzerAndDoesNotRequireFactTypes() {
+    void declaresCredentialUsageTypesAndRequirements() {
         CredentialUsageAnalysisAdapter adapter = new CredentialUsageAnalysisAdapter();
         assertEquals(Set.of(), adapter.requiredFactTypes());
         assertEquals(Set.of("READS_SECURITY_DATA", "WRITES_SECURITY_DATA",
                 "CONVERTS_TO_AUTHORITY", "USES_FOR_AUTHORIZATION"), adapter.getSupportedTypes());
 
-        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
-            context.register(MapInBootSecurityAutoConfiguration.class);
-            context.refresh();
-            assertEquals(1, context.getBeansOfType(CredentialUsageAnalysisAdapter.class).size());
-        }
     }
 
     private AnalysisReport execute(List<Fact> facts) {

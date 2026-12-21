@@ -1,7 +1,6 @@
 package com.mapinboot.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mapinboot.core.analysis.AnalysisProvider;
@@ -19,6 +18,16 @@ import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.snapshot.Snapshot;
+import com.mapinboot.security.analyzer.AuthorizationAnalysisAdapter;
+import com.mapinboot.security.analyzer.BusinessStateAnalysisAdapter;
+import com.mapinboot.security.analyzer.CredentialUsageAnalysisAdapter;
+import com.mapinboot.security.analyzer.MethodSecurityAnalysisAdapter;
+import com.mapinboot.security.collector.BusinessStateCollectorAdapter;
+import com.mapinboot.security.collector.HeaderUsageCollectorAdapter;
+import com.mapinboot.security.collector.JwtUsageCollectorAdapter;
+import com.mapinboot.security.collector.MethodSecurityCollectorAdapter;
+import com.mapinboot.security.collector.ObjectAuthorizationCollectorAdapter;
+import com.mapinboot.security.collector.SessionUsageCollectorAdapter;
 import com.mapinboot.security.analyzer.EndpointChainMatchingAnalysisAdapter;
 import com.mapinboot.security.analyzer.FilterRegistrationAnalysisAdapter;
 import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
@@ -60,8 +69,6 @@ class SecurityRuntimeSnapshotIntegrationTest {
             SecurityChainCollectorAdapter chainCollector = context.getBean(SecurityChainCollectorAdapter.class);
             EndpointChainMatchingAnalysisAdapter analyzer = context.getBean(EndpointChainMatchingAnalysisAdapter.class);
             SecurityRuleEngine ruleEngine = context.getBean(SecurityRuleEngine.class);
-            assertNotNull(chainCollector);
-            assertNotNull(analyzer);
 
             CollectionReport collection = collect(context, chainCollector);
             assertEquals(AnalysisStatus.READY, collection.statusByAdapter().get("starter-endpoint-mapping"));
@@ -230,6 +237,13 @@ class SecurityRuntimeSnapshotIntegrationTest {
                     assertEquals(1, context.getBeansOfType(EndpointChainMatchingAnalysisAdapter.class).size());
                     assertEquals(1, context.getBeansOfType(FilterRegistrationAnalysisAdapter.class).size());
                     assertEquals(1, context.getBeansOfType(SecurityRuleEngine.class).size());
+                    for (Class<?> type : List.of(BusinessStateCollectorAdapter.class, BusinessStateAnalysisAdapter.class,
+                            ObjectAuthorizationCollectorAdapter.class, AuthorizationAnalysisAdapter.class,
+                            HeaderUsageCollectorAdapter.class, JwtUsageCollectorAdapter.class, SessionUsageCollectorAdapter.class,
+                            MethodSecurityCollectorAdapter.class, MethodSecurityAnalysisAdapter.class,
+                            CredentialUsageAnalysisAdapter.class)) {
+                        assertEquals(1, context.getBeansOfType(type).size(), type.getSimpleName());
+                    }
                 });
     }
 

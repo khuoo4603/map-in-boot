@@ -14,7 +14,6 @@ import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.SessionUsageCollectorAdapter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
@@ -165,13 +164,6 @@ class SessionUsageCollectorAdapterTest {
             assertTrue(graph.nodes().stream().allMatch(node ->
                     node.evidenceIds().stream().allMatch(id -> collection.evidence().stream()
                             .anyMatch(evidence -> evidence.id().equals(id)))));
-        }
-    }
-
-    @Test
-    void registersCollectorThroughSecurityAutoConfiguration() {
-        try (AnnotationConfigApplicationContext context = context(MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(SessionUsageCollectorAdapter.class).size());
         }
     }
 

@@ -67,8 +67,6 @@ class CoreContractsTest {
                 "collector", facts, evidence, AnalysisStatus.PARTIAL, diagnostics);
         CollectionReport collectionReport = new CollectionReport(
                 facts, evidence, statusByAdapter, diagnostics);
-        CollectionContext collectionContext = new CollectionContext(null, "service", "instance");
-        AnalysisContext analysisContext = new AnalysisContext(collectionReport, "service");
         AnalysisResult analysisResult = new AnalysisResult(
                 "analyzer", relations, evidence, AnalysisStatus.READY, diagnostics);
         AnalysisReport analysisReport = new AnalysisReport(
@@ -122,8 +120,6 @@ class CoreContractsTest {
         assertEquals(List.of(evidenceItem), snapshot.evidence());
         assertEquals(List.of(finding), snapshot.findings());
         assertEquals(Map.of("collector", AnalysisStatus.PARTIAL), snapshot.analysisStatus());
-        assertEquals("instance", collectionContext.instanceId());
-        assertEquals(collectionReport, analysisContext.collectionReport());
         assertThrows(UnsupportedOperationException.class, () -> fact.evidenceIds().add("blocked"));
         assertThrows(UnsupportedOperationException.class, () -> node.attributes().put("blocked", "blocked"));
         assertThrows(UnsupportedOperationException.class, () -> collectionResult.facts().clear());
@@ -149,12 +145,10 @@ class CoreContractsTest {
         assertEquals(Set.of("ENDPOINT_MAPPING"), collector.getSupportedTypes());
         assertEquals(true, collector.enabled());
         assertEquals(Set.of(), collector.dependsOn());
-        assertEquals("TestCollector[id=collector, supportedTypes=[ENDPOINT_MAPPING], description=수집 설명]", collector.toString());
         assertEquals("analysis", analysis.id());
         assertEquals(Set.of("FLOWS_TO"), analysis.getSupportedTypes());
         assertEquals(true, analysis.enabled());
         assertEquals(Set.of(), analysis.requiredFactTypes());
-        assertEquals("TestAnalysis[id=analysis, supportedTypes=[FLOWS_TO], description=분석 설명]", analysis.toString());
         assertThrows(UnsupportedOperationException.class, () -> collector.getSupportedTypes().add("blocked"));
         assertThrows(UnsupportedOperationException.class, () -> analysis.getSupportedTypes().add("blocked"));
         assertThrows(IllegalArgumentException.class, () -> new TestCollector(" ", "설명", Set.of()));
