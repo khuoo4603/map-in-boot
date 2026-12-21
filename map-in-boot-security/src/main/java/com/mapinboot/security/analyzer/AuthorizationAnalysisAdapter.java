@@ -1,5 +1,7 @@
 package com.mapinboot.security.analyzer;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
@@ -24,12 +26,6 @@ import java.util.TreeSet;
 
 // 객체 인가 Fact와 실제 Handler·인증정보 관계 분석
 public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String OBJECT_TYPE = "OBJECT_AUTHORIZATION";
-    private static final String JWT_TYPE = "JWT_USAGE";
-    private static final String PRINCIPAL_TYPE = "PRINCIPAL_USAGE";
-    private static final String HEADER_TYPE = "HEADER_USAGE";
-
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public AuthorizationAnalysisAdapter() {
@@ -45,8 +41,8 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
 
         CollectionReport report = context.collectionReport();
         Map<String, Evidence> evidenceById = AnalysisData.evidenceById(report.evidence());
-        List<Fact> endpoints = AnalysisData.factsBySubject(report, ENDPOINT_TYPE);
-        List<Fact> objects = AnalysisData.factsBySubject(report, OBJECT_TYPE);
+        List<Fact> endpoints = AnalysisData.factsBySubject(report, MapInBootConstants.FactType.ENDPOINT_MAPPING);
+        List<Fact> objects = AnalysisData.factsBySubject(report, MapInBootConstants.FactType.OBJECT_AUTHORIZATION);
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Map<RelationKey, RelationData> relationData = new TreeMap<>(Comparator
                 .comparing(RelationKey::sourceKey)
@@ -60,9 +56,9 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
                 diagnostics.add(diagnostic("객체 인가 Fact Evidence 확인 불가: " + object.subjectKey()));
                 continue;
             }
-            String handler = object.attributes().get("handler");
+            String handler = object.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
             List<Fact> matchingEndpoints = endpoints.stream()
-                    .filter(endpoint -> handler != null && handler.equals(endpoint.attributes().get("handler")))
+                    .filter(endpoint -> handler != null && handler.equals(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
                     .toList();
             if (matchingEndpoints.isEmpty()) {
                 partial = true;
@@ -112,44 +108,44 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private Fact matchingCredential(CollectionReport report, Fact object) {
-        String source = object.attributes().get("credentialSource");
-        String location = object.attributes().get("credentialCodeLocation");
-        String owner = object.attributes().get("credentialApiOwner");
-        String name = object.attributes().get("credentialApiName");
-        String descriptor = object.attributes().get("credentialApiDescriptor");
-        String headerName = object.attributes().get("headerName");
+        String source = object.attributes().get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE);
+        String location = object.attributes().get(SecurityConstants.FactAttribute.CREDENTIAL_CODE_LOCATION);
+        String owner = object.attributes().get(SecurityConstants.FactAttribute.CREDENTIAL_API_OWNER);
+        String name = object.attributes().get(SecurityConstants.FactAttribute.CREDENTIAL_API_NAME);
+        String descriptor = object.attributes().get(SecurityConstants.FactAttribute.CREDENTIAL_API_DESCRIPTOR);
+        String headerName = object.attributes().get(MapInBootConstants.FactAttribute.HEADER_NAME);
         return report.facts().stream()
                 .filter(this::isCredentialFact)
                 .filter(fact -> matchesSource(fact, source))
                 .filter(fact -> location == null || matchesLocation(fact, location))
-                .filter(fact -> owner == null || owner.equals(fact.attributes().get("apiOwner")))
-                .filter(fact -> name == null || name.equals(fact.attributes().get("apiName")))
-                .filter(fact -> descriptor == null || descriptor.equals(fact.attributes().get("apiDescriptor")))
-                .filter(fact -> headerName == null || headerName.equals(fact.attributes().get("headerName")))
+                .filter(fact -> owner == null || owner.equals(fact.attributes().get(MapInBootConstants.FactAttribute.API_OWNER)))
+                .filter(fact -> name == null || name.equals(fact.attributes().get(MapInBootConstants.FactAttribute.API_NAME)))
+                .filter(fact -> descriptor == null || descriptor.equals(fact.attributes().get(MapInBootConstants.FactAttribute.API_DESCRIPTOR)))
+                .filter(fact -> headerName == null || headerName.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HEADER_NAME)))
                 .sorted(Comparator.comparing(Fact::subjectKey))
                 .findFirst()
                 .orElse(null);
     }
 
     private boolean matchesLocation(Fact fact, String location) {
-        String factLocation = fact.attributes().get("codeLocation");
+        String factLocation = fact.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION);
         if (location.equals(factLocation)) {
             return true;
         }
-        return HEADER_TYPE.equals(fact.type()) && factLocation != null
+        return MapInBootConstants.FactType.HEADER_USAGE.equals(fact.type()) && factLocation != null
                 && factLocation.startsWith(location + "@parameter[");
     }
 
     private boolean isCredentialFact(Fact fact) {
-        return fact != null && Set.of(JWT_TYPE, PRINCIPAL_TYPE, HEADER_TYPE).contains(fact.type());
+        return fact != null && Set.of(MapInBootConstants.FactType.JWT_USAGE, MapInBootConstants.FactType.PRINCIPAL_USAGE, MapInBootConstants.FactType.HEADER_USAGE).contains(fact.type());
     }
 
     private boolean matchesSource(Fact fact, String source) {
         return switch (source) {
-            case "JWT_SUBJECT" -> JWT_TYPE.equals(fact.type());
-            case "AUTHENTICATION_NAME" -> PRINCIPAL_TYPE.equals(fact.type())
-                    && "AUTHENTICATION".equals(fact.attributes().get("sourceKind"));
-            case "REQUEST_HEADER" -> HEADER_TYPE.equals(fact.type());
+            case "JWT_SUBJECT" -> MapInBootConstants.FactType.JWT_USAGE.equals(fact.type());
+            case "AUTHENTICATION_NAME" -> MapInBootConstants.FactType.PRINCIPAL_USAGE.equals(fact.type())
+                    && "AUTHENTICATION".equals(fact.attributes().get(MapInBootConstants.FactAttribute.SOURCE_KIND));
+            case "REQUEST_HEADER" -> MapInBootConstants.FactType.HEADER_USAGE.equals(fact.type());
             default -> false;
         };
     }
@@ -177,8 +173,8 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
         if (isBlank(sourceKey) || isBlank(targetKey) || evidenceIds.isEmpty()) {
             return;
         }
-        RelationKey key = new RelationKey(sourceKey, targetKey, type, attributes.get("securityKind"),
-                attributes.get("policySource"), attributes.get("credentialSource"));
+        RelationKey key = new RelationKey(sourceKey, targetKey, type, attributes.get(MapInBootConstants.RelationAttribute.SECURITY_KIND),
+                attributes.get(MapInBootConstants.FactAttribute.POLICY_SOURCE), attributes.get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE));
         relationData.computeIfAbsent(key, ignored -> new RelationData(
                         sourceKey, targetKey, type, attributes, confidence))
                 .evidenceIds.addAll(evidenceIds);
@@ -190,9 +186,9 @@ public class AuthorizationAnalysisAdapter extends AbstractAnalysisAdapter {
 
     private Map<String, String> authorizationAttributes(Fact object) {
         return Map.of(
-                "credentialSource", object.attributes().get("credentialSource"),
-                "policySource", "OBJECT",
-                "securityKind", "AUTHORIZATION");
+                MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE, object.attributes().get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE),
+                MapInBootConstants.FactAttribute.POLICY_SOURCE, "OBJECT",
+                MapInBootConstants.RelationAttribute.SECURITY_KIND, MapInBootConstants.RelationSecurityKind.AUTHORIZATION);
     }
 
     private AnalysisResult unknown(String summary) {

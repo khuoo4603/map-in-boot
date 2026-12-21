@@ -1,7 +1,9 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
-  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SVG_NS = window.MapInBootFlow.svgNamespace;
   const NODE_WIDTH = 260;
   const NODE_HEIGHT = 120;
   const MIN_ZOOM = 0.2;

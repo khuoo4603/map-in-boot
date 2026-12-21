@@ -11,6 +11,7 @@ import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.HandlerSignature;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.status.EvidenceSource;
@@ -37,6 +38,33 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CoreContractsTest {
+
+    @Test
+    void unavailableCollectionRemainsUnknownWithDiagnostic() {
+        CollectionResult result = CollectionResult.unavailable("collector", "수집 대상 부재");
+
+        assertEquals(List.of(), result.facts());
+        assertEquals(List.of(), result.evidence());
+        assertEquals(AnalysisStatus.UNKNOWN, result.status());
+        assertEquals("collector", result.adapterId());
+        assertEquals(1, result.diagnostics().size());
+        assertEquals(ErrorCode.INVALID_STATE, result.diagnostics().get(0).errorCode());
+        assertEquals("수집 대상 부재", result.diagnostics().get(0).summary());
+    }
+
+    @Test
+    void handlerSignatureKeepsExistingFormatAndParseBoundary() {
+        String value = HandlerSignature.format(
+                "com.example.Controller", "save", List.of("[Ljava.lang.String;", "int"));
+
+        assertEquals("com.example.Controller#save([Ljava.lang.String;,int)", value);
+        assertEquals(new HandlerSignature("com.example.Controller", "save",
+                        List.of("[Ljava.lang.String;", "int")), HandlerSignature.parse(value));
+        assertEquals(new HandlerSignature("com.example.Controller", "list", List.of()),
+                HandlerSignature.parse("com.example.Controller#list()"));
+        assertEquals(null, HandlerSignature.parse(null));
+        assertEquals(null, HandlerSignature.parse("com.example.Controller#list"));
+    }
 
     @Test
     void collectionRecordsPreserveDefensiveCopies() {

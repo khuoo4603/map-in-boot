@@ -1,5 +1,7 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
@@ -16,8 +18,8 @@ import java.util.TreeSet;
 
 // 독립 상태 요구와 완결된 상태 우회 경로의 평가
 public final class StateBypassFindingRule {
-    private static final String STATE_TYPE = "BUSINESS_SECURITY_STATE";
-    private static final String EVALUATION_TYPE = "BUSINESS_STATE_EVALUATION";
+    private static final String RULE_ID = "STATE_BYPASS";
+
 
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
@@ -26,8 +28,8 @@ public final class StateBypassFindingRule {
             return List.of();
         }
         Set<String> availableEvidence = evidenceById(report).keySet();
-        Map<String, Fact> requirements = factsBySubject(report, STATE_TYPE, true);
-        Map<String, Fact> evaluations = factsBySubject(report, EVALUATION_TYPE, false);
+        Map<String, Fact> requirements = factsBySubject(report, MapInBootConstants.FactType.BUSINESS_SECURITY_STATE, true);
+        Map<String, Fact> evaluations = factsBySubject(report, MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION, false);
         Map<String, Finding> findings = new LinkedHashMap<>();
 
         for (Fact requirement : requirements.values()) {
@@ -37,17 +39,17 @@ public final class StateBypassFindingRule {
             for (Fact evaluation : evaluations.values()) {
                 // 동일 요구의 완전 지원 BYPASS_PATH와 양쪽 Evidence를 모두 확인
                 if (!matches(requirement, evaluation)
-                        || !"BYPASS_PATH".equals(evaluation.attributes().get("pathOutcome"))
-                        || !"COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get("coverage"))
+                        || !"BYPASS_PATH".equals(evaluation.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))
+                        || !"COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))
                         || !FindingData.hasEvidence(evaluation, availableEvidence)) {
                     continue;
                 }
                 Set<String> evidenceIds = new TreeSet<>(requirement.evidenceIds());
                 evidenceIds.addAll(evaluation.evidenceIds());
                 Finding finding = new Finding(
-                        idGenerator.generate("STATE_BYPASS", List.of(
+                        idGenerator.generate(RULE_ID, List.of(
                                 requirement.subjectKey(), evaluation.subjectKey())),
-                        "STATE_BYPASS",
+                        RULE_ID,
                         "업무 보안 상태 검증 우회 경로",
                         "선언된 업무 보안 상태 요구가 확인된 경로에서 상태 검증 없이 보호 업무에 도달할 수 있습니다.",
                         Confidence.CONFIRMED,
@@ -66,7 +68,7 @@ public final class StateBypassFindingRule {
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type, boolean requires) {
         Map<String, Fact> factsBySubject = new LinkedHashMap<>();
         for (Fact fact : FindingData.facts(report, type)) {
-            if (requires != "REQUIRES".equals(fact.attributes().get("stateAction"))) {
+            if (requires != MapInBootConstants.StateAction.REQUIRES.equals(fact.attributes().get(MapInBootConstants.FactAttribute.STATE_ACTION))) {
                 continue;
             }
             Fact existing = factsBySubject.putIfAbsent(fact.subjectKey(), fact);
@@ -79,11 +81,11 @@ public final class StateBypassFindingRule {
     }
 
     private boolean matches(Fact requirement, Fact evaluation) {
-        return same(requirement.subjectKey(), evaluation.attributes().get("requirementKey"))
-                && same(requirement.attributes().get("handler"), evaluation.attributes().get("handler"))
-                && same(requirement.attributes().get("stateName"), evaluation.attributes().get("stateName"))
-                && requirement.attributes().getOrDefault("claim", "")
-                .equals(evaluation.attributes().getOrDefault("claimName", ""));
+        return same(requirement.subjectKey(), evaluation.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KEY))
+                && same(requirement.attributes().get(MapInBootConstants.FactAttribute.HANDLER), evaluation.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                && same(requirement.attributes().get(MapInBootConstants.FactAttribute.STATE_NAME), evaluation.attributes().get(MapInBootConstants.FactAttribute.STATE_NAME))
+                && requirement.attributes().getOrDefault(SecurityConstants.FactAttribute.CLAIM, "")
+                .equals(evaluation.attributes().getOrDefault(MapInBootConstants.FactAttribute.CLAIM_NAME, ""));
     }
 
     private Map<String, Evidence> evidenceById(AnalysisReport report) {

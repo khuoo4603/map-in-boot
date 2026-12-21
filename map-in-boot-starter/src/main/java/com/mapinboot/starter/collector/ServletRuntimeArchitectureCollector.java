@@ -1,5 +1,6 @@
 package com.mapinboot.starter.collector;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Fact;
@@ -29,7 +30,6 @@ import org.springframework.web.context.WebApplicationContext;
 
 // 실제 ServletContext와 등록된 Servlet·Filter 구성 수집
 public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureCollector {
-    private static final String DISPATCHER_SERVLET = "org.springframework.web.servlet.DispatcherServlet";
     private final ApplicationContext applicationContext;
     private final StableIdGenerator graphIdGenerator = new StableIdGenerator();
 
@@ -70,7 +70,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
         String serverId = serverId(serviceId, contextId);
         TomcatCollection tomcat = collectTomcat(serviceId, contextId, servletContext, serverId,
                 components, relationships, evidence);
-        String containerId = RuntimeData.componentId(serviceId, contextId, "SERVLET_CONTEXT", contextPath, className);
+        String containerId = RuntimeArchitectureAssembler.stableId(serviceId, "SERVLET_CONTEXT", contextId, contextPath, className);
         Map<String, String> contextAttributes = new TreeMap<>();
         contextAttributes.put("contextPath", value(contextPath));
         contextAttributes.put("serverInfo", value(serverInfo));
@@ -109,17 +109,18 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 ServletRegistration registration = entry.getValue();
                 List<String> mappings = registration.getMappings().stream().sorted().toList();
                 String servletClass = registration.getClassName();
-                String kind = DISPATCHER_SERVLET.equals(servletClass) ? "DISPATCHER_SERVLET" : "SERVLET_REGISTRATION";
-                String id = RuntimeData.componentId(serviceId, contextId, kind, name, String.join("|", mappings) + "|" + servletClass);
+                String kind = org.springframework.web.servlet.DispatcherServlet.class.getName().equals(servletClass)
+                        ? "DISPATCHER_SERVLET" : "SERVLET_REGISTRATION";
+                String id = RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, name, String.join("|", mappings) + "|" + servletClass);
                 List<String> graphNodeIds = facts.stream()
-                        .filter(fact -> "SERVLET_REGISTRATION".equals(fact.type())
-                                && name.equals(fact.attributes().get("servletName")))
+                        .filter(fact -> MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())
+                                && name.equals(fact.attributes().get(MapInBootConstants.FactAttribute.SERVLET_NAME)))
                         .map(fact -> graphIdGenerator.generate(serviceId, NodeType.SERVLET, fact.subjectKey()))
                         .sorted().toList();
                 Map<String, String> attributes = new TreeMap<>();
-                attributes.put("registrationName", name);
-                attributes.put("urlPatterns", String.join(",", mappings));
-                if (servletClass != null && !servletClass.isBlank()) attributes.put("servletClass", servletClass);
+                attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_NAME, name);
+                attributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, String.join(",", mappings));
+                if (servletClass != null && !servletClass.isBlank()) attributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, servletClass);
                 addEvidence(evidence, id, "servlet:" + name, "실제 Servlet 등록");
                 components.add(new RuntimeComponent(id, kind, servletClass, name, contextId, containerId,
                         attributes, graphNodeIds, List.of(id)));
@@ -143,18 +144,19 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 String name = entry.getKey();
                 FilterRegistration registration = entry.getValue();
                 String filterClass = registration.getClassName();
-                String id = RuntimeData.componentId(serviceId, contextId, "SERVLET_FILTER_REGISTRATION", name, filterClass);
+                String id = RuntimeArchitectureAssembler.stableId(serviceId, "SERVLET_FILTER_REGISTRATION", contextId, name, filterClass);
                 List<String> graphNodeIds = facts.stream()
-                        .filter(fact -> "FILTER_REGISTRATION".equals(fact.type())
-                                && "SERVLET".equals(fact.attributes().get("registrationKind"))
-                                && name.equals(fact.attributes().get("registrationName")))
+                        .filter(fact -> MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
+                        && MapInBootConstants.RegistrationKind.SERVLET.equals(
+                                fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND))
+                                && name.equals(fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_NAME)))
                         .map(fact -> graphIdGenerator.generate(serviceId, NodeType.FILTER, fact.subjectKey()))
                         .sorted().toList();
                 Map<String, String> attributes = new TreeMap<>();
-                attributes.put("registrationName", name);
-                attributes.put("filterClass", value(filterClass));
-                attributes.put("urlPatterns", join(registration.getUrlPatternMappings()));
-                attributes.put("servletNames", join(registration.getServletNameMappings()));
+                attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_NAME, name);
+                attributes.put(MapInBootConstants.FactAttribute.FILTER_CLASS, value(filterClass));
+                attributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, join(registration.getUrlPatternMappings()));
+                attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAMES, join(registration.getServletNameMappings()));
                 addEvidence(evidence, id, "filter:" + name, "실제 Servlet Filter 등록");
                 components.add(new RuntimeComponent(id, "SERVLET_FILTER_REGISTRATION", filterClass, name,
                         contextId, containerId, attributes, graphNodeIds, List.of(id)));
@@ -182,8 +184,8 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
     private String serverId(String serviceId, String contextId) {
         if (!(applicationContext instanceof WebServerApplicationContext webContext)) return null;
         WebServer server = webContext.getWebServer();
-        return server == null ? null : RuntimeData.componentId(serviceId, contextId, "WEB_SERVER",
-                applicationContext.getClass().getName(), server.getClass().getName());
+        return server == null ? null : RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER",
+                contextId, applicationContext.getClass().getName(), server.getClass().getName());
     }
 
     // 기동 완료 Tomcat의 공개 Container API를 통해 실제 배포 객체 트리와 Servlet 연결 수집
@@ -264,8 +266,8 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                             String servletClass = text(invoke(wrapper, "getServletClass"), "UNKNOWN");
                             Object mappingsValue = invoke(wrapper, "findMappings");
                             Map<String, String> wrapperAttributes = new TreeMap<>();
-                            wrapperAttributes.put("servletClass", servletClass);
-                            wrapperAttributes.put("urlPatterns", String.join(",", strings(mappingsValue)));
+                            wrapperAttributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, servletClass);
+                            wrapperAttributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, String.join(",", strings(mappingsValue)));
                             String wrapperId = addTomcatComponent(serviceId, contextId, "TOMCAT_WRAPPER",
                                     wrapperName, wrapper.getClass().getName(), wrapperAttributes, tomcatContextId,
                                     components, evidence);
@@ -293,8 +295,8 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                 String filterName = text(invoke(filterMap, "getFilterName"), "UNKNOWN");
                 Map<String, String> attributes = new TreeMap<>();
                 attributes.put("filterName", filterName);
-                attributes.put("urlPatterns", String.join(",", strings(invoke(filterMap, "getURLPatterns"))));
-                attributes.put("servletNames", String.join(",", strings(invoke(filterMap, "getServletNames"))));
+                attributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, String.join(",", strings(invoke(filterMap, "getURLPatterns"))));
+                attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAMES, String.join(",", strings(invoke(filterMap, "getServletNames"))));
                 attributes.put("dispatcherTypes", String.join(",", strings(invoke(filterMap, "getDispatcherNames"))));
                 attributes.put("registrationOrder", Integer.toString(index + 1));
                 attributes.put("matchAllUrlPatterns", Boolean.toString(Boolean.TRUE.equals(
@@ -315,7 +317,7 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
     private String addTomcatComponent(String serviceId, String contextId, String kind, String owner,
                                       String className, Map<String, String> attributes, String parentId,
                                       List<RuntimeComponent> components, List<RuntimeEvidence> evidence) {
-        String id = RuntimeData.componentId(serviceId, contextId, kind, owner, className);
+        String id = RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, owner, className);
         addEvidence(evidence, id, className, "실제 Tomcat 내부 객체");
         components.add(new RuntimeComponent(id, kind, className, null, contextId, parentId,
                 attributes, List.of(), List.of(id)));

@@ -1,5 +1,7 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Fact;
@@ -18,9 +20,9 @@ final class FindingData {
     static boolean chainAnalysisReady(AnalysisReport report) {
         // Endpoint·Chain 수집과 최초 일치 분석이 모두 READY일 때만 Chain Finding 판정 허용
         return report != null && report.collectionReport() != null
-                && report.collectionReport().statusByAdapter().get("starter-endpoint-mapping") == AnalysisStatus.READY
-                && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY
-                && report.statusByAdapter().get("security-endpoint-chain-matching") == AnalysisStatus.READY;
+                && report.collectionReport().statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING) == AnalysisStatus.READY
+                && report.collectionReport().statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_CHAIN) == AnalysisStatus.READY
+                && report.statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_ENDPOINT_CHAIN_MATCHING) == AnalysisStatus.READY;
     }
 
     static List<Fact> facts(AnalysisReport report, String type) {

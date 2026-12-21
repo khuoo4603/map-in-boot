@@ -1,5 +1,6 @@
 package com.mapinboot.starter.collector;
 
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.CoverageState;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.DeploymentMode;
@@ -35,7 +36,7 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
     public RuntimeArchitectureContribution collect(String serviceId, CollectionReport collectionReport) {
         String contextId = RuntimeData.contextScope(applicationContext);
         String contextClass = applicationContext.getClass().getName();
-        String applicationId = RuntimeData.componentId(serviceId, contextId, "APPLICATION_CONTEXT", contextClass, contextClass);
+        String applicationId = RuntimeArchitectureAssembler.stableId(serviceId, "APPLICATION_CONTEXT", contextId, contextClass, contextClass);
         List<RuntimeComponent> components = new ArrayList<>();
         List<RuntimeCoverage> coverage = new ArrayList<>();
         List<RuntimeEvidence> evidence = new ArrayList<>();
@@ -59,7 +60,7 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
                 serverClass = webServer.getClass().getName();
                 serverKind = serverKind(serverClass);
                 deploymentMode = DeploymentMode.EMBEDDED;
-                String serverId = RuntimeData.componentId(serviceId, contextId, "WEB_SERVER", contextClass, serverClass);
+                String serverId = RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER", contextId, contextClass, serverClass);
                 int activePort = webServer.getPort();
                 Map<String, String> attributes = activePort > 0
                         ? Map.of("serverKind", serverKind, "activePort", Integer.toString(activePort))
@@ -84,7 +85,7 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
                 webServer != null ? "EMBEDDED_SERVER_OBSERVED"
                         : webType == WebApplicationType.SERVLET ? "EXTERNAL_CONTAINER_OR_UNCONFIRMED" : "SERVER_UNCONFIRMED",
                 webServer == null ? List.of(applicationId)
-                        : List.of(RuntimeData.componentId(serviceId, contextId, "WEB_SERVER", contextClass, serverClass))));
+                        : List.of(RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER", contextId, contextClass, serverClass))));
         CoverageState servletState = webType == WebApplicationType.SERVLET
                 ? CoverageState.UNKNOWN : webType == WebApplicationType.UNKNOWN
                 ? CoverageState.UNKNOWN : CoverageState.NOT_SUPPORTED;

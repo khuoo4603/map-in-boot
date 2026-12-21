@@ -1,5 +1,6 @@
 package com.mapinboot.security.analyzer;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
@@ -24,9 +25,6 @@ import java.util.TreeSet;
 
 // 업무 보안 상태 선언과 실제 Handler 구조 연결
 public class BusinessStateAnalysisAdapter extends AbstractAnalysisAdapter {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String STATE_TYPE = "BUSINESS_SECURITY_STATE";
-
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public BusinessStateAnalysisAdapter() {
@@ -41,8 +39,8 @@ public class BusinessStateAnalysisAdapter extends AbstractAnalysisAdapter {
 
         CollectionReport report = context.collectionReport();
         Map<String, Evidence> evidenceById = AnalysisData.evidenceById(report.evidence());
-        List<Fact> endpoints = AnalysisData.factsBySubject(report, ENDPOINT_TYPE);
-        List<Fact> states = AnalysisData.factsBySubject(report, STATE_TYPE);
+        List<Fact> endpoints = AnalysisData.factsBySubject(report, MapInBootConstants.FactType.ENDPOINT_MAPPING);
+        List<Fact> states = AnalysisData.factsBySubject(report, MapInBootConstants.FactType.BUSINESS_SECURITY_STATE);
         Map<RelationKey, RelationData> relationData = new TreeMap<>(Comparator
                 .comparing(RelationKey::sourceKey)
                 .thenComparing(RelationKey::targetKey)
@@ -56,16 +54,16 @@ public class BusinessStateAnalysisAdapter extends AbstractAnalysisAdapter {
                 diagnostics.add(diagnostic("업무 보안 상태 Fact Evidence 확인 불가: " + state.subjectKey()));
                 continue;
             }
-            String action = state.attributes().get("stateAction");
-            String handler = state.attributes().get("handler");
-            if (!Set.of("REQUIRES", "PRODUCES").contains(action) || isBlank(handler)) {
+            String action = state.attributes().get(MapInBootConstants.FactAttribute.STATE_ACTION);
+            String handler = state.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+            if (!Set.of(MapInBootConstants.StateAction.REQUIRES, MapInBootConstants.StateAction.PRODUCES).contains(action) || isBlank(handler)) {
                 partial = true;
                 diagnostics.add(diagnostic("업무 보안 상태 Fact 구조 확인 불가: " + state.subjectKey()));
                 continue;
             }
 
             List<Fact> matchingEndpoints = endpoints.stream()
-                    .filter(endpoint -> handler.equals(endpoint.attributes().get("handler")))
+                    .filter(endpoint -> handler.equals(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
                     .toList();
             if (matchingEndpoints.isEmpty()) {
                 partial = true;
@@ -78,8 +76,8 @@ public class BusinessStateAnalysisAdapter extends AbstractAnalysisAdapter {
                     diagnostics.add(diagnostic("Endpoint Evidence 확인 불가: " + endpoint.subjectKey()));
                     continue;
                 }
-                String sourceKey = "REQUIRES".equals(action) ? handler : state.subjectKey();
-                String targetKey = "REQUIRES".equals(action) ? state.subjectKey() : handler;
+                String sourceKey = MapInBootConstants.StateAction.REQUIRES.equals(action) ? handler : state.subjectKey();
+                String targetKey = MapInBootConstants.StateAction.REQUIRES.equals(action) ? state.subjectKey() : handler;
                 addRelation(relationData, sourceKey, targetKey, action,
                         evidenceIds(state, endpoint));
             }
@@ -156,11 +154,11 @@ public class BusinessStateAnalysisAdapter extends AbstractAnalysisAdapter {
 
         private Relation relation(String serviceId, StableIdGenerator idGenerator) {
             Map<String, String> attributes = Map.of(
-                    "policySource", "ANNOTATION",
-                    "stateAction", stateAction);
-            NodeType sourceType = "PRODUCES".equals(stateAction)
+                    MapInBootConstants.FactAttribute.POLICY_SOURCE, "ANNOTATION",
+                MapInBootConstants.FactAttribute.STATE_ACTION, stateAction);
+            NodeType sourceType = MapInBootConstants.StateAction.PRODUCES.equals(stateAction)
                     ? NodeType.BUSINESS_SECURITY_STATE : NodeType.HANDLER;
-            NodeType targetType = "PRODUCES".equals(stateAction)
+            NodeType targetType = MapInBootConstants.StateAction.PRODUCES.equals(stateAction)
                     ? NodeType.HANDLER : NodeType.BUSINESS_SECURITY_STATE;
             String sourceId = idGenerator.generate(serviceId, sourceType, sourceKey);
             String targetId = idGenerator.generate(serviceId, targetType, targetKey);

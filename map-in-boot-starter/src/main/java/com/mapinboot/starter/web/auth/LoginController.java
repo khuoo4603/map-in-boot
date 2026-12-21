@@ -1,5 +1,6 @@
 package com.mapinboot.starter.web.auth;
 
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.autoconfigure.WebAuthMode;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 // SDK 인증 상태와 PASSWORD 로그인·로그아웃 API
 @RestController
-@RequestMapping("/mapinboot/api/auth")
+@RequestMapping(MapInBootWebPaths.AUTH_API)
 public final class LoginController {
     private static final int MAX_LOGIN_BODY_BYTES = 8192;
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -32,7 +33,7 @@ public final class LoginController {
         this.loginServiceProvider = loginServiceProvider;
     }
 
-    @GetMapping("/status")
+    @GetMapping(MapInBootWebPaths.STATUS_SUFFIX)
     public ResponseEntity<AuthStatus> status(HttpServletRequest request) {
         WebAuthMode mode = properties.getWeb().getAuthMode();
         boolean authenticated = false;
@@ -53,7 +54,7 @@ public final class LoginController {
                 .body(new AuthStatus(mode, authenticated, csrfToken));
     }
 
-    @PostMapping("/login")
+    @PostMapping(MapInBootWebPaths.AUTH_LOGIN_SUFFIX)
     public ResponseEntity<Void> login(
             HttpServletRequest request) throws IOException {
         if (!isPasswordMode()) {
@@ -76,7 +77,7 @@ public final class LoginController {
                 request, loginRequest.password(), request.getHeader(SdkLoginService.CSRF_HEADER))));
     }
 
-    @PostMapping("/logout")
+    @PostMapping(MapInBootWebPaths.AUTH_LOGOUT_SUFFIX)
     public ResponseEntity<Void> logout(HttpServletRequest request) {
         if (!isPasswordMode()) {
             return response(HttpStatus.NOT_FOUND);

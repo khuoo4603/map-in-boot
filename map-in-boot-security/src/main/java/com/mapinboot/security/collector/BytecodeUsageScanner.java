@@ -23,6 +23,10 @@ final class BytecodeUsageScanner {
     private BytecodeUsageScanner() {
     }
 
+    static boolean isAccessDeniedConstructor(String owner, String name) {
+        return "<init>".equals(name) && owner.endsWith("AccessDeniedException");
+    }
+
     // Conditional branch opcode 분류
     static boolean isConditional(int opcode) {
         return (opcode >= Opcodes.IFEQ && opcode <= Opcodes.IF_ACMPNE)

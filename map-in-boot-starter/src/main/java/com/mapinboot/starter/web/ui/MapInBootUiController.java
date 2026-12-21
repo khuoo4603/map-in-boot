@@ -1,5 +1,6 @@
 package com.mapinboot.starter.web.ui;
 
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.autoconfigure.WebAuthMode;
 import com.mapinboot.starter.web.auth.SdkLoginService;
@@ -14,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 // 정식 SDK 화면 진입 자원 제공
 @RestController
-@RequestMapping("/mapinboot")
+@RequestMapping(MapInBootWebPaths.BASE)
 public final class MapInBootUiController {
     private static final String INDEX_RESOURCE = "static/mapinboot/index.html";
     private static final String LOGIN_RESOURCE = "static/mapinboot/login.html";
@@ -26,12 +27,12 @@ public final class MapInBootUiController {
         this.properties = properties;
     }
 
-    @GetMapping(value = "/login.css", produces = "text/css")
+    @GetMapping(value = MapInBootWebPaths.LOGIN_STYLE_SUFFIX, produces = "text/css")
     public ResponseEntity<Resource> loginStyle() {
         return resource(LOGIN_STYLE_RESOURCE, MediaType.valueOf("text/css"));
     }
 
-    @GetMapping(value = "/login.js", produces = "text/javascript")
+    @GetMapping(value = MapInBootWebPaths.LOGIN_SCRIPT_SUFFIX, produces = "text/javascript")
     public ResponseEntity<Resource> loginScript() {
         return resource(LOGIN_SCRIPT_RESOURCE, MediaType.valueOf("text/javascript"));
     }

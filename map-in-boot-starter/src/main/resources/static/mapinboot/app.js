@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
   const viewNames = {
     "all-flow": "전체 Flow Map",
@@ -644,7 +646,7 @@
 
   function sortedEndpoints() {
     if (!state.graph || !Array.isArray(state.graph.nodes)) return [];
-    return state.graph.nodes.filter((node) => node.type === "ENDPOINT").slice().sort((left, right) => {
+    return state.graph.nodes.filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT).slice().sort((left, right) => {
       const leftDetails = endpointDetails(left);
       const rightDetails = endpointDetails(right);
       return leftDetails.label.localeCompare(rightDetails.label)
@@ -662,12 +664,12 @@
     const endpointsByFinding = new Map();
     const findingsByEndpoint = new Map();
     const endpoints = state.flowIndex && state.flowIndex.endpoints
-      ? state.flowIndex.endpoints : Array.from(nodesById.values()).filter((node) => node.type === "ENDPOINT");
+      ? state.flowIndex.endpoints : Array.from(nodesById.values()).filter((node) => node.type === GRAPH_NODE_TYPE.ENDPOINT);
     state.findingIndex.forEach((entry) => {
       const endpointIds = new Set();
       const addEndpoint = (id) => {
         const node = nodesById.get(id);
-        if (node && node.type === "ENDPOINT") endpointIds.add(id);
+        if (node && node.type === GRAPH_NODE_TYPE.ENDPOINT) endpointIds.add(id);
       };
       entry.nodeIds.forEach(addEndpoint);
       entry.edgeIds.forEach((id) => {
@@ -681,15 +683,15 @@
         const findingEvidence = new Set(ids);
         const mappings = state.flowIndex && Array.isArray(state.flowIndex.validEdges)
           ? state.flowIndex.validEdges : Array.from(edgesById.values());
-        const directMappings = mappings.filter((edge) => edge.type === "FLOWS_TO"
-          && nodesById.get(edge.sourceId)?.type === "ENDPOINT"
-          && nodesById.get(edge.targetId)?.type === "HANDLER"
+        const directMappings = mappings.filter((edge) => edge.type === GRAPH_EDGE_TYPE.FLOWS_TO
+          && nodesById.get(edge.sourceId)?.type === GRAPH_NODE_TYPE.ENDPOINT
+          && nodesById.get(edge.targetId)?.type === GRAPH_NODE_TYPE.HANDLER
           && edge.confidence === "CONFIRMED"
           && (edge.evidenceIds || []).some((id) => findingEvidence.has(id)));
         const directEndpointIds = new Set(directMappings.map((edge) => edge.sourceId));
         if (directEndpointIds.size === 1) addEndpoint(Array.from(directEndpointIds)[0]);
         if (endpointIds.size === 0 && ["STATE_BYPASS", "OBJECT_BINDING"].includes(entry.finding.ruleId)) {
-          const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : "AUTHORIZATION";
+          const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : GRAPH_NODE_TYPE.AUTHORIZATION;
           const handlers = new Set(Array.from(nodesById.values()).filter((node) => node.type === type
             && node.attributes && node.attributes.handler
             && (entry.finding.ruleId === "STATE_BYPASS"
@@ -1062,7 +1064,7 @@
       requestPreparedView(key, "connectedGraph", "");
       return null;
     }
-    if (state.graph.nodes.length >= threshold && endpoint && endpoint.type === "ENDPOINT"
+    if (state.graph.nodes.length >= threshold && endpoint && endpoint.type === GRAPH_NODE_TYPE.ENDPOINT
       && (isDetailView() || isFindingDetailView()) && flowClient && flowClient.deriveEndpointGraph) {
       requestPreparedView(key, "endpointGraph", endpointId);
       return null;
@@ -1074,7 +1076,7 @@
         : flowClient.deriveConnectedGraph(state.graph, state.flowIndex);
     } else if (isFindingDetailView()) {
       const endpoint = state.flowIndex && state.flowIndex.nodeById.get(state.detailApiId);
-      if (!endpoint || endpoint.type !== "ENDPOINT" || !flowClient || !flowClient.deriveEndpointGraph) return null;
+      if (!endpoint || endpoint.type !== GRAPH_NODE_TYPE.ENDPOINT || !flowClient || !flowClient.deriveEndpointGraph) return null;
       graph = flowClient.deriveEndpointGraph(state.graph, endpoint.id, state.flowIndex);
     } else if (isDetailView()) {
       if (!state.selectedEndpointId || !flowClient || !flowClient.deriveEndpointGraph) return null;
@@ -1148,7 +1150,7 @@
   // 선택 Endpoint의 실제 상세 MAP으로 명시적 진입
   function openEndpointDetail(endpointId, returnFindingId = null) {
     const endpoint = graphElement("node", endpointId);
-    if (!endpoint || endpoint.type !== "ENDPOINT") return null;
+    if (!endpoint || endpoint.type !== GRAPH_NODE_TYPE.ENDPOINT) return null;
     state.findingReturnId = returnFindingId;
     state.selectedEndpointId = endpointId;
     state.selection = { kind: "node", id: endpointId };
@@ -1395,7 +1397,7 @@
       const handlerName = handler && handler.attributes && handler.attributes.handler;
       const evidenceIds = new Set(Array.isArray(entry.finding.evidenceIds) ? entry.finding.evidenceIds : []);
       if (handlerName && evidenceIds.size > 0 && ["STATE_BYPASS", "OBJECT_BINDING"].includes(entry.finding.ruleId)) {
-        const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : "AUTHORIZATION";
+        const type = entry.finding.ruleId === "STATE_BYPASS" ? "BUSINESS_SECURITY_STATE" : GRAPH_NODE_TYPE.AUTHORIZATION;
         const factTypes = entry.finding.ruleId === "STATE_BYPASS"
           ? ["BUSINESS_STATE_EVALUATION"] : ["OBJECT_AUTHORIZATION_REQUIREMENT", "OBJECT_ACCESS_PATH"];
         // 선택 Endpoint의 확정 FLOWS_TO 대상 Handler와 동일한 실제 근거 Fact만 보강
@@ -1619,7 +1621,7 @@
     const item = graphElement(selectedKind, selectedId);
     if (!item) return null;
     state.graphHover = null;
-    if (selectedKind === "node" && item.type === "ENDPOINT" && isDetailView()
+    if (selectedKind === "node" && item.type === GRAPH_NODE_TYPE.ENDPOINT && isDetailView()
       && state.selectedEndpointId !== item.id) return openEndpointDetail(item.id);
     state.selection = { kind: selectedKind, id: selectedId };
     if (selectedKind === "edge" && Array.isArray(segmentEdgeIds) && segmentEdgeIds.length > 1) {
@@ -1974,7 +1976,7 @@
       && state.findingIndex.some((item) => item.finding.id === previousFindingId) ? previousFindingId : null;
     state.findingReturnId = null;
     state.detailApiId = state.flowIndex && state.flowIndex.nodeById.has(previousDetailApiId)
-      && state.flowIndex.nodeById.get(previousDetailApiId).type === "ENDPOINT" ? previousDetailApiId : "";
+      && state.flowIndex.nodeById.get(previousDetailApiId).type === GRAPH_NODE_TYPE.ENDPOINT ? previousDetailApiId : "";
     if (findingRule) {
       const knownRules = new Set(Object.keys(graphRenderer.findingRuleNames));
       Array.from(findingRule.children).filter((option) => option.dataset && option.dataset.extraRule).forEach((option) => option.remove());
@@ -2350,7 +2352,7 @@
         }
         if (previousView === "feature-flow") {
           state.selectedEndpointId = previousEndpointId
-            && graphElement("node", previousEndpointId)?.type === "ENDPOINT"
+            && graphElement("node", previousEndpointId)?.type === GRAPH_NODE_TYPE.ENDPOINT
             ? previousEndpointId
             : null;
           state.inspectorDismissed = previousInspectorDismissed;
@@ -2480,7 +2482,7 @@
 
   function firstTutorialGraphNode() {
     const nodes = state.visibleGraph && state.visibleGraph.nodes || [];
-    const preferred = ["ENDPOINT", "SECURITY_CHAIN", "FILTER"];
+    const preferred = [GRAPH_NODE_TYPE.ENDPOINT, GRAPH_NODE_TYPE.SECURITY_CHAIN, GRAPH_NODE_TYPE.FILTER];
     const ordered = [...nodes.filter((node) => preferred.includes(node.type)), ...nodes];
     return ordered.map((node) => graphNodeTarget(node.id)).find(Boolean) || null;
   }
@@ -2691,7 +2693,7 @@
     const registered = state.flowIndex.securityFiltersForChain(match.chain.id);
     for (const edge of registered && registered.edges || []) {
       const filter = state.flowIndex.nodeById.get(edge.targetId);
-      if (filter && filter.type === "FILTER" && filter.attributes.registrationKind === "SECURITY") {
+      if (filter && filter.type === GRAPH_NODE_TYPE.FILTER && filter.attributes.registrationKind === "SECURITY") {
         const target = graphNodeTarget(filter.id);
         if (target) return target;
       }

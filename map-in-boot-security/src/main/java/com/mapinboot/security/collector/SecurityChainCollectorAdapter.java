@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import jakarta.servlet.Filter;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
@@ -55,10 +57,8 @@ import org.objectweb.asm.Opcodes;
 
 // Spring Security Runtime FilterChain 및 RequestMatcher 수집기
 public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "SECURITY_CHAIN";
-    private static final String URL_AUTHORIZATION_TYPE = "URL_AUTHORIZATION";
-    private static final String FILTER_REGISTRATION_TYPE = "FILTER_REGISTRATION";
     private static final int MAX_MATCHER_DEPTH = 32;
+    private static final String HTTP_SERVLET_RESPONSE = "jakarta/servlet/http/HttpServletResponse";
     private static final String HTTP_METHOD_MATCHER =
             "org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher$HttpMethodRequestMatcher";
 
@@ -66,20 +66,20 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
 
     public SecurityChainCollectorAdapter() {
         super("security-chain", "Spring Security FilterChain 및 Matcher 수집",
-                Set.of(TYPE, URL_AUTHORIZATION_TYPE, FILTER_REGISTRATION_TYPE));
+                Set.of(MapInBootConstants.FactType.SECURITY_CHAIN, MapInBootConstants.FactType.URL_AUTHORIZATION, MapInBootConstants.FactType.FILTER_REGISTRATION));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
 
         ApplicationContext applicationContext = context.applicationContext();
         Map<String, FilterChainProxy> proxies = new TreeMap<>(
                 applicationContext.getBeansOfType(FilterChainProxy.class));
         if (proxies.isEmpty()) {
-            return CollectorResults.unavailable(id(), "FilterChainProxy 미등록");
+            return CollectionResult.unavailable(id(), "FilterChainProxy 미등록");
         }
 
         List<Fact> facts = new ArrayList<>();
@@ -125,23 +125,23 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
                             context.serviceId(), NodeType.SECURITY_CHAIN, "evidence|" + subjectKey);
                     String chainOrder = Integer.toString(index + 1);
                     Map<String, String> attributes = new TreeMap<>();
-                    attributes.put("chainKey", chainKey);
-                    attributes.put("chainOrder", chainOrder);
-                    attributes.put("proxyBeanName", proxyEntry.getKey());
-                    attributes.put("matcherClass", matcher.matcherClass());
-                    attributes.put("matcherType", matcher.type());
+                    attributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, chainKey);
+                    attributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, chainOrder);
+                    attributes.put(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME, proxyEntry.getKey());
+                    attributes.put(MapInBootConstants.FactAttribute.MATCHER_CLASS, matcher.matcherClass());
+                    attributes.put(MapInBootConstants.FactAttribute.MATCHER_TYPE, matcher.type());
                     if (matcher.condition() != null) {
-                        attributes.put("matcherCondition", matcher.condition());
+                        attributes.put(MapInBootConstants.FactAttribute.MATCHER_CONDITION, matcher.condition());
                     }
                     if (matcher.httpMethod() != null) {
-                        attributes.put("httpMethod", matcher.httpMethod());
+                        attributes.put(MapInBootConstants.FactAttribute.HTTP_METHOD, matcher.httpMethod());
                     }
                     if (matcher.pathPatternSettings() != null) {
-                        attributes.put("pathPatternSettings", matcher.pathPatternSettings());
+                        attributes.put(MapInBootConstants.FactAttribute.PATH_PATTERN_SETTINGS, matcher.pathPatternSettings());
                     }
                     facts.add(new Fact(
                             idGenerator.generate(context.serviceId(), NodeType.SECURITY_CHAIN, "fact|" + subjectKey),
-                            TYPE, subjectKey, attributes, List.of(evidenceId)));
+                            MapInBootConstants.FactType.SECURITY_CHAIN, subjectKey, attributes, List.of(evidenceId)));
                     evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME,
                             "FilterChainProxy:" + proxyEntry.getKey() + "[" + chainOrder + "]",
                             "SecurityFilterChain Matcher 수집: " + matcher.type()));
@@ -211,14 +211,14 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
                 String evidenceId = idGenerator.generate(
                         serviceId, NodeType.FILTER, "evidence|" + subjectKey);
                 Map<String, String> attributes = new TreeMap<>();
-                attributes.put("filterClass", filterClass);
-                attributes.put("registrationKind", "SECURITY");
-                attributes.put("proxyBeanName", proxyBeanName);
-                attributes.put("chainKey", chainKey);
-                attributes.put("chainOrder", chainOrder);
-                attributes.put("filterOrder", filterOrder);
+                attributes.put(MapInBootConstants.FactAttribute.FILTER_CLASS, filterClass);
+                attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_KIND, MapInBootConstants.RegistrationKind.SECURITY);
+                attributes.put(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME, proxyBeanName);
+                attributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, chainKey);
+                attributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, chainOrder);
+                attributes.put(MapInBootConstants.FactAttribute.FILTER_ORDER, filterOrder);
                 if (isBearerAuthenticationFilter(filterClass)) {
-                    attributes.put("filterRole", "AUTHENTICATION_PROVIDER");
+                    attributes.put(SecurityConstants.FactAttribute.FILTER_ROLE, "AUTHENTICATION_PROVIDER");
                 }
                 CodePatternInfo codePattern = codePattern(filterClass);
                 if (codePattern.unknown()) {
@@ -239,11 +239,11 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
                     evidenceIds.add(codeEvidenceId);
                     evidence.add(new Evidence(codeEvidenceId, EvidenceSource.CODE_PATTERN,
                             filterClass + ":doFilter",
-                            "등록된 Filter의 인증정보 처리 코드 패턴: " + codePattern.attributes().get("codePattern")));
+                            "등록된 Filter의 인증정보 처리 코드 패턴: " + codePattern.attributes().get(SecurityConstants.FactAttribute.CODE_PATTERN)));
                 }
                 facts.add(new Fact(
                         idGenerator.generate(serviceId, NodeType.FILTER, "fact|" + subjectKey),
-                        FILTER_REGISTRATION_TYPE, subjectKey, attributes, evidenceIds));
+                        MapInBootConstants.FactType.FILTER_REGISTRATION, subjectKey, attributes, evidenceIds));
                 evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME,
                         "FilterChainProxy:" + proxyBeanName + "[" + chainOrder + "]/filter[" + filterOrder + "]",
                         "Security Filter 수집: " + filterClass));
@@ -257,8 +257,7 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
     }
 
     private boolean isBearerAuthenticationFilter(String filterClass) {
-        return "org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter"
-                .equals(filterClass);
+        return SecurityConstants.BytecodeType.BEARER_TOKEN_AUTH_FILTER.replace('/', '.').equals(filterClass);
     }
 
     private CodePatternInfo codePattern(String filterClass) {
@@ -287,16 +286,17 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
                                     && "getContext".equals(name)) {
                                 flags[0] = true;
                             }
-                            if ("org/springframework/security/core/context/SecurityContext".equals(owner)
+                            if (SecurityConstants.BytecodeType.SECURITY_CONTEXT.equals(owner)
                                     && "getAuthentication".equals(name)) {
                                 flags[1] = true;
                             }
-                            if ("isAuthenticated".equals(name) && "()Z".equals(descriptor)
-                                    && ("org/springframework/security/core/Authentication".equals(owner)
+                            if ("isAuthenticated".equals(name)
+                                    && SecurityConstants.BytecodeDescriptor.NO_ARGS_BOOLEAN.equals(descriptor)
+                                    && (SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner)
                                     || owner.endsWith("AuthenticationToken"))) {
                                 flags[2] = true;
                             }
-                            if ("jakarta/servlet/http/HttpServletResponse".equals(owner)
+                            if (HTTP_SERVLET_RESPONSE.equals(owner)
                                     && "sendError".equals(name)) {
                                 flags[4] = true;
                             }
@@ -317,7 +317,7 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
                         @Override
                         public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
                             if (opcode == Opcodes.GETSTATIC
-                                    && "jakarta/servlet/http/HttpServletResponse".equals(owner)
+                                    && HTTP_SERVLET_RESPONSE.equals(owner)
                                     && "SC_UNAUTHORIZED".equals(name)) {
                                 flags[6] = true;
                             }
@@ -343,20 +343,20 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
             if (!flags[0] && !flags[1]) {
                 return new CodePatternInfo(attributes, false, false);
             }
-            attributes.put("authData", flags[0] && flags[1]
+            attributes.put(SecurityConstants.FactAttribute.AUTH_DATA, flags[0] && flags[1]
                     ? "SECURITY_CONTEXT_AUTHENTICATION" : "AUTHENTICATION_LOOKUP");
-            attributes.put("authType", flags[3] ? "JWT_AUTHENTICATION" : "AUTHENTICATION");
+            attributes.put(SecurityConstants.FactAttribute.AUTH_TYPE, flags[3] ? "JWT_AUTHENTICATION" : "AUTHENTICATION");
             if (flags[2]) {
-                attributes.put("authCheck", "IS_AUTHENTICATED");
+                attributes.put(SecurityConstants.FactAttribute.AUTH_CHECK, "IS_AUTHENTICATED");
             }
             if (flags[4] && flags[6]) {
-                attributes.put("unauthenticatedAction", "HTTP_401");
+                attributes.put(SecurityConstants.FactAttribute.UNAUTHENTICATED_ACTION, "HTTP_401");
             }
             if (flags[5]) {
-                attributes.put("filterChainContinuation", "AFTER_AUTHENTICATION");
+                attributes.put(SecurityConstants.FactAttribute.FILTER_CHAIN_CONTINUATION, "AFTER_AUTHENTICATION");
             }
             boolean guard = flags[0] && flags[1] && flags[2] && flags[4] && flags[5] && flags[6];
-            attributes.put("codePattern", guard ? "AUTHENTICATION_GUARD" : "AUTHENTICATION_LOOKUP");
+            attributes.put(SecurityConstants.FactAttribute.CODE_PATTERN, guard ? "AUTHENTICATION_GUARD" : "AUTHENTICATION_LOOKUP");
             return new CodePatternInfo(attributes, guard, false);
         } catch (IOException | RuntimeException exception) {
             return CodePatternInfo.unavailable();
@@ -365,7 +365,7 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
 
     private record CodePatternInfo(Map<String, String> attributes, boolean evidence, boolean unknown) {
         private static CodePatternInfo unavailable() {
-            return new CodePatternInfo(Map.of("codePattern", "UNKNOWN"), false, true);
+            return new CodePatternInfo(Map.of(SecurityConstants.FactAttribute.CODE_PATTERN, "UNKNOWN"), false, true);
         }
     }
 
@@ -494,28 +494,28 @@ public class SecurityChainCollectorAdapter extends AbstractCollectorAdapter {
                 + String.valueOf(policy.authorityOperator());
         String evidenceId = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "evidence|" + subjectKey);
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("chainKey", chainKey);
-        attributes.put("chainOrder", chainOrder);
-        attributes.put("policyOrder", Integer.toString(policyOrder));
-        attributes.put("policyKind", policy.kind());
-        attributes.put("policyMatcherType", policyMatcherType);
-        attributes.put("policySource", "URL");
-        attributes.put("proxyBeanName", proxyBeanName);
+        attributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, chainKey);
+        attributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, chainOrder);
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_ORDER, Integer.toString(policyOrder));
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_KIND, policy.kind());
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_MATCHER_TYPE, policyMatcherType);
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_SOURCE, "URL");
+        attributes.put(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME, proxyBeanName);
         if (matcher.condition() != null) {
-            attributes.put("policyMatcherCondition", matcher.condition());
+            attributes.put(MapInBootConstants.FactAttribute.POLICY_MATCHER_CONDITION, matcher.condition());
         }
         if (policy.requiredAuthority() != null) {
-            attributes.put("requiredAuthority", policy.requiredAuthority());
+            attributes.put(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY, policy.requiredAuthority());
         }
         if (policy.authorityOperator() != null) {
-            attributes.put("authorityOperator", policy.authorityOperator());
+            attributes.put(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR, policy.authorityOperator());
         }
         if (matcher.pathPatternSettings() != null) {
-            attributes.put("pathPatternSettings", matcher.pathPatternSettings());
+            attributes.put(MapInBootConstants.FactAttribute.PATH_PATTERN_SETTINGS, matcher.pathPatternSettings());
         }
         facts.add(new Fact(
                 idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "fact|" + subjectKey),
-                URL_AUTHORIZATION_TYPE, subjectKey, attributes, List.of(evidenceId)));
+                MapInBootConstants.FactType.URL_AUTHORIZATION, subjectKey, attributes, List.of(evidenceId)));
         evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME,
                 "FilterChainProxy:" + proxyBeanName + "[" + chainOrder + "]",
                 "URL Authorization 정책 수집: " + policy.kind()));

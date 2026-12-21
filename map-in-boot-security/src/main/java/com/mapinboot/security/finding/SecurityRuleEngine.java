@@ -1,5 +1,7 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
@@ -189,14 +191,14 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private List<ObjectBindingFacts> objectBindingFacts(AnalysisReport report, Set<String> availableEvidence) {
-        List<Fact> requirements = FindingData.facts(report, "OBJECT_AUTHORIZATION_REQUIREMENT");
-        List<Fact> paths = FindingData.facts(report, "OBJECT_ACCESS_PATH");
+        List<Fact> requirements = FindingData.facts(report, MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT);
+        List<Fact> paths = FindingData.facts(report, MapInBootConstants.FactType.OBJECT_ACCESS_PATH);
         return requirements.stream()
                 .filter(requirement -> FindingData.hasEvidence(requirement, availableEvidence))
                 .flatMap(requirement -> paths.stream()
                         .filter(path -> matches(requirement, path)
-                                && Set.of("UNGUARDED", "SOURCE_MISMATCH").contains(path.attributes().get("pathOutcome"))
-                                && "COMPLETE_SUPPORTED_PATH".equals(path.attributes().get("coverage"))
+                                && Set.of("UNGUARDED", "SOURCE_MISMATCH").contains(path.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))
+                                && "COMPLETE_SUPPORTED_PATH".equals(path.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))
                                 && FindingData.hasEvidence(path, availableEvidence))
                         .map(path -> new ObjectBindingFacts(requirement, path)))
                 .distinct()
@@ -204,16 +206,16 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private List<StateBypassFacts> stateBypassFacts(AnalysisReport report, Set<String> availableEvidence) {
-        List<Fact> requirements = FindingData.facts(report, "BUSINESS_SECURITY_STATE").stream()
-                .filter(fact -> "REQUIRES".equals(fact.attributes().get("stateAction")))
+        List<Fact> requirements = FindingData.facts(report, MapInBootConstants.FactType.BUSINESS_SECURITY_STATE).stream()
+                .filter(fact -> MapInBootConstants.StateAction.REQUIRES.equals(fact.attributes().get(MapInBootConstants.FactAttribute.STATE_ACTION)))
                 .toList();
-        List<Fact> evaluations = FindingData.facts(report, "BUSINESS_STATE_EVALUATION");
+        List<Fact> evaluations = FindingData.facts(report, MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION);
         return requirements.stream()
                 .filter(requirement -> FindingData.hasEvidence(requirement, availableEvidence))
                 .flatMap(requirement -> evaluations.stream()
                         .filter(evaluation -> matches(requirement, evaluation)
-                                && "BYPASS_PATH".equals(evaluation.attributes().get("pathOutcome"))
-                                && "COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get("coverage"))
+                                && "BYPASS_PATH".equals(evaluation.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))
+                                && "COMPLETE_SUPPORTED_PATH".equals(evaluation.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))
                                 && FindingData.hasEvidence(evaluation, availableEvidence))
                         .map(evaluation -> new StateBypassFacts(requirement, evaluation)))
                 .distinct()
@@ -221,16 +223,16 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private boolean matches(Fact requirement, Fact path) {
-        if ("OBJECT_ACCESS_PATH".equals(path.type())) {
-            return same(requirement.attributes().get("handler"), path.attributes().get("handler"))
-                    && same(requirement.attributes().get("resourceType"), path.attributes().get("resourceType"))
-                    && same(requirement.subjectKey(), path.attributes().get("requirementKey"));
+        if (MapInBootConstants.FactType.OBJECT_ACCESS_PATH.equals(path.type())) {
+            return same(requirement.attributes().get(MapInBootConstants.FactAttribute.HANDLER), path.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                    && same(requirement.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE), path.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE))
+                    && same(requirement.subjectKey(), path.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KEY));
         }
-        return same(requirement.subjectKey(), path.attributes().get("requirementKey"))
-                && same(requirement.attributes().get("handler"), path.attributes().get("handler"))
-                && same(requirement.attributes().get("stateName"), path.attributes().get("stateName"))
-                && requirement.attributes().getOrDefault("claim", "")
-                .equals(path.attributes().getOrDefault("claimName", ""));
+        return same(requirement.subjectKey(), path.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KEY))
+                && same(requirement.attributes().get(MapInBootConstants.FactAttribute.HANDLER), path.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                && same(requirement.attributes().get(MapInBootConstants.FactAttribute.STATE_NAME), path.attributes().get(MapInBootConstants.FactAttribute.STATE_NAME))
+                && requirement.attributes().getOrDefault(SecurityConstants.FactAttribute.CLAIM, "")
+                .equals(path.attributes().getOrDefault(MapInBootConstants.FactAttribute.CLAIM_NAME, ""));
     }
 
     private Set<String> evidenceIds(AnalysisReport report) {
@@ -286,11 +288,11 @@ public class SecurityRuleEngine implements FindingEvaluator {
                 || !node.evidenceIds().containsAll(fact.evidenceIds())) {
             return false;
         }
-        if ("BUSINESS_SECURITY_STATE".equals(fact.type())) {
-            if (node.attributes().containsKey("factType")) {
+        if (MapInBootConstants.FactType.BUSINESS_SECURITY_STATE.equals(fact.type())) {
+            if (node.attributes().containsKey(MapInBootConstants.GraphAttribute.FACT_TYPE)) {
                 return false;
             }
-        } else if (!fact.type().equals(node.attributes().get("factType"))) {
+        } else if (!fact.type().equals(node.attributes().get(MapInBootConstants.GraphAttribute.FACT_TYPE))) {
             return false;
         }
         return fact.attributes().entrySet().stream()
@@ -306,8 +308,8 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private NodeType expectedNodeType(String factType) {
-        return "BUSINESS_SECURITY_STATE".equals(factType)
-                || "BUSINESS_STATE_EVALUATION".equals(factType)
+        return MapInBootConstants.FactType.BUSINESS_SECURITY_STATE.equals(factType)
+                || MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION.equals(factType)
                 ? NodeType.BUSINESS_SECURITY_STATE : NodeType.AUTHORIZATION;
     }
 

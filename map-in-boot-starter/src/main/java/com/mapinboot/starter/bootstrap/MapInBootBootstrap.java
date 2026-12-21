@@ -1,5 +1,6 @@
 package com.mapinboot.starter.bootstrap;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.AnalysisAdapter;
 import com.mapinboot.core.analysis.AnalysisProvider;
 import com.mapinboot.core.analysis.model.AnalysisContext;
@@ -286,7 +287,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 if (supportedTypes == null) {
                     return null;
                 }
-                for (String type : Set.of("ENDPOINT_MAPPING", "SERVLET_REGISTRATION", "SECURITY_CHAIN")) {
+                for (String type : Set.of(MapInBootConstants.FactType.ENDPOINT_MAPPING, MapInBootConstants.FactType.SERVLET_REGISTRATION, MapInBootConstants.FactType.SECURITY_CHAIN)) {
                     if (supportedTypes.contains(type)) {
                         required.add(type);
                     }

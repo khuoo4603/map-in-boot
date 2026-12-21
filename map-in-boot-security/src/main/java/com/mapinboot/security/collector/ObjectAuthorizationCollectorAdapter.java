@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.annotation.RequiresObjectAuthorization;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
@@ -43,27 +45,21 @@ import org.objectweb.asm.Type;
 
 // 객체 조회·주체 비교·거부 분기의 코드 근거 수집
 public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "OBJECT_AUTHORIZATION";
-    private static final String REQUIREMENT_TYPE = "OBJECT_AUTHORIZATION_REQUIREMENT";
-    private static final String ACCESS_PATH_TYPE = "OBJECT_ACCESS_PATH";
-    private static final String JWT = "org/springframework/security/oauth2/jwt/Jwt";
-    private static final String AUTHENTICATION = "org/springframework/security/core/Authentication";
     private static final String OPTIONAL = "java/util/Optional";
-    private static final String RESPONSE_ENTITY = "org/springframework/http/ResponseEntity";
-    private static final String HTTP_STATUS = "org/springframework/http/HttpStatus";
+    private static final String JAVA_LIST = "java/util/List";
     private static final int MAX_HELPER_DEPTH = 2;
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public ObjectAuthorizationCollectorAdapter() {
         super("security-object-authorization", "객체 Owner 비교·거부 구조 수집",
-                Set.of(TYPE, REQUIREMENT_TYPE, ACCESS_PATH_TYPE));
+                Set.of(MapInBootConstants.FactType.OBJECT_AUTHORIZATION, MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT, MapInBootConstants.FactType.OBJECT_ACCESS_PATH));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return CollectorResults.unavailable(id(), "객체 인가 수집 실행 문맥 또는 서비스 식별자 부족");
+            return CollectionResult.unavailable(id(), "객체 인가 수집 실행 문맥 또는 서비스 식별자 부족");
         }
 
         ApplicationClassDiscovery.Discovery discovery;
@@ -169,14 +165,14 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 + requirement.kind() + "|" + resourceType + "|" + requirement.principalSource();
         String evidenceId = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "evidence|" + subjectKey);
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("handler", handler);
-        attributes.put("declaringMethod", declaringMethod);
-        attributes.put("requirementKind", requirement.kind());
-        attributes.put("resourceType", resourceType);
-        attributes.put("principalSource", requirement.principalSource());
+        attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
+        attributes.put(MapInBootConstants.FactAttribute.DECLARING_METHOD, declaringMethod);
+        attributes.put(MapInBootConstants.FactAttribute.REQUIREMENT_KIND, requirement.kind());
+        attributes.put(MapInBootConstants.FactAttribute.RESOURCE_TYPE, resourceType);
+        attributes.put(MapInBootConstants.FactAttribute.PRINCIPAL_SOURCE, requirement.principalSource());
         facts.add(new Fact(
                 idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "fact|" + subjectKey),
-                REQUIREMENT_TYPE, subjectKey, attributes, List.of(evidenceId)));
+                MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT, subjectKey, attributes, List.of(evidenceId)));
         evidence.add(new Evidence(evidenceId, EvidenceSource.DECLARATION, declaringMethod,
                 "객체 인가 요구 선언"));
         return subjectKey;
@@ -198,16 +194,16 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 + codeLocation + "|" + pathOutcome.outcome();
         String evidenceId = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "evidence|" + subjectKey);
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("handler", handler);
-        attributes.put("codeLocation", codeLocation);
-        attributes.put("resourceType", resourceType);
-        attributes.put("requirementKey", requirementKey);
-        attributes.put("pathOutcome", pathOutcome.outcome());
-        attributes.put("coverage", outcome.uncertain() ? "INCOMPLETE" : "COMPLETE_SUPPORTED_PATH");
-        attributes.put("principalSource", pathOutcome.source());
+        attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
+        attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, codeLocation);
+        attributes.put(MapInBootConstants.FactAttribute.RESOURCE_TYPE, resourceType);
+        attributes.put(MapInBootConstants.FactAttribute.REQUIREMENT_KEY, requirementKey);
+        attributes.put(MapInBootConstants.FactAttribute.PATH_OUTCOME, pathOutcome.outcome());
+        attributes.put(MapInBootConstants.FactAttribute.COVERAGE, outcome.uncertain() ? "INCOMPLETE" : "COMPLETE_SUPPORTED_PATH");
+        attributes.put(MapInBootConstants.FactAttribute.PRINCIPAL_SOURCE, pathOutcome.source());
         facts.add(new Fact(
                 idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "fact|" + subjectKey),
-                ACCESS_PATH_TYPE, subjectKey, attributes, List.of(evidenceId)));
+                MapInBootConstants.FactType.OBJECT_ACCESS_PATH, subjectKey, attributes, List.of(evidenceId)));
         evidence.add(new Evidence(evidenceId, EvidenceSource.CODE_PATTERN, codeLocation,
                 "객체 접근 경로와 인가 결과 확인"));
     }
@@ -271,17 +267,17 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 + "|" + check.kind() + "|" + check.source().kind();
         String evidenceId = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "evidence|" + subjectKey);
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("codeLocation", check.location());
-        attributes.put("checkKind", check.kind());
-        attributes.put("handler", handler);
-        attributes.put("credentialSource", check.source().kind());
+        attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, check.location());
+        attributes.put(MapInBootConstants.FactAttribute.CHECK_KIND, check.kind());
+        attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
+        attributes.put(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE, check.source().kind());
         if (check.source().codeLocation() != null) {
-            attributes.put("credentialCodeLocation", check.source().codeLocation());
+            attributes.put(SecurityConstants.FactAttribute.CREDENTIAL_CODE_LOCATION, check.source().codeLocation());
         }
         if (check.source().owner() != null) {
-            attributes.put("credentialApiOwner", check.source().owner().replace('/', '.'));
-            attributes.put("credentialApiName", check.source().name());
-            attributes.put("credentialApiDescriptor", check.source().descriptor());
+            attributes.put(SecurityConstants.FactAttribute.CREDENTIAL_API_OWNER, check.source().owner().replace('/', '.'));
+            attributes.put(SecurityConstants.FactAttribute.CREDENTIAL_API_NAME, check.source().name());
+            attributes.put(SecurityConstants.FactAttribute.CREDENTIAL_API_DESCRIPTOR, check.source().descriptor());
         }
         if (check.ownerGetter() != null) {
             attributes.put("ownerGetter", check.ownerGetter());
@@ -290,12 +286,12 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             attributes.put("objectLookup", check.repositoryCall().replaceFirst("@call:[^|]+$", ""));
         }
         if (check.source().headerName() != null) {
-            attributes.put("headerName", check.source().headerName());
+            attributes.put(MapInBootConstants.FactAttribute.HEADER_NAME, check.source().headerName());
         }
 
         facts.add(new Fact(
                 idGenerator.generate(serviceId, NodeType.AUTHORIZATION, "fact|" + subjectKey),
-                TYPE,
+                MapInBootConstants.FactType.OBJECT_AUTHORIZATION,
                 subjectKey,
                 attributes,
                 List.of(evidenceId)));
@@ -344,9 +340,9 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
             if (headerName != null) {
                 origins.add(Value.header(new SourceRef(
                         "REQUEST_HEADER", location, null, null, null, headerName)));
-            } else if (JWT.replace('/', '.').equals(typeName)) {
+            } else if (SecurityConstants.BytecodeType.JWT.replace('/', '.').equals(typeName)) {
                 origins.add(Value.jwt());
-            } else if (AUTHENTICATION.replace('/', '.').equals(typeName)) {
+            } else if (SecurityConstants.BytecodeType.AUTHENTICATION.replace('/', '.').equals(typeName)) {
                 origins.add(Value.authentication());
             } else {
                 origins.add(Value.input(location + "|parameter:" + index));
@@ -855,7 +851,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 @Override
                 public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
                     boolean denial = opcode == Opcodes.GETSTATIC
-                            && HTTP_STATUS.equals(owner) && "FORBIDDEN".equals(name);
+                            && SecurityConstants.BytecodeType.HTTP_STATUS.equals(owner) && "FORBIDDEN".equals(name);
                     if (opcode == Opcodes.GETFIELD) {
                         popValue();
                         stack.push(Value.field(name));
@@ -903,7 +899,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                         uncertain = true;
                     }
                     denialConstructed |= isForbiddenStatusCall(owner, name, arguments);
-                    if (isAccessDeniedConstructor(owner, name) || isForbiddenStatusCall(owner, name, arguments)) {
+                    if (BytecodeUsageScanner.isAccessDeniedConstructor(owner, name) || isForbiddenStatusCall(owner, name, arguments)) {
                         authorizationEvents.add(instructions.size());
                     }
                     addInstruction(opcode, null, false, false);
@@ -960,7 +956,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     if (isForbiddenStatusCall(owner, name, arguments)
                             || isForbiddenBuilder(owner, name, receiver)) {
                         returned = Value.forbidden();
-                    } else if (isAccessDeniedConstructor(owner, name)) {
+                    } else if (BytecodeUsageScanner.isAccessDeniedConstructor(owner, name)) {
                         returned = Value.forbidden();
                     }
                     if ("<init>".equals(name) && arguments.stream()
@@ -1199,7 +1195,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     if (isResourceValue(receiver) && Type.getReturnType(descriptor).getSort() != Type.VOID) {
                         return Value.derived(receiver);
                     }
-                    if (("java/util/Map".equals(owner) || "java/util/List".equals(owner))
+                    if ((SecurityConstants.BytecodeType.JAVA_MAP.equals(owner) || JAVA_LIST.equals(owner))
                             && name.startsWith("of")
                             && arguments.stream().anyMatch(this::isResourceValue)) {
                         return Value.derived(arguments.stream()
@@ -1340,7 +1336,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
 
                 private boolean isProtectedTarget(String owner, String name, String descriptor,
                                                   List<Value> arguments) {
-                    if (RESPONSE_ENTITY.equals(owner) && ("ok".equals(name) || "body".equals(name))) {
+                    if (SecurityConstants.BytecodeType.RESPONSE_ENTITY.equals(owner) && ("ok".equals(name) || "body".equals(name))) {
                         return arguments.stream().anyMatch(this::isResourceValue);
                     }
                     if ("<init>".equals(name) || BytecodeUsageScanner.isFrameworkOwner(owner)) {
@@ -1361,7 +1357,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                             || isStringEquals(owner, name, descriptor)
                             || isObjectsEquals(owner, name, descriptor)
                             || "<init>".equals(name)
-                            || (("java/util/Map".equals(owner) || "java/util/List".equals(owner))
+                            || ((SecurityConstants.BytecodeType.JAVA_MAP.equals(owner) || JAVA_LIST.equals(owner))
                             && name.startsWith("of"));
                 }
 
@@ -1372,7 +1368,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                 }
 
                 private boolean isForbiddenStatusCall(String owner, String name, List<Value> arguments) {
-                    return RESPONSE_ENTITY.equals(owner)
+                    return SecurityConstants.BytecodeType.RESPONSE_ENTITY.equals(owner)
                             && "status".equals(name)
                             && arguments.stream().anyMatch(value -> value.kind() == ValueKind.FORBIDDEN
                             || Integer.valueOf(403).equals(value.integer()));
@@ -1382,10 +1378,6 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
                     return receiver.kind() == ValueKind.FORBIDDEN
                             && "build".equals(name)
                             && owner.endsWith("ResponseEntity$BodyBuilder");
-                }
-
-                private boolean isAccessDeniedConstructor(String owner, String name) {
-                    return "<init>".equals(name) && owner.endsWith("AccessDeniedException");
                 }
 
                 private List<Value> arguments(String descriptor) {
@@ -1434,20 +1426,23 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
     }
 
     private boolean isJwtSubject(String owner, String name, String descriptor) {
-        return JWT.equals(owner) && "getSubject".equals(name) && "()Ljava/lang/String;".equals(descriptor);
+        return SecurityConstants.BytecodeType.JWT.equals(owner) && "getSubject".equals(name)
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_STRING.equals(descriptor);
     }
 
     private boolean isAuthenticationName(String owner, String name, String descriptor) {
-        return AUTHENTICATION.equals(owner) && "getName".equals(name) && "()Ljava/lang/String;".equals(descriptor);
+        return SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && "getName".equals(name)
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_STRING.equals(descriptor);
     }
 
     private boolean isAuthenticationCheck(String owner, String name, String descriptor) {
-        return AUTHENTICATION.equals(owner) && "isAuthenticated".equals(name) && "()Z".equals(descriptor);
+        return SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && "isAuthenticated".equals(name)
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_BOOLEAN.equals(descriptor);
     }
 
     private boolean isOwnerGetter(String name, String descriptor) {
         return ("getOwnerId".equals(name) || "getUserId".equals(name))
-                && "()Ljava/lang/String;".equals(descriptor);
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_STRING.equals(descriptor);
     }
 
     private boolean isStringEquals(String owner, String name, String descriptor) {

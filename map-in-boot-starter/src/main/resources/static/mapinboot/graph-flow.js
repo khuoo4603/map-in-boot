@@ -2,26 +2,38 @@
   "use strict";
 
   const scope = typeof window !== "undefined" ? window : self;
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
   const NODE_TYPES = Object.freeze({
+    APPLICATION: "APPLICATION",
+    SERVLET: "SERVLET",
     ENDPOINT: "ENDPOINT",
     HANDLER: "HANDLER",
     SECURITY_CHAIN: "SECURITY_CHAIN",
-    SERVLET: "SERVLET",
-    FILTER: "FILTER"
+    FILTER: "FILTER",
+    AUTHENTICATION: "AUTHENTICATION",
+    AUTHORIZATION: "AUTHORIZATION",
+    SECURITY_DATA: "SECURITY_DATA",
+    BUSINESS_SECURITY_STATE: "BUSINESS_SECURITY_STATE"
   });
   const EDGE_TYPES = Object.freeze({
     FLOWS_TO: "FLOWS_TO",
     MATCHED_BY: "MATCHED_BY",
-    FILTERED_BY: "FILTERED_BY"
+    FILTERED_BY: "FILTERED_BY",
+    SECURED_BY: "SECURED_BY",
+    READS_SECURITY_DATA: "READS_SECURITY_DATA",
+    WRITES_SECURITY_DATA: "WRITES_SECURITY_DATA",
+    CONVERTS_TO_AUTHORITY: "CONVERTS_TO_AUTHORITY",
+    USES_FOR_AUTHORIZATION: "USES_FOR_AUTHORIZATION",
+    SECURITY_STATE: "SECURITY_STATE"
   });
   const DETAIL_RELATION_TYPES = Object.freeze(new Set([
-    "SECURED_BY",
-    "READS_SECURITY_DATA",
-    "WRITES_SECURITY_DATA",
-    "CONVERTS_TO_AUTHORITY",
-    "USES_FOR_AUTHORIZATION",
-    "SECURITY_STATE"
+    EDGE_TYPES.SECURED_BY,
+    EDGE_TYPES.READS_SECURITY_DATA,
+    EDGE_TYPES.WRITES_SECURITY_DATA,
+    EDGE_TYPES.CONVERTS_TO_AUTHORITY,
+    EDGE_TYPES.USES_FOR_AUTHORIZATION,
+    EDGE_TYPES.SECURITY_STATE
   ]));
   function text(value) {
     return value === null || value === undefined ? "" : String(value);
@@ -356,6 +368,10 @@
   }
 
   scope.MapInBootFlow = {
+    svgNamespace: SVG_NAMESPACE,
+    nodeTypes: NODE_TYPES,
+    edgeTypes: EDGE_TYPES,
+    detailRelationTypes: DETAIL_RELATION_TYPES,
     createIndex,
     deriveConnectedGraph,
     positiveInteger,

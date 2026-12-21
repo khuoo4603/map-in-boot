@@ -1,5 +1,6 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.type.EdgeType;
@@ -16,9 +17,8 @@ import java.util.TreeSet;
 
 // 선행 PermitAll Chain에 가려진 후속 보호 Chain 판정
 final class ChainOrderFindingRule {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String CHAIN_TYPE = "SECURITY_CHAIN";
-    private static final String POLICY_TYPE = "URL_AUTHORIZATION";
+    private static final String RULE_ID = "CHAIN_ORDER";
+
     private static final Set<String> STRONGER_POLICIES = Set.of("AUTHENTICATED", "AUTHORITY_REQUIRED", "DENY_ALL");
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
@@ -26,12 +26,12 @@ final class ChainOrderFindingRule {
         if (!FindingData.chainAnalysisReady(report)) {
             return List.of();
         }
-        Map<String, Fact> chains = FindingData.factsBySubject(report, CHAIN_TYPE);
+        Map<String, Fact> chains = FindingData.factsBySubject(report, MapInBootConstants.FactType.SECURITY_CHAIN);
         List<Fact> policies = report.collectionReport().facts().stream()
-                .filter(fact -> POLICY_TYPE.equals(fact.type()))
+                .filter(fact -> MapInBootConstants.FactType.URL_AUTHORIZATION.equals(fact.type()))
                 .toList();
         List<Finding> findings = new ArrayList<>();
-        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
+        for (Fact endpoint : FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING)) {
             Relation matchedBy = matchedBy(report, endpoint);
             if (matchedBy == null) {
                 continue;
@@ -40,7 +40,7 @@ final class ChainOrderFindingRule {
             Fact selectedPolicy = selectedPolicy(report, endpoint, selectedChain, policies);
             // 최초 적용 Chain이 PERMIT_ALL이고 연속 순서의 뒤 Chain에 보호 정책이 있을 때만 판정
             if (selectedChain == null || selectedPolicy == null
-                    || !"PERMIT_ALL".equals(selectedPolicy.attributes().get("policyKind"))) {
+                    || !"PERMIT_ALL".equals(selectedPolicy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))) {
                 continue;
             }
             List<AccessControlRequirement> requirements = AccessControlRequirement.forEndpoint(report, endpoint);
@@ -60,7 +60,7 @@ final class ChainOrderFindingRule {
                     break;
                 }
                 Fact laterPolicy = firstApplicablePolicy(endpoint, laterChain, policies);
-                if (laterPolicy != null && STRONGER_POLICIES.contains(laterPolicy.attributes().get("policyKind"))) {
+                if (laterPolicy != null && STRONGER_POLICIES.contains(laterPolicy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))) {
                     Finding finding = finding(report, endpoint, selectedChain, selectedPolicy,
                             laterChain, laterPolicy, requirements);
                     if (finding != null) {
@@ -97,10 +97,10 @@ final class ChainOrderFindingRule {
             return null;
         }
         return new Finding(
-                idGenerator.generate("CHAIN_ORDER", List.of(endpoint.subjectKey(), selectedChain.subjectKey(), laterChain.subjectKey(), laterPolicy.subjectKey())),
-                "CHAIN_ORDER",
+                idGenerator.generate(RULE_ID, List.of(endpoint.subjectKey(), selectedChain.subjectKey(), laterChain.subjectKey(), laterPolicy.subjectKey())),
+                RULE_ID,
                 "SecurityFilterChain 순서 문제",
-                endpoint.attributes().get("httpMethod") + " " + endpoint.attributes().get("path")
+                endpoint.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD) + " " + endpoint.attributes().get(MapInBootConstants.FactAttribute.PATH)
                         + " Endpoint는 선행 Chain의 PERMIT_ALL 정책이 적용되어 후속 보호 Chain이 선택되지 않습니다.",
                 requirements.isEmpty() ? Confidence.LIKELY : Confidence.CONFIRMED,
                 List.of(),
@@ -123,9 +123,9 @@ final class ChainOrderFindingRule {
         }
         List<Fact> selectedPolicies = report.relations().stream()
                 .filter(relation -> relation.type() == EdgeType.SECURED_BY)
-                .filter(relation -> "URL".equals(relation.attributes().get("policySource")))
-                .filter(relation -> chain.attributes().get("chainKey").equals(relation.attributes().get("chainKey")))
-                .filter(relation -> endpoint.attributes().get("handler").equals(relation.sourceKey()))
+                .filter(relation -> "URL".equals(relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE)))
+                .filter(relation -> chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY).equals(relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY)))
+                .filter(relation -> endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER).equals(relation.sourceKey()))
                 .filter(relation -> relation.evidenceIds().containsAll(endpoint.evidenceIds()))
                 .map(Relation::targetKey)
                 .distinct()
@@ -137,7 +137,7 @@ final class ChainOrderFindingRule {
 
     static Fact firstApplicablePolicy(Fact endpoint, Fact chain, List<Fact> policies) {
         List<Fact> chainPolicies = policies.stream()
-                .filter(policy -> chain.attributes().get("chainKey").equals(policy.attributes().get("chainKey")))
+                .filter(policy -> chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY).equals(policy.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY)))
                 .sorted(Comparator.comparingInt(ChainOrderFindingRule::policyOrder).thenComparing(Fact::id))
                 .toList();
         int expectedOrder = 1;
@@ -158,7 +158,7 @@ final class ChainOrderFindingRule {
 
     private static int policyOrder(Fact policy) {
         try {
-            return Integer.parseInt(policy.attributes().get("policyOrder"));
+            return Integer.parseInt(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER));
         } catch (RuntimeException exception) {
             return Integer.MAX_VALUE;
         }
@@ -166,19 +166,19 @@ final class ChainOrderFindingRule {
 
     private int chainOrder(Fact chain) {
         try {
-            return Integer.parseInt(chain.attributes().get("chainOrder"));
+            return Integer.parseInt(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER));
         } catch (RuntimeException exception) {
             return Integer.MAX_VALUE;
         }
     }
 
     private boolean laterChain(Fact selected, Fact candidate) {
-        if (!selected.attributes().get("proxyBeanName").equals(candidate.attributes().get("proxyBeanName"))) {
+        if (!selected.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME).equals(candidate.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME))) {
             return false;
         }
         try {
-            return Integer.parseInt(candidate.attributes().get("chainOrder"))
-                    > Integer.parseInt(selected.attributes().get("chainOrder"));
+            return Integer.parseInt(candidate.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))
+                    > Integer.parseInt(selected.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER));
         } catch (NumberFormatException exception) {
             return false;
         }
@@ -192,8 +192,8 @@ final class ChainOrderFindingRule {
         }
         for (int expectedOrder = selectedOrder + 1; expectedOrder < candidateOrder; expectedOrder++) {
             int requiredOrder = expectedOrder;
-            boolean present = chains.stream().anyMatch(chain -> selected.attributes().get("proxyBeanName")
-                    .equals(chain.attributes().get("proxyBeanName")) && chainOrder(chain) == requiredOrder);
+            boolean present = chains.stream().anyMatch(chain -> selected.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME)
+                    .equals(chain.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME)) && chainOrder(chain) == requiredOrder);
             if (!present) {
                 return false;
             }

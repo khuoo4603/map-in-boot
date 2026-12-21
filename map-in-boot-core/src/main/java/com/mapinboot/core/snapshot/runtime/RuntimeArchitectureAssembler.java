@@ -23,10 +23,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import org.springframework.context.ApplicationContext;
 
 // Runtime Architecture 조각 병합·정렬·지문 검증
 public class RuntimeArchitectureAssembler {
     private static final Set<String> VOLATILE_ATTRIBUTES = Set.of("activePort", "localPort", "runtimePort", "serverPort");
+    public static final String UNKNOWN_CONTEXT_PATH = "UNKNOWN";
+
+    /** 부모부터 현재 Context까지의 클래스 이름 목록
+     * @param context 대상 ApplicationContext
+     * @return 부모 순서로 정렬한 Context 클래스 이름
+     */
+    public static List<String> contextHierarchy(ApplicationContext context) {
+        List<String> hierarchy = new ArrayList<>();
+        for (ApplicationContext current = context; current != null; current = current.getParent()) {
+            hierarchy.add(current.getClass().getName());
+        }
+        java.util.Collections.reverse(hierarchy);
+        return List.copyOf(hierarchy);
+    }
 
     public RuntimeArchitecture assemble(String serviceId, CollectionReport collectionReport,
                                         List<RuntimeArchitectureCollector> collectors) {
@@ -177,6 +192,21 @@ public class RuntimeArchitectureAssembler {
             return contextId;
         }
         return contextClassName + "|" + value(structuralScope);
+    }
+
+    /**
+     * Context 계층 및 Servlet 경로 기반 식별자 구성
+     *
+     * @param contextId Spring Context ID
+     * @param contextClassName Context 구현 클래스명
+     * @param hierarchy 부모부터 현재까지의 Context 클래스명
+     * @param servletPath Context 경로 또는 기존 실패 표시값
+     * @return 기존 Runtime Context 식별 형식
+     */
+    public static String stableContextId(
+            String contextId, String contextClassName, List<String> hierarchy, String servletPath) {
+        return stableContextId(contextId, contextClassName,
+                String.join(">", hierarchy) + "|" + servletPath);
     }
 
     private static RuntimeEnvironment mergeEnvironment(RuntimeEnvironment current, RuntimeEnvironment next) {

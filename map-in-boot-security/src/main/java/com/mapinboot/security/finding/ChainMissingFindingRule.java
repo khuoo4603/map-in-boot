@@ -1,5 +1,6 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.type.EdgeType;
@@ -13,8 +14,8 @@ import java.util.TreeSet;
 
 // 보호 요구가 확인된 Endpoint의 SecurityChain 부재 판정
 final class ChainMissingFindingRule {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String CHAIN_TYPE = "SECURITY_CHAIN";
+    private static final String RULE_ID = "CHAIN_MISSING";
+
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
     List<Finding> evaluate(AnalysisReport report) {
@@ -22,13 +23,13 @@ final class ChainMissingFindingRule {
             return List.of();
         }
         List<Fact> chains = report.collectionReport().facts().stream()
-                .filter(fact -> CHAIN_TYPE.equals(fact.type()))
+                .filter(fact -> MapInBootConstants.FactType.SECURITY_CHAIN.equals(fact.type()))
                 .toList();
         if (chains.isEmpty()) {
             return List.of();
         }
         List<Finding> findings = new ArrayList<>();
-        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
+        for (Fact endpoint : FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING)) {
             // 접근 제어가 필요한 Endpoint 중 MATCHED_BY가 없는 경우만 누락 후보
             List<AccessControlRequirement> requirements = AccessControlRequirement.forEndpoint(report, endpoint);
             if (requirements.isEmpty() || hasMatchedChain(report, endpoint)) {
@@ -39,10 +40,10 @@ final class ChainMissingFindingRule {
                 continue;
             }
             findings.add(new Finding(
-                    idGenerator.generate("CHAIN_MISSING", List.of(endpoint.subjectKey())),
-                    "CHAIN_MISSING",
+                    idGenerator.generate(RULE_ID, List.of(endpoint.subjectKey())),
+                    RULE_ID,
                     "SecurityFilterChain 누락",
-                    endpoint.attributes().get("httpMethod") + " " + endpoint.attributes().get("path")
+                    endpoint.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD) + " " + endpoint.attributes().get(MapInBootConstants.FactAttribute.PATH)
                             + " Endpoint에 적용되는 SecurityFilterChain이 확인되지 않았습니다.",
                     Confidence.CONFIRMED,
                     List.of(),

@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -25,8 +27,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 
 // Request Header 선언·조회 패턴의 Fact·Evidence 수집
 public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "HEADER_USAGE";
-    private static final String HTTP_SERVLET_REQUEST = "jakarta/servlet/http/HttpServletRequest";
     private static final String GET_HEADER_DESCRIPTOR = "(Ljava/lang/String;)Ljava/lang/String;";
     private static final String GET_HEADERS_DESCRIPTOR = "(Ljava/lang/String;)Ljava/util/Enumeration;";
     private static final String GET_DATE_HEADER_DESCRIPTOR = "(Ljava/lang/String;)J";
@@ -36,17 +36,17 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public HeaderUsageCollectorAdapter() {
-        super("security-header-usage", "Request Header 선언 및 조회 패턴 수집", Set.of(TYPE));
+        super(SecurityConstants.AdapterId.SECURITY_HEADER_USAGE, "Request Header 선언 및 조회 패턴 수집", Set.of(MapInBootConstants.FactType.HEADER_USAGE));
     }
 
     // ApplicationContext Bean 기반 Request Header 선언·조회 수집
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         if (!(context.applicationContext() instanceof ConfigurableApplicationContext)) {
-            return CollectorResults.unavailable(id(), "ConfigurableApplicationContext 미지원");
+            return CollectionResult.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
@@ -68,7 +68,7 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
                             "Header 사용 대상 " + result.diagnostic()));
                 }
                 for (BytecodeUsageScanner.MethodCall call : result.calls()) {
-                    if (!HTTP_SERVLET_REQUEST.equals(call.owner())) {
+                    if (!SecurityConstants.BytecodeType.HTTP_SERVLET_REQUEST.equals(call.owner())) {
                         continue;
                     }
                     if (isHeaderLookup(call.name(), call.descriptor())) {
@@ -119,16 +119,16 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
             String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA,
                     "evidence|" + subjectKey);
             TreeMap<String, String> attributes = new TreeMap<>();
-            attributes.put("apiDescriptor", usage.apiDescriptor());
-            attributes.put("apiName", usage.apiName());
-            attributes.put("apiOwner", usage.apiOwner());
-            attributes.put("apiType", usage.apiType());
-            attributes.put("codeLocation", usage.codeLocation());
-            attributes.put("headerName", usage.headerName());
-            attributes.put("observationKind", usage.observationKind());
-            attributes.put("operation", usage.operation());
-            attributes.put("occurrence", Integer.toString(usage.occurrence()));
-            attributes.put("sourceKind", usage.sourceKind());
+            attributes.put(MapInBootConstants.FactAttribute.API_DESCRIPTOR, usage.apiDescriptor());
+            attributes.put(MapInBootConstants.FactAttribute.API_NAME, usage.apiName());
+            attributes.put(MapInBootConstants.FactAttribute.API_OWNER, usage.apiOwner());
+            attributes.put(MapInBootConstants.FactAttribute.API_TYPE, usage.apiType());
+            attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, usage.codeLocation());
+            attributes.put(MapInBootConstants.FactAttribute.HEADER_NAME, usage.headerName());
+            attributes.put(MapInBootConstants.FactAttribute.OBSERVATION_KIND, usage.observationKind());
+            attributes.put(MapInBootConstants.FactAttribute.OPERATION, usage.operation());
+            attributes.put(MapInBootConstants.FactAttribute.OCCURRENCE, Integer.toString(usage.occurrence()));
+            attributes.put(MapInBootConstants.FactAttribute.SOURCE_KIND, usage.sourceKind());
             if (usage.required() != null) {
                 attributes.put("required", usage.required());
             }
@@ -137,7 +137,7 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
             }
             facts.add(new Fact(
                     idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA, "fact|" + subjectKey),
-                    TYPE,
+                    MapInBootConstants.FactType.HEADER_USAGE,
                     subjectKey,
                     attributes,
                     List.of(evidenceId)));

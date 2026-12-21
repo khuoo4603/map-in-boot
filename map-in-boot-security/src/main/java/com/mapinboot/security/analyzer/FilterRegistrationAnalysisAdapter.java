@@ -1,5 +1,7 @@
 package com.mapinboot.security.analyzer;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
@@ -26,12 +28,6 @@ import java.util.TreeSet;
 
 // Servlet·Security Filter 등록 경로와 Chain 내부 구성 순서 분석
 public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
-    private static final String FILTER_TYPE = "FILTER_REGISTRATION";
-    private static final String SERVLET_TYPE = "SERVLET_REGISTRATION";
-    private static final String CHAIN_TYPE = "SECURITY_CHAIN";
-    private static final String SECURITY_CHAIN_COLLECTOR = "security-chain";
-    private static final String SERVLET_FILTER_COLLECTOR = "starter-servlet-filter";
-    private static final String SERVLET_REGISTRATION_COLLECTOR = "starter-servlet-registration";
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
@@ -47,11 +43,12 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
         }
 
         CollectionReport report = context.collectionReport();
-        AnalysisStatus securityStatus = report.statusByAdapter().get(SECURITY_CHAIN_COLLECTOR);
-        List<Fact> chains = facts(report, CHAIN_TYPE);
-        List<Fact> filters = facts(report, FILTER_TYPE);
+        AnalysisStatus securityStatus = report.statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_CHAIN);
+        List<Fact> chains = facts(report, MapInBootConstants.FactType.SECURITY_CHAIN);
+        List<Fact> filters = facts(report, MapInBootConstants.FactType.FILTER_REGISTRATION);
         boolean securityFactsPresent = !chains.isEmpty() || filters.stream()
-                .anyMatch(filter -> "SECURITY".equals(filter.attributes().get("registrationKind")));
+                .anyMatch(filter -> MapInBootConstants.RegistrationKind.SECURITY.equals(
+                        filter.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND)));
         if (securityStatus == AnalysisStatus.UNKNOWN
                 || (securityStatus == null && securityFactsPresent)) {
             return unknown("SecurityChain 수집 상태 부재 또는 UNKNOWN");
@@ -69,7 +66,8 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
         Map<String, Fact> chainsByKey = chainMap(chains, diagnostics);
         partial |= diagnostics.size() > chainDiagnosticCount;
         List<Fact> securityFilters = filters.stream()
-                .filter(filter -> "SECURITY".equals(filter.attributes().get("registrationKind")))
+                .filter(filter -> MapInBootConstants.RegistrationKind.SECURITY.equals(
+                        filter.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND)))
                 .toList();
         for (Fact filter : securityFilters) {
             Relation relation = securityRelation(context.serviceId(), filter, chainsByKey, availableEvidence, diagnostics);
@@ -99,9 +97,9 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
     private Map<String, Fact> chainMap(List<Fact> chains, List<AdapterDiagnostic> diagnostics) {
         Map<String, Fact> result = new LinkedHashMap<>();
         for (Fact chain : chains) {
-            String chainKey = chain.attributes().get("chainKey");
-            String chainOrder = chain.attributes().get("chainOrder");
-            String proxyBeanName = chain.attributes().get("proxyBeanName");
+            String chainKey = chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY);
+            String chainOrder = chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER);
+            String proxyBeanName = chain.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME);
             if (isBlank(chainKey) || isBlank(chainOrder) || isBlank(proxyBeanName)) {
                 diagnostics.add(diagnostic("SecurityChain Fact 구조 불완전: " + chain.subjectKey()));
                 continue;
@@ -122,11 +120,11 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
             List<AdapterDiagnostic> diagnostics
     ) {
         Map<String, String> attributes = filter.attributes();
-        String chainKey = attributes.get("chainKey");
-        String chainOrder = attributes.get("chainOrder");
-        String proxyBeanName = attributes.get("proxyBeanName");
-        String filterOrder = attributes.get("filterOrder");
-        String filterClass = attributes.get("filterClass");
+        String chainKey = attributes.get(MapInBootConstants.FactAttribute.CHAIN_KEY);
+        String chainOrder = attributes.get(MapInBootConstants.FactAttribute.CHAIN_ORDER);
+        String proxyBeanName = attributes.get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME);
+        String filterOrder = attributes.get(MapInBootConstants.FactAttribute.FILTER_ORDER);
+        String filterClass = attributes.get(MapInBootConstants.FactAttribute.FILTER_CLASS);
         if (isBlank(chainKey) || isBlank(chainOrder) || isBlank(proxyBeanName)
                 || isBlank(filterOrder) || isBlank(filterClass) || !positiveInteger(filterOrder)) {
             diagnostics.add(diagnostic("Security Filter Fact 구조 불완전: " + filter.subjectKey()));
@@ -144,17 +142,17 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
         }
 
         Map<String, String> relationAttributes = new TreeMap<>();
-        relationAttributes.put("filterClass", filterClass);
-        relationAttributes.put("registrationKind", "SECURITY");
-        relationAttributes.put("proxyBeanName", proxyBeanName);
-        relationAttributes.put("chainKey", chainKey);
-        relationAttributes.put("chainOrder", chainOrder);
-        relationAttributes.put("filterOrder", filterOrder);
+        relationAttributes.put(MapInBootConstants.FactAttribute.FILTER_CLASS, filterClass);
+        relationAttributes.put(MapInBootConstants.FactAttribute.REGISTRATION_KIND, MapInBootConstants.RegistrationKind.SECURITY);
+        relationAttributes.put(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME, proxyBeanName);
+        relationAttributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, chainKey);
+        relationAttributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, chainOrder);
+        relationAttributes.put(MapInBootConstants.FactAttribute.FILTER_ORDER, filterOrder);
         copyIfPresent(relationAttributes, attributes, "instanceReuse");
         Map<String, String> identity = new TreeMap<>();
-        identity.put("filterClass", filterClass);
-        identity.put("registrationKind", "SECURITY");
-        identity.put("filterOrder", filterOrder);
+        identity.put(MapInBootConstants.FactAttribute.FILTER_CLASS, filterClass);
+        identity.put(MapInBootConstants.FactAttribute.REGISTRATION_KIND, MapInBootConstants.RegistrationKind.SECURITY);
+        identity.put(MapInBootConstants.FactAttribute.FILTER_ORDER, filterOrder);
         String sourceId = idGenerator.generate(serviceId, NodeType.SECURITY_CHAIN, chain.subjectKey());
         String targetId = idGenerator.generate(serviceId, NodeType.FILTER, filter.subjectKey());
         String relationId = idGenerator.generateEdge(sourceId, targetId, EdgeType.FILTERED_BY, identity);
@@ -170,16 +168,17 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
             List<Relation> relations,
             List<AdapterDiagnostic> diagnostics
     ) {
-        List<Fact> servlets = facts(report, SERVLET_TYPE);
+        List<Fact> servlets = facts(report, MapInBootConstants.FactType.SERVLET_REGISTRATION);
         List<Fact> servletFilters = filters.stream()
-                .filter(filter -> "SERVLET".equals(filter.attributes().get("registrationKind")))
+                .filter(filter -> MapInBootConstants.RegistrationKind.SERVLET.equals(
+                        filter.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND)))
                 .toList();
         if (servlets.isEmpty() && servletFilters.isEmpty()) {
             return false;
         }
 
-        boolean partial = collectorIncomplete(report, SERVLET_FILTER_COLLECTOR)
-                || collectorIncomplete(report, SERVLET_REGISTRATION_COLLECTOR);
+        boolean partial = collectorIncomplete(report, MapInBootConstants.AdapterId.STARTER_SERVLET_FILTER)
+                || collectorIncomplete(report, MapInBootConstants.AdapterId.STARTER_SERVLET_REGISTRATION);
         if (partial) {
             diagnostics.add(diagnostic("Servlet Filter 또는 Servlet 등록 수집 결과 불완전"));
         }
@@ -188,15 +187,15 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
             diagnostics.add(diagnostic("Servlet Filter에 대응하는 Servlet Registration Fact 부재"));
         }
         for (Fact filter : servletFilters) {
-            String filterClass = filter.attributes().get("filterClass");
-            String registrationName = filter.attributes().get("registrationName");
+            String filterClass = filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS);
+            String registrationName = filter.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_NAME);
             if (isBlank(filterClass) || isBlank(registrationName)) {
                 partial = true;
                 diagnostics.add(diagnostic("Servlet Filter Fact 구조 불완전: " + filter.subjectKey()));
                 continue;
             }
-            String names = filter.attributes().get("servletNames");
-            String patterns = filter.attributes().get("urlPatterns");
+            String names = filter.attributes().get(MapInBootConstants.FactAttribute.SERVLET_NAMES);
+            String patterns = filter.attributes().get(MapInBootConstants.FactAttribute.URL_PATTERNS);
             if (!isBlank(names) && !isBlank(patterns)) {
                 partial = true;
                 diagnostics.add(diagnostic("Servlet Filter Servlet 이름·URL 패턴 혼합 매핑 범위 미확인: " + filter.subjectKey()));
@@ -210,7 +209,7 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
                     continue;
                 }
                 for (Fact servlet : servlets) {
-                    if (!servletNames.contains(servlet.attributes().get("servletName"))) {
+                    if (!servletNames.contains(servlet.attributes().get(MapInBootConstants.FactAttribute.SERVLET_NAME))) {
                         continue;
                     }
                     Relation relation = servletRelation(serviceId, filter, servlet, availableEvidence, diagnostics);
@@ -230,11 +229,11 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
             Set<String> urlPatterns = splitValues(patterns);
             List<Fact> matchedServlets = servlets.stream()
                     .filter(servlet -> urlPatterns.stream().anyMatch(pattern ->
-                            urlPatternMatches(pattern, servlet.attributes().get("urlPattern"))))
+                            urlPatternMatches(pattern, servlet.attributes().get(MapInBootConstants.FactAttribute.URL_PATTERN))))
                     .toList();
             boolean allPatternsResolved = !urlPatterns.isEmpty() && urlPatterns.stream().allMatch(pattern ->
                     servlets.stream().anyMatch(servlet ->
-                            urlPatternMatches(pattern, servlet.attributes().get("urlPattern"))));
+                            urlPatternMatches(pattern, servlet.attributes().get(MapInBootConstants.FactAttribute.URL_PATTERN))));
             if (!allPatternsResolved) {
                 partial = true;
                 diagnostics.add(diagnostic("Servlet URL Filter 매핑 범위 미확인: " + filter.subjectKey()));
@@ -258,8 +257,8 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
             Set<String> availableEvidence,
             List<AdapterDiagnostic> diagnostics
     ) {
-        String servletName = servlet.attributes().get("servletName");
-        String urlPattern = servlet.attributes().get("urlPattern");
+        String servletName = servlet.attributes().get(MapInBootConstants.FactAttribute.SERVLET_NAME);
+        String urlPattern = servlet.attributes().get(MapInBootConstants.FactAttribute.URL_PATTERN);
         if (isBlank(servletName) || isBlank(urlPattern)) {
             diagnostics.add(diagnostic("Servlet Registration Fact 구조 불완전: " + servlet.subjectKey()));
             return null;
@@ -270,17 +269,17 @@ public class FilterRegistrationAnalysisAdapter extends AbstractAnalysisAdapter {
             return null;
         }
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("filterClass", filter.attributes().get("filterClass"));
-        attributes.put("registrationKind", "SERVLET");
-        attributes.put("registrationName", filter.attributes().get("registrationName"));
-        attributes.put("servletName", servletName);
-        attributes.put("urlPattern", urlPattern);
-        copyIfPresent(attributes, filter.attributes(), "urlPatterns");
-        copyIfPresent(attributes, filter.attributes(), "servletNames");
+        attributes.put(MapInBootConstants.FactAttribute.FILTER_CLASS, filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS));
+        attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_KIND, MapInBootConstants.RegistrationKind.SERVLET);
+        attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_NAME, filter.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_NAME));
+        attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAME, servletName);
+        attributes.put(MapInBootConstants.FactAttribute.URL_PATTERN, urlPattern);
+        copyIfPresent(attributes, filter.attributes(), MapInBootConstants.FactAttribute.URL_PATTERNS);
+        copyIfPresent(attributes, filter.attributes(), MapInBootConstants.FactAttribute.SERVLET_NAMES);
         copyIfPresent(attributes, filter.attributes(), "dispatcherTypes");
         Map<String, String> identity = new TreeMap<>();
-        identity.put("filterClass", filter.attributes().get("filterClass"));
-        identity.put("registrationKind", "SERVLET");
+        identity.put(MapInBootConstants.FactAttribute.FILTER_CLASS, filter.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS));
+        identity.put(MapInBootConstants.FactAttribute.REGISTRATION_KIND, MapInBootConstants.RegistrationKind.SERVLET);
         String sourceId = idGenerator.generate(serviceId, NodeType.SERVLET, servlet.subjectKey());
         String targetId = idGenerator.generate(serviceId, NodeType.FILTER, filter.subjectKey());
         String relationId = idGenerator.generateEdge(sourceId, targetId, EdgeType.FILTERED_BY, identity);

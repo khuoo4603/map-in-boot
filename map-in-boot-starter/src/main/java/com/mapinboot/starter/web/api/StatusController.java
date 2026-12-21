@@ -8,6 +8,7 @@ import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.web.access.WebAccessGuard;
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 // 현재 실행 상태와 보존 Snapshot 메타데이터의 읽기 전용 조회 API
 @RestController
-@RequestMapping("/mapinboot/api")
+@RequestMapping(MapInBootWebPaths.API)
 @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
 @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
@@ -44,7 +45,7 @@ public class StatusController {
         this.environment = environment;
     }
 
-    @GetMapping("/status")
+    @GetMapping(MapInBootWebPaths.STATUS_SUFFIX)
     public ResponseEntity<?> status(HttpServletRequest request) {
         HttpStatus denied = WebAccessGuard.deniedStatus(request, properties, environment);
         if (denied != null) {

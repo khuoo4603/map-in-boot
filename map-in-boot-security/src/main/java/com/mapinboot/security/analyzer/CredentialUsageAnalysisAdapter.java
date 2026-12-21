@@ -1,5 +1,9 @@
 package com.mapinboot.security.analyzer;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
+import com.mapinboot.core.common.HandlerSignature;
+
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
@@ -44,27 +48,7 @@ import org.objectweb.asm.Type;
 
 // 인증정보 사용 Fact와 기존 인가 Fact 사이의 확인 가능한 호출 관계 분석
 public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String JWT_TYPE = "JWT_USAGE";
-    private static final String SESSION_TYPE = "SESSION_USAGE";
-    private static final String HEADER_TYPE = "HEADER_USAGE";
-    private static final String PRINCIPAL_TYPE = "PRINCIPAL_USAGE";
-    private static final String AUTHORITY_TYPE = "AUTHORITY_MAPPING";
-    private static final String METHOD_AUTHORIZATION_TYPE = "METHOD_AUTHORIZATION";
-    private static final String URL_AUTHORIZATION_TYPE = "URL_AUTHORIZATION";
-    private static final String OBJECT_AUTHORIZATION_TYPE = "OBJECT_AUTHORIZATION";
-    private static final String ENDPOINT_COLLECTOR = "starter-endpoint-mapping";
-    private static final String JWT_COLLECTOR = "security-jwt-usage";
-    private static final String SESSION_COLLECTOR = "security-session-usage";
-    private static final String HEADER_COLLECTOR = "security-header-usage";
-    private static final String PRINCIPAL_COLLECTOR = "security-principal-usage";
     private static final int MAX_CALL_DEPTH = 2;
-    private static final String JWT = "org/springframework/security/oauth2/jwt/Jwt";
-    private static final String AUTHENTICATION = "org/springframework/security/core/Authentication";
-    private static final String SECURITY_CONTEXT = "org/springframework/security/core/context/SecurityContext";
-    private static final String JAVA_MAP = "java/util/Map";
-    private static final String SIMPLE_GRANTED_AUTHORITY =
-            "org/springframework/security/core/authority/SimpleGrantedAuthority";
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
@@ -83,9 +67,9 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         CollectionReport report = context.collectionReport();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Map<String, Evidence> evidenceById = evidenceById(report.evidence());
-        List<Fact> endpoints = AnalysisData.facts(report, ENDPOINT_TYPE);
+        List<Fact> endpoints = AnalysisData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING);
         List<Fact> credentialFacts = credentialFacts(report);
-        List<Fact> authorityFacts = AnalysisData.facts(report, AUTHORITY_TYPE);
+        List<Fact> authorityFacts = AnalysisData.facts(report, MapInBootConstants.FactType.AUTHORITY_MAPPING);
         List<Fact> authorizationFacts = authorizationFacts(report);
         boolean partial = collectionStatus(report, endpoints, credentialFacts, authorityFacts, diagnostics);
         Map<RelationKey, RelationData> relationData = new TreeMap<>(relationKeyComparator());
@@ -96,7 +80,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
         // Handler에서 관찰 API까지 제한된 호출 경로와 인자 출처가 확인된 경우에만 관계 생성
         for (Fact endpoint : endpoints) {
-            HandlerSignature handler = HandlerSignature.parse(endpoint.attributes().get("handler"));
+            HandlerSignature handler = HandlerSignature.parse(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER));
             MethodLocation handlerLocation = handlerLocation(handler);
             if (handlerLocation == null) {
                 partial = true;
@@ -108,7 +92,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                 if (usageKind == UsageKind.NONE) {
                     continue;
                 }
-                MethodLocation usageLocation = parseLocation(fact.attributes().get("codeLocation"));
+                MethodLocation usageLocation = parseLocation(fact.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION));
                 if (usageLocation == null) {
                     partial = true;
                     diagnostics.add(diagnostic("인증정보 사용 위치 확인 불가"));
@@ -137,7 +121,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                 }
                 EdgeType edgeType = usageKind == UsageKind.READ
                         ? EdgeType.READS_SECURITY_DATA : EdgeType.WRITES_SECURITY_DATA;
-                addRelation(relationData, endpoint.attributes().get("handler"),
+                addRelation(relationData, endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER),
                         fact.subjectKey(), edgeType, securityKind(fact), Confidence.CONFIRMED, evidenceIds);
                 resolvedUsages.add(new ResolvedUsage(endpoint, fact, path, usageKind, handlerLocation));
             }
@@ -179,14 +163,14 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             if (!authorityMapping(authority)) {
                 continue;
             }
-            MethodLocation authorityLocation = parseLocation(authority.attributes().get("codeLocation"));
+            MethodLocation authorityLocation = parseLocation(authority.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION));
             if (authorityLocation == null) {
                 partial = true;
                 diagnostics.add(diagnostic("Authority 변환 위치 확인 불가"));
                 continue;
             }
             for (Fact source : sources) {
-                MethodLocation sourceLocation = parseLocation(source.attributes().get("codeLocation"));
+                MethodLocation sourceLocation = parseLocation(source.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION));
                 if (sourceLocation == null) {
                     partial = true;
                     diagnostics.add(diagnostic("Authority 입력 인증정보 위치 확인 불가"));
@@ -236,9 +220,9 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             // URL Chain·Matcher·첫 적용 정책 판정은 기존 Endpoint Analyzer 책임이며 정책 Fact만으로 데이터 흐름은 입증되지 않음
             // Method Security 선언과 인증정보 조회만으로 정책 입력 데이터 흐름은 입증되지 않음
             List<Fact> matched = authorizationFacts.stream()
-                    .filter(fact -> METHOD_AUTHORIZATION_TYPE.equals(fact.type()))
-                    .filter(fact -> Objects.equals(endpoint.attributes().get("handler"),
-                            fact.attributes().get("handler")))
+                    .filter(fact -> MapInBootConstants.FactType.METHOD_AUTHORIZATION.equals(fact.type()))
+                    .filter(fact -> Objects.equals(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER),
+                            fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
                     .toList();
             if (matched.size() > 1) {
                 partial = true;
@@ -388,7 +372,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     private boolean hasCredentialArgument(PathNode current, MethodLocation start, Fact usage) {
         Type[] currentParameters = Type.getArgumentTypes(current.location().descriptor());
         Type[] startParameters = Type.getArgumentTypes(start.descriptor());
-        String targetOwner = usage.attributes().get("apiOwner");
+        String targetOwner = usage.attributes().get(MapInBootConstants.FactAttribute.API_OWNER);
         if (isBlank(targetOwner)) {
             return false;
         }
@@ -448,7 +432,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             return true;
         }
         Map<Integer, Integer> forwarded = forwardedParameters(call, current.parameterOrigins());
-        String sourceOwner = usage.attributes().get("apiOwner");
+        String sourceOwner = usage.attributes().get(MapInBootConstants.FactAttribute.API_OWNER);
         for (int targetParameter : targetParameters.receiverParameterIndexes()) {
             Integer sourceParameter = forwarded.get(targetParameter);
             Class<?> sourceType = sourceParameter == null ? null : parameterType(start, sourceParameter);
@@ -494,8 +478,8 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private boolean isSecurityDataType(String typeName) {
-        return Set.of(JWT, AUTHENTICATION, SECURITY_CONTEXT,
-                "jakarta/servlet/http/HttpSession", "jakarta/servlet/http/HttpServletRequest",
+        return Set.of(SecurityConstants.BytecodeType.JWT, SecurityConstants.BytecodeType.AUTHENTICATION, SecurityConstants.BytecodeType.SECURITY_CONTEXT,
+                SecurityConstants.BytecodeType.HTTP_SESSION, SecurityConstants.BytecodeType.HTTP_SERVLET_REQUEST,
                 "java/security/Principal").contains(typeName.replace('.', '/'));
     }
 
@@ -727,11 +711,11 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private boolean argumentContainsSource(MethodCall call, Fact source) {
-        String operation = source.attributes().get("operation");
-        String expectedOwner = source.attributes().get("apiOwner");
-        String expectedName = source.attributes().get("apiName");
-        String expectedDescriptor = source.attributes().get("apiDescriptor");
-        int occurrence = integer(source.attributes().get("occurrence"), -1);
+        String operation = source.attributes().get(MapInBootConstants.FactAttribute.OPERATION);
+        String expectedOwner = source.attributes().get(MapInBootConstants.FactAttribute.API_OWNER);
+        String expectedName = source.attributes().get(MapInBootConstants.FactAttribute.API_NAME);
+        String expectedDescriptor = source.attributes().get(MapInBootConstants.FactAttribute.API_DESCRIPTOR);
+        int occurrence = integer(source.attributes().get(MapInBootConstants.FactAttribute.OCCURRENCE), -1);
         boolean declaration = "DECLARE".equals(operation);
         for (Set<Origin> origins : call.argumentOrigins()) {
             for (Origin origin : origins) {
@@ -741,7 +725,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                 if (!declaration && Objects.equals(expectedOwner, origin.owner().replace('/', '.'))
                         && Objects.equals(expectedName, origin.name())
                         && Objects.equals(expectedDescriptor, origin.descriptor())
-                        && (JWT_TYPE.equals(source.type())
+                        && (MapInBootConstants.FactType.JWT_USAGE.equals(source.type())
                         ? origin.securityOccurrence() == occurrence
                         : origin.globalOccurrence() == occurrence)) {
                     return true;
@@ -752,64 +736,64 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private boolean matchesFact(MethodCall call, Fact fact) {
-        return Objects.equals(fact.attributes().get("apiOwner"), call.owner().replace('/', '.'))
-                && Objects.equals(fact.attributes().get("apiName"), call.name())
-                && Objects.equals(fact.attributes().get("apiDescriptor"), call.descriptor())
-                && integer(fact.attributes().get("occurrence"), -1) == call.globalOccurrence();
+        return Objects.equals(fact.attributes().get(MapInBootConstants.FactAttribute.API_OWNER), call.owner().replace('/', '.'))
+                && Objects.equals(fact.attributes().get(MapInBootConstants.FactAttribute.API_NAME), call.name())
+                && Objects.equals(fact.attributes().get(MapInBootConstants.FactAttribute.API_DESCRIPTOR), call.descriptor())
+                && integer(fact.attributes().get(MapInBootConstants.FactAttribute.OCCURRENCE), -1) == call.globalOccurrence();
     }
 
     private boolean authoritySource(Fact fact) {
-        if (JWT_TYPE.equals(fact.type())) {
-            return "READ".equals(fact.attributes().get("operation"));
+        if (MapInBootConstants.FactType.JWT_USAGE.equals(fact.type())) {
+            return "READ".equals(fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION));
         }
-        if (!PRINCIPAL_TYPE.equals(fact.type())) {
+        if (!MapInBootConstants.FactType.PRINCIPAL_USAGE.equals(fact.type())) {
             return false;
         }
-        String operation = fact.attributes().get("operation");
-        String observationKind = fact.attributes().get("observationKind");
+        String operation = fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION);
+        String observationKind = fact.attributes().get(MapInBootConstants.FactAttribute.OBSERVATION_KIND);
         return ("READ".equals(operation) || "DECLARE".equals(operation))
                 && !"AUTHORITY_LOOKUP".equals(observationKind)
                 && !"AUTHENTICATION_LOOKUP".equals(observationKind);
     }
 
     private boolean authorityMapping(Fact fact) {
-        if (!AUTHORITY_TYPE.equals(fact.type())) {
+        if (!MapInBootConstants.FactType.AUTHORITY_MAPPING.equals(fact.type())) {
             return false;
         }
-        String mappingKind = fact.attributes().get("mappingKind");
-        return ("CREATE".equals(fact.attributes().get("operation"))
+        String mappingKind = fact.attributes().get(MapInBootConstants.FactAttribute.MAPPING_KIND);
+        return ("CREATE".equals(fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
                 && "GRANTED_AUTHORITY_CREATION".equals(mappingKind))
-                || ("CONVERT".equals(fact.attributes().get("operation"))
+                || ("CONVERT".equals(fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
                 && "JWT_AUTHORITY_CONVERTER".equals(mappingKind));
     }
 
     private boolean authorizationCandidate(Fact fact) {
-        if (SESSION_TYPE.equals(fact.type()) && "AUTH_STATUS".equals(fact.attributes().get("operation"))) {
+        if (MapInBootConstants.FactType.SESSION_USAGE.equals(fact.type()) && "AUTH_STATUS".equals(fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))) {
             return false;
         }
-        String observationKind = fact.attributes().get("observationKind");
-        return !(PRINCIPAL_TYPE.equals(fact.type())
+        String observationKind = fact.attributes().get(MapInBootConstants.FactAttribute.OBSERVATION_KIND);
+        return !(MapInBootConstants.FactType.PRINCIPAL_USAGE.equals(fact.type())
                 && ("AUTHENTICATION_LOOKUP".equals(observationKind)
                 || "AUTHORITY_LOOKUP".equals(observationKind)));
     }
 
     private UsageKind usageKind(Fact fact) {
-        String operation = fact.attributes().get("operation");
-        if (JWT_TYPE.equals(fact.type())) {
+        String operation = fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION);
+        if (MapInBootConstants.FactType.JWT_USAGE.equals(fact.type())) {
             return switch (operation) {
                 case "READ" -> UsageKind.READ;
                 case "WRITE" -> UsageKind.WRITE;
                 default -> UsageKind.NONE;
             };
         }
-        if (SESSION_TYPE.equals(fact.type())) {
+        if (MapInBootConstants.FactType.SESSION_USAGE.equals(fact.type())) {
             return switch (operation) {
                 case "READ", "ACQUIRE", "AUTH_STATUS" -> UsageKind.READ;
                 case "WRITE", "REMOVE", "INVALIDATE" -> UsageKind.WRITE;
                 default -> UsageKind.NONE;
             };
         }
-        if (HEADER_TYPE.equals(fact.type()) || PRINCIPAL_TYPE.equals(fact.type())) {
+        if (MapInBootConstants.FactType.HEADER_USAGE.equals(fact.type()) || MapInBootConstants.FactType.PRINCIPAL_USAGE.equals(fact.type())) {
             return ("READ".equals(operation) || "DECLARE".equals(operation))
                     ? UsageKind.READ : UsageKind.NONE;
         }
@@ -818,10 +802,10 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
     private String securityKind(Fact fact) {
         return switch (fact.type()) {
-            case JWT_TYPE -> "JWT";
-            case SESSION_TYPE -> "SESSION";
-            case HEADER_TYPE -> "HEADER";
-            case PRINCIPAL_TYPE -> "PRINCIPAL";
+            case MapInBootConstants.FactType.JWT_USAGE -> "JWT";
+            case MapInBootConstants.FactType.SESSION_USAGE -> "SESSION";
+            case MapInBootConstants.FactType.HEADER_USAGE -> "HEADER";
+            case MapInBootConstants.FactType.PRINCIPAL_USAGE -> "PRINCIPAL";
             default -> "SECURITY_DATA";
         };
     }
@@ -834,13 +818,13 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
             List<AdapterDiagnostic> diagnostics
     ) {
         boolean partial = false;
-        partial |= status(report, ENDPOINT_COLLECTOR, !endpoints.isEmpty(), diagnostics);
-        partial |= status(report, JWT_COLLECTOR, credentialFacts.stream().anyMatch(f -> JWT_TYPE.equals(f.type())), diagnostics);
-        partial |= status(report, SESSION_COLLECTOR,
-                credentialFacts.stream().anyMatch(f -> SESSION_TYPE.equals(f.type())), diagnostics);
-        partial |= status(report, HEADER_COLLECTOR, credentialFacts.stream().anyMatch(f -> HEADER_TYPE.equals(f.type())), diagnostics);
-        partial |= status(report, PRINCIPAL_COLLECTOR,
-                credentialFacts.stream().anyMatch(f -> PRINCIPAL_TYPE.equals(f.type())) || !authorityFacts.isEmpty(), diagnostics);
+        partial |= status(report, MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING, !endpoints.isEmpty(), diagnostics);
+        partial |= status(report, SecurityConstants.AdapterId.SECURITY_JWT_USAGE, credentialFacts.stream().anyMatch(f -> MapInBootConstants.FactType.JWT_USAGE.equals(f.type())), diagnostics);
+        partial |= status(report, SecurityConstants.AdapterId.SECURITY_SESSION_USAGE,
+                credentialFacts.stream().anyMatch(f -> MapInBootConstants.FactType.SESSION_USAGE.equals(f.type())), diagnostics);
+        partial |= status(report, SecurityConstants.AdapterId.SECURITY_HEADER_USAGE, credentialFacts.stream().anyMatch(f -> MapInBootConstants.FactType.HEADER_USAGE.equals(f.type())), diagnostics);
+        partial |= status(report, SecurityConstants.AdapterId.SECURITY_PRINCIPAL_USAGE,
+                credentialFacts.stream().anyMatch(f -> MapInBootConstants.FactType.PRINCIPAL_USAGE.equals(f.type())) || !authorityFacts.isEmpty(), diagnostics);
         return partial;
     }
 
@@ -863,16 +847,16 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
     private List<Fact> credentialFacts(CollectionReport report) {
         return report.facts().stream()
-                .filter(fact -> fact != null && (JWT_TYPE.equals(fact.type()) || SESSION_TYPE.equals(fact.type())
-                        || HEADER_TYPE.equals(fact.type()) || PRINCIPAL_TYPE.equals(fact.type())))
+                .filter(fact -> fact != null && (MapInBootConstants.FactType.JWT_USAGE.equals(fact.type()) || MapInBootConstants.FactType.SESSION_USAGE.equals(fact.type())
+                        || MapInBootConstants.FactType.HEADER_USAGE.equals(fact.type()) || MapInBootConstants.FactType.PRINCIPAL_USAGE.equals(fact.type())))
                 .toList();
     }
 
     private List<Fact> authorizationFacts(CollectionReport report) {
         return report.facts().stream()
-                .filter(fact -> fact != null && (METHOD_AUTHORIZATION_TYPE.equals(fact.type())
-                        || URL_AUTHORIZATION_TYPE.equals(fact.type())
-                        || OBJECT_AUTHORIZATION_TYPE.equals(fact.type())))
+                .filter(fact -> fact != null && (MapInBootConstants.FactType.METHOD_AUTHORIZATION.equals(fact.type())
+                        || MapInBootConstants.FactType.URL_AUTHORIZATION.equals(fact.type())
+                        || MapInBootConstants.FactType.OBJECT_AUTHORIZATION.equals(fact.type())))
                 .toList();
     }
 
@@ -1051,7 +1035,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private String jwtOperation(String owner, String name) {
-        if ((JWT.equals(owner) || "com/nimbusds/jwt/JWTClaimsSet".equals(owner))
+        if ((SecurityConstants.BytecodeType.JWT.equals(owner) || "com/nimbusds/jwt/JWTClaimsSet".equals(owner))
                 && Set.of("getSubject", "getClaim", "getClaims").contains(name)) {
             return "READ";
         }
@@ -1062,22 +1046,22 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         if ("com/nimbusds/jwt/SignedJWT".equals(owner) && Set.of("sign", "verify").contains(name)) {
             return "sign".equals(name) ? "SIGN" : "VERIFY";
         }
-        if ("org/springframework/security/oauth2/jwt/JwtDecoder".equals(owner)
+        if (SecurityConstants.BytecodeType.JWT_DECODER.equals(owner)
                 && "decode".equals(name)) {
             return "VERIFY";
         }
-        if ("org/springframework/security/oauth2/jwt/NimbusJwtDecoder".equals(owner)
+        if (SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER.equals(owner)
                 && ("decode".equals(name) || name.startsWith("with") || "setJwtValidator".equals(name))) {
             return "decode".equals(name) ? "VERIFY" : "VERIFY_CONFIGURATION";
         }
-        if (owner.startsWith("org/springframework/security/oauth2/jwt/NimbusJwtDecoder$")
+        if (owner.startsWith(SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER + "$")
                 && "build".equals(name)) {
             return "VERIFY_CONFIGURATION";
         }
-        if ("org/springframework/security/oauth2/jwt/JwtDecoders".equals(owner) && name.startsWith("from")) {
+        if (SecurityConstants.BytecodeType.JWT_DECODERS.equals(owner) && name.startsWith("from")) {
             return "VERIFY_CONFIGURATION";
         }
-        if ("org/springframework/security/oauth2/jwt/JwtValidators".equals(owner) && name.startsWith("create")) {
+        if (SecurityConstants.BytecodeType.JWT_VALIDATORS.equals(owner) && name.startsWith("create")) {
             return "VERIFY_CONFIGURATION";
         }
         if ("com/nimbusds/jose/JWSObject".equals(owner) && "verify".equals(name)) {
@@ -1095,9 +1079,9 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
 
     private boolean securitySourceCall(String owner, String name, String descriptor) {
         return "READ".equals(jwtOperation(owner, name))
-                || AUTHENTICATION.equals(owner) && Set.of("getPrincipal", "getName", "getAuthorities", "isAuthenticated")
+                || SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && Set.of("getPrincipal", "getName", "getAuthorities", "isAuthenticated")
                 .contains(name)
-                || SECURITY_CONTEXT.equals(owner) && "getAuthentication".equals(name);
+                || SecurityConstants.BytecodeType.SECURITY_CONTEXT.equals(owner) && "getAuthentication".equals(name);
     }
 
     private int integer(String value, int fallback) {
@@ -1224,7 +1208,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
         private Relation relation(String serviceId, StableIdGenerator idGenerator) {
             String sourceId = idGenerator.generate(serviceId, sourceType(type), sourceKey);
             String targetId = idGenerator.generate(serviceId, targetType(type), targetKey);
-            Map<String, String> attributes = Map.of("securityKind", securityKind);
+            Map<String, String> attributes = Map.of(MapInBootConstants.RelationAttribute.SECURITY_KIND, securityKind);
             String id = idGenerator.generateEdge(sourceId, targetId, type, attributes);
             return new Relation(id, sourceKey, targetKey, type, attributes, confidence, List.copyOf(evidenceIds));
         }
@@ -1436,8 +1420,8 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                         argumentOrigins, argumentsUncertain));
                 Integer passThroughParameter = returnedSecurityParameter(owner, name, descriptor, opcode);
                 boolean unsupportedOrigin = carriesOrigin && !securitySourceCall(owner, name, descriptor)
-                        && !(JAVA_MAP.equals(owner) && "get".equals(name))
-                        && !(SIMPLE_GRANTED_AUTHORITY.equals(owner) && "<init>".equals(name))
+                        && !(SecurityConstants.BytecodeType.JAVA_MAP.equals(owner) && "get".equals(name))
+                        && !(SecurityConstants.BytecodeType.SIMPLE_GRANTED_AUTHORITY.equals(owner) && "<init>".equals(name))
                         && passThroughParameter == null;
                 if (unsupportedOrigin) {
                     markUncertain();
@@ -1449,7 +1433,7 @@ public class CredentialUsageAnalysisAdapter extends AbstractAnalysisAdapter {
                     if (securitySourceCall(owner, name, descriptor)) {
                         origins.add(new Origin(owner, name, descriptor, currentGlobalOccurrence,
                                 currentSecurityOccurrence, -1));
-                    } else if (JAVA_MAP.equals(owner) && "get".equals(name)) {
+                    } else if (SecurityConstants.BytecodeType.JAVA_MAP.equals(owner) && "get".equals(name)) {
                         origins.addAll(receiver.origins());
                         valueUncertain = receiver.uncertain();
                     } else if (passThroughParameter != null && passThroughParameter < arguments.size()) {

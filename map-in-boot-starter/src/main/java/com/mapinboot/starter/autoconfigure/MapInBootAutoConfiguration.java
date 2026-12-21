@@ -22,6 +22,7 @@ import com.mapinboot.starter.web.access.WebAccessInterceptor;
 import com.mapinboot.starter.web.auth.LoginAttemptLimiter;
 import com.mapinboot.starter.web.auth.LoginController;
 import com.mapinboot.starter.web.auth.SdkLoginService;
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import com.mapinboot.starter.web.ui.DevelopmentDiagnosticController;
 import com.mapinboot.starter.web.ui.MapInBootUiController;
 import java.nio.file.Files;
@@ -268,7 +269,7 @@ public class MapInBootAutoConfiguration {
             return new WebMvcConfigurer() {
                 @Override
                 public void addInterceptors(InterceptorRegistry registry) {
-                    registry.addInterceptor(interceptor).addPathPatterns("/mapinboot/**");
+                    registry.addInterceptor(interceptor).addPathPatterns(MapInBootWebPaths.MAPPING_PATTERN);
                 }
             };
         }

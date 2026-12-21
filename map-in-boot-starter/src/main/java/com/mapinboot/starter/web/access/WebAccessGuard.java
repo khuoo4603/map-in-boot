@@ -1,5 +1,6 @@
 package com.mapinboot.starter.web.access;
 
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.autoconfigure.WebAuthMode;
 import com.mapinboot.starter.web.auth.SdkLoginService;
@@ -15,31 +16,31 @@ import org.springframework.core.env.Profiles;
 // SDK WEB 요청의 호스트 인증·역할 판정
 public final class WebAccessGuard {
     private static final List<String> PUBLIC_UI_PATHS = List.of(
-            "/mapinboot",
-            "/mapinboot/",
-            "/mapinboot/index.html",
-            "/mapinboot/app.css",
-            "/mapinboot/app.js",
-            "/mapinboot/spotlight.js",
-            "/mapinboot/graph-flow.js",
-            "/mapinboot/request-flow-animation.js",
-            "/mapinboot/graph-standard-filters.js",
-            "/mapinboot/graph-inspector.js",
-            "/mapinboot/graph-navigation.js",
-            "/mapinboot/graph-renderer.js",
-            "/mapinboot/layout-client.js",
-            "/mapinboot/vendor/elk-api.js",
-            "/mapinboot/vendor/elk-worker.min.js",
-            "/mapinboot/assets/mapinboot_logo_transparent.png");
+            MapInBootWebPaths.BASE,
+            MapInBootWebPaths.BASE + "/",
+            MapInBootWebPaths.BASE + "/index.html",
+            MapInBootWebPaths.BASE + "/app.css",
+            MapInBootWebPaths.BASE + "/app.js",
+            MapInBootWebPaths.BASE + "/spotlight.js",
+            MapInBootWebPaths.BASE + "/graph-flow.js",
+            MapInBootWebPaths.BASE + "/request-flow-animation.js",
+            MapInBootWebPaths.BASE + "/graph-standard-filters.js",
+            MapInBootWebPaths.BASE + "/graph-inspector.js",
+            MapInBootWebPaths.BASE + "/graph-navigation.js",
+            MapInBootWebPaths.BASE + "/graph-renderer.js",
+            MapInBootWebPaths.BASE + "/layout-client.js",
+            MapInBootWebPaths.BASE + "/vendor/elk-api.js",
+            MapInBootWebPaths.BASE + "/vendor/elk-worker.min.js",
+            MapInBootWebPaths.LOGO);
     private static final List<String> PREVIEW_API_PATHS = List.of(
-            "/mapinboot/api/status",
-            "/mapinboot/api/snapshot");
-    private static final List<String> AUTH_STATUS_PATHS = List.of("/mapinboot/api/auth/status");
+            MapInBootWebPaths.STATUS,
+            MapInBootWebPaths.SNAPSHOT);
+    private static final List<String> AUTH_STATUS_PATHS = List.of(MapInBootWebPaths.AUTH_STATUS);
     private static final List<String> AUTH_UI_PATHS = List.of(
-            "/mapinboot/login.css", "/mapinboot/login.js");
+            MapInBootWebPaths.LOGIN_STYLE, MapInBootWebPaths.LOGIN_SCRIPT);
     private static final List<String> AUTH_POST_PATHS = List.of(
-            "/mapinboot/api/auth/login",
-            "/mapinboot/api/auth/logout");
+            MapInBootWebPaths.AUTH_LOGIN,
+            MapInBootWebPaths.AUTH_LOGOUT);
 
     private WebAccessGuard() {
     }
@@ -136,7 +137,7 @@ public final class WebAccessGuard {
         }
         if (isAuthUiRequest(request)
                 || (mode == WebAuthMode.PASSWORD && isGet(request)
-                        && "/mapinboot/assets/mapinboot_logo_transparent.png".equals(applicationPath(request)))) {
+                        && MapInBootWebPaths.LOGO.equals(applicationPath(request)))) {
             return mode == WebAuthMode.PASSWORD ? null : HttpStatus.NOT_FOUND;
         }
         if (mode == WebAuthMode.PASSWORD
@@ -198,7 +199,7 @@ public final class WebAccessGuard {
     }
 
     private static boolean isDevelopmentPath(String path) {
-        return "/mapinboot/test".equals(path) || path.startsWith("/mapinboot/test/");
+        return MapInBootWebPaths.TEST.equals(path) || path.startsWith(MapInBootWebPaths.TEST + "/");
     }
 
     public static HttpStatus deniedStatus(HttpServletRequest request, String requiredRole) {
@@ -236,9 +237,9 @@ public final class WebAccessGuard {
     private static boolean isPasswordUiEntryRequest(HttpServletRequest request) {
         String path = applicationPath(request);
         return isGet(request)
-                && ("/mapinboot".equals(path)
-                        || "/mapinboot/".equals(path)
-                        || "/mapinboot/index.html".equals(path));
+                && (MapInBootWebPaths.BASE.equals(path)
+                        || (MapInBootWebPaths.BASE + "/").equals(path)
+                        || (MapInBootWebPaths.BASE + "/index.html").equals(path));
     }
 
     private static String applicationPath(HttpServletRequest request) {

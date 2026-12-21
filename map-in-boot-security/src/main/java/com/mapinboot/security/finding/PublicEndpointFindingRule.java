@@ -1,5 +1,7 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
@@ -18,28 +20,27 @@ import java.util.TreeSet;
 
 // 실제 공개 URL 정책과 독립적인 접근제어 근거의 결합 점검
 final class PublicEndpointFindingRule {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String CHAIN_TYPE = "SECURITY_CHAIN";
-    private static final String POLICY_TYPE = "URL_AUTHORIZATION";
+    private static final String RULE_ID = "PUBLIC_ENDPOINT";
+
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
     List<Finding> evaluate(AnalysisReport report) {
         if (!ready(report)) {
             return List.of();
         }
-        Map<String, Fact> chains = FindingData.factsBySubject(report, CHAIN_TYPE);
+        Map<String, Fact> chains = FindingData.factsBySubject(report, MapInBootConstants.FactType.SECURITY_CHAIN);
         List<Fact> policies = report.collectionReport().facts().stream()
-                .filter(fact -> POLICY_TYPE.equals(fact.type()))
+                .filter(fact -> MapInBootConstants.FactType.URL_AUTHORIZATION.equals(fact.type()))
                 .toList();
         List<Finding> findings = new ArrayList<>();
-        for (Fact endpoint : FindingData.facts(report, ENDPOINT_TYPE)) {
+        for (Fact endpoint : FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING)) {
             Relation matchedBy = matchedBy(report, endpoint);
             Fact chain = matchedBy == null ? null : chains.get(matchedBy.targetKey());
             if (!matchesChain(matchedBy, chain, endpoint)) {
                 continue;
             }
             Fact policy = ChainOrderFindingRule.firstApplicablePolicy(endpoint, chain, policies);
-            if (policy == null || !"PERMIT_ALL".equals(policy.attributes().get("policyKind"))
+            if (policy == null || !"PERMIT_ALL".equals(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))
                     || !matchesPolicy(chain, policy)) {
                 continue;
             }
@@ -57,15 +58,15 @@ final class PublicEndpointFindingRule {
                 continue;
             }
             String explanation = requirements.isEmpty()
-                    ? endpoint.attributes().get("httpMethod") + " " + endpoint.attributes().get("path")
+                    ? endpoint.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD) + " " + endpoint.attributes().get(MapInBootConstants.FactAttribute.PATH)
                             + "에 실제 적용된 PERMIT_ALL 정책이 확인됐습니다. 같은 Controller의 유사 경로 "
                             + "" + protectedPeers.size() + "개 유사 경로에는 인증 또는 권한 정책이 적용되어 있어 접근 범위 불일치 검토가 필요합니다. "
                             + "해당 Endpoint의 공개 의도와 반환 데이터 민감도는 자동 분석만으로 확정되지 않았습니다."
-                    : endpoint.attributes().get("httpMethod") + " " + endpoint.attributes().get("path")
+                    : endpoint.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD) + " " + endpoint.attributes().get(MapInBootConstants.FactAttribute.PATH)
                             + " Endpoint에 실제 적용된 URL 정책이 PERMIT_ALL입니다. 확인된 객체 인가 근거가 있으나 URL 공개의 부적절성은 현재 Runtime 근거만으로 확정되지 않았습니다.";
             findings.add(new Finding(
-                    idGenerator.generate("PUBLIC_ENDPOINT", List.of(endpoint.subjectKey(), chain.subjectKey(), policy.subjectKey())),
-                    "PUBLIC_ENDPOINT",
+                    idGenerator.generate(RULE_ID, List.of(endpoint.subjectKey(), chain.subjectKey(), policy.subjectKey())),
+                    RULE_ID,
                     "민감 Endpoint에 공개 URL 정책 적용",
                     explanation,
                     Confidence.LIKELY,
@@ -83,7 +84,7 @@ final class PublicEndpointFindingRule {
             Map<String, Fact> chains,
             List<Fact> policies
     ) {
-        return FindingData.facts(report, ENDPOINT_TYPE).stream()
+        return FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING).stream()
                 .filter(candidate -> !candidate.subjectKey().equals(endpoint.subjectKey()))
                 .filter(candidate -> sameController(endpoint, candidate))
                 .filter(candidate -> sharesSpecificRoutePrefix(endpoint, candidate))
@@ -107,7 +108,7 @@ final class PublicEndpointFindingRule {
         }
         Fact policy = ChainOrderFindingRule.firstApplicablePolicy(endpoint, chain, policies);
         if (policy == null || !Set.of("AUTHENTICATED", "AUTHORITY_REQUIRED")
-                .contains(policy.attributes().get("policyKind")) || !matchesPolicy(chain, policy)) {
+                .contains(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND)) || !matchesPolicy(chain, policy)) {
             return null;
         }
         Relation securedBy = securedBy(report, endpoint, chain, policy);
@@ -118,8 +119,8 @@ final class PublicEndpointFindingRule {
     }
 
     private boolean sameController(Fact first, Fact second) {
-        String firstHandler = first.attributes().get("handler");
-        String secondHandler = second.attributes().get("handler");
+        String firstHandler = first.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+        String secondHandler = second.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
         int firstMethod = firstHandler == null ? -1 : firstHandler.indexOf('#');
         int secondMethod = secondHandler == null ? -1 : secondHandler.indexOf('#');
         return firstMethod > 0 && secondMethod > 0
@@ -128,8 +129,8 @@ final class PublicEndpointFindingRule {
     }
 
     private boolean sharesSpecificRoutePrefix(Fact first, Fact second) {
-        String firstPath = first.attributes().get("path");
-        String secondPath = second.attributes().get("path");
+        String firstPath = first.attributes().get(MapInBootConstants.FactAttribute.PATH);
+        String secondPath = second.attributes().get(MapInBootConstants.FactAttribute.PATH);
         if (!hasText(firstPath) || !hasText(secondPath)) {
             return false;
         }
@@ -185,10 +186,10 @@ final class PublicEndpointFindingRule {
 
     private boolean ready(AnalysisReport report) {
         return report != null && report.collectionReport() != null
-                && report.collectionReport().statusByAdapter().get("starter-endpoint-mapping") == AnalysisStatus.READY
-                && report.collectionReport().statusByAdapter().get("security-chain") == AnalysisStatus.READY
-                && report.statusByAdapter().get("security-endpoint-chain-matching") != null
-                && report.statusByAdapter().get("security-endpoint-chain-matching") != AnalysisStatus.UNKNOWN;
+                && report.collectionReport().statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING) == AnalysisStatus.READY
+                && report.collectionReport().statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_CHAIN) == AnalysisStatus.READY
+                && report.statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_ENDPOINT_CHAIN_MATCHING) != null
+                && report.statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_ENDPOINT_CHAIN_MATCHING) != AnalysisStatus.UNKNOWN;
     }
 
     private Relation matchedBy(AnalysisReport report, Fact endpoint) {
@@ -202,31 +203,32 @@ final class PublicEndpointFindingRule {
 
     private boolean matchesChain(Relation relation, Fact chain, Fact endpoint) {
         return relation != null && chain != null
-                && same(relation.attributes().get("chainKey"), chain.attributes().get("chainKey"))
-                && same(relation.attributes().get("chainOrder"), chain.attributes().get("chainOrder"))
-                && hasText(chain.attributes().get("proxyBeanName"))
+                && same(relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
+                && same(relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER), chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))
+                && hasText(chain.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME))
                 && !endpoint.evidenceIds().isEmpty() && !chain.evidenceIds().isEmpty()
                 && relation.evidenceIds().containsAll(endpoint.evidenceIds())
                 && relation.evidenceIds().containsAll(chain.evidenceIds());
     }
 
     private boolean matchesPolicy(Fact chain, Fact policy) {
-        return "URL".equals(policy.attributes().get("policySource"))
-                && same(chain.attributes().get("chainKey"), policy.attributes().get("chainKey"))
-                && same(chain.attributes().get("chainOrder"), policy.attributes().get("chainOrder"))
-                && same(chain.attributes().get("proxyBeanName"), policy.attributes().get("proxyBeanName"));
+        return "URL".equals(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))
+                && same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), policy.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
+                && same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER), policy.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))
+                && same(chain.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME), policy.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME));
     }
 
     private Relation securedBy(AnalysisReport report, Fact endpoint, Fact chain, Fact policy) {
         List<Relation> relations = report.relations().stream()
                 .filter(relation -> relation.type() == EdgeType.SECURED_BY)
                 .filter(relation -> relation.confidence() == Confidence.CONFIRMED)
-                .filter(relation -> endpoint.attributes().get("handler").equals(relation.sourceKey()))
+                .filter(relation -> endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER).equals(relation.sourceKey()))
                 .filter(relation -> policy.subjectKey().equals(relation.targetKey()))
-                .filter(relation -> "AUTHORIZATION".equals(relation.attributes().get("securityKind")))
-                .filter(relation -> "URL".equals(relation.attributes().get("policySource")))
-                .filter(relation -> same(chain.attributes().get("chainKey"), relation.attributes().get("chainKey")))
-                .filter(relation -> same(policy.attributes().get("policyOrder"), relation.attributes().get("policyOrder")))
+                .filter(relation -> MapInBootConstants.RelationSecurityKind.AUTHORIZATION.equals(
+                        relation.attributes().get(MapInBootConstants.RelationAttribute.SECURITY_KIND)))
+                .filter(relation -> "URL".equals(relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE)))
+                .filter(relation -> same(chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY)))
+                .filter(relation -> same(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER), relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER)))
                 .filter(relation -> relation.evidenceIds().containsAll(endpoint.evidenceIds()))
                 .filter(relation -> relation.evidenceIds().containsAll(policy.evidenceIds()))
                 .toList();

@@ -1,5 +1,7 @@
 package com.mapinboot.security.analyzer;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
@@ -29,16 +31,10 @@ import org.springframework.web.util.pattern.PathPatternParser;
 
 // Endpoint request set과 최초 적용 SecurityFilterChain 관계 분석
 public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapter {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String CHAIN_TYPE = "SECURITY_CHAIN";
-    private static final String POLICY_TYPE = "URL_AUTHORIZATION";
-    private static final String ENDPOINT_COLLECTOR = "starter-endpoint-mapping";
-    private static final String CHAIN_COLLECTOR = "security-chain";
-
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public EndpointChainMatchingAnalysisAdapter() {
-        super("security-endpoint-chain-matching", "Endpoint 최초 적용 SecurityFilterChain 분석",
+        super(SecurityConstants.AdapterId.SECURITY_ENDPOINT_CHAIN_MATCHING, "Endpoint 최초 적용 SecurityFilterChain 분석",
                 Set.of("MATCHED_BY", "SECURED_BY"));
     }
 
@@ -50,17 +46,17 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
 
         CollectionReport report = context.collectionReport();
         List<Fact> endpoints = report.facts().stream()
-                .filter(fact -> fact != null && ENDPOINT_TYPE.equals(fact.type()))
+                .filter(fact -> fact != null && MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type()))
                 .toList();
         List<Fact> chains = report.facts().stream()
-                .filter(fact -> fact != null && CHAIN_TYPE.equals(fact.type()))
+                .filter(fact -> fact != null && MapInBootConstants.FactType.SECURITY_CHAIN.equals(fact.type()))
                 .toList();
         List<Fact> policies = report.facts().stream()
-                .filter(fact -> fact != null && POLICY_TYPE.equals(fact.type()))
+                .filter(fact -> fact != null && MapInBootConstants.FactType.URL_AUTHORIZATION.equals(fact.type()))
                 .toList();
 
-        AnalysisStatus endpointStatus = report.statusByAdapter().get(ENDPOINT_COLLECTOR);
-        AnalysisStatus chainStatus = report.statusByAdapter().get(CHAIN_COLLECTOR);
+        AnalysisStatus endpointStatus = report.statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING);
+        AnalysisStatus chainStatus = report.statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_CHAIN);
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         if (endpointStatus == null || chainStatus == null) {
             diagnostics.add(diagnostic("Endpoint 또는 SecurityChain 수집 상태 부재"));
@@ -160,10 +156,10 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         List<ChainFact> result = new ArrayList<>();
         Set<String> orders = new LinkedHashSet<>();
         for (Fact fact : facts) {
-            String chainKey = fact.attributes().get("chainKey");
-            String proxyBeanName = fact.attributes().get("proxyBeanName");
-            String orderValue = fact.attributes().get("chainOrder");
-            String matcherType = fact.attributes().get("matcherType");
+            String chainKey = fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY);
+            String proxyBeanName = fact.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME);
+            String orderValue = fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER);
+            String matcherType = fact.attributes().get(MapInBootConstants.FactAttribute.MATCHER_TYPE);
             if (isBlank(fact.subjectKey()) || isBlank(chainKey) || isBlank(proxyBeanName)
                     || isBlank(orderValue) || isBlank(matcherType)) {
                 diagnostics.add(diagnostic("SecurityChain Fact 구조 불완전: " + fact.subjectKey()));
@@ -192,13 +188,13 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         Set<String> orders = new LinkedHashSet<>();
         boolean partial = false;
         for (Fact fact : facts) {
-            String chainKey = fact.attributes().get("chainKey");
-            String proxyBeanName = fact.attributes().get("proxyBeanName");
-            String chainOrderValue = fact.attributes().get("chainOrder");
-            String policyOrderValue = fact.attributes().get("policyOrder");
-            String policyKind = fact.attributes().get("policyKind");
-            String matcherType = fact.attributes().get("policyMatcherType");
-            String policySource = fact.attributes().get("policySource");
+            String chainKey = fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY);
+            String proxyBeanName = fact.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME);
+            String chainOrderValue = fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER);
+            String policyOrderValue = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER);
+            String policyKind = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND);
+            String matcherType = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_TYPE);
+            String policySource = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE);
             if (isBlank(fact.subjectKey()) || isBlank(chainKey) || isBlank(proxyBeanName)
                     || isBlank(chainOrderValue) || isBlank(policyOrderValue)
                     || isBlank(policyKind) || isBlank(matcherType) || !"URL".equals(policySource)) {
@@ -239,26 +235,26 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         Set<String> incompleteChainKeys = new LinkedHashSet<>(collection.incompleteChainKeys());
         Map<String, ChainFact> chainsByKey = new TreeMap<>();
         for (ChainFact chain : chains) {
-            chainsByKey.put(chain.fact().attributes().get("chainKey"), chain);
+            chainsByKey.put(chain.fact().attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY), chain);
         }
 
         Set<String> orders = new LinkedHashSet<>();
         for (Fact fact : facts) {
-            String chainKey = fact.attributes().get("chainKey");
+            String chainKey = fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY);
             if (isBlank(chainKey)) {
                 continue;
             }
             if (isBlank(fact.subjectKey())
-                    || isBlank(fact.attributes().get("proxyBeanName"))
-                    || isBlank(fact.attributes().get("chainOrder"))
-                    || isBlank(fact.attributes().get("policyOrder"))
-                    || isBlank(fact.attributes().get("policyKind"))
-                    || isBlank(fact.attributes().get("policyMatcherType"))
-                    || !"URL".equals(fact.attributes().get("policySource"))) {
+                    || isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME))
+                    || isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))
+                    || isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER))
+                    || isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))
+                    || isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_TYPE))
+                    || !"URL".equals(fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))) {
                 incompleteChainKeys.add(chainKey);
                 continue;
             }
-            String orderValue = fact.attributes().get("policyOrder");
+            String orderValue = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER);
             int order;
             try {
                 order = Integer.parseInt(orderValue);
@@ -270,8 +266,8 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
                 incompleteChainKeys.add(chainKey);
             }
             ChainFact chain = chainsByKey.get(chainKey);
-            String proxyBeanName = fact.attributes().get("proxyBeanName");
-            String chainOrderValue = fact.attributes().get("chainOrder");
+            String proxyBeanName = fact.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME);
+            String chainOrderValue = fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER);
             if (chain == null || proxyBeanName == null || chainOrderValue == null
                     || !proxyBeanName.equals(chain.proxyBeanName())
                     || !chainOrderValue.equals(Integer.toString(chain.order()))) {
@@ -301,7 +297,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             Fact endpointFact,
             List<Fact> endpoints
     ) {
-        String chainKey = chain.fact().attributes().get("chainKey");
+        String chainKey = chain.fact().attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY);
         List<PolicyFact> policies = collection.byChainKey().get(chainKey);
         if (policies == null || policies.isEmpty()) {
             return new PolicySelection(Coverage.NONE, null);
@@ -318,7 +314,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             Coverage coverage = coverage(matcher, endpoint);
             if (coverage == Coverage.ALL) {
                 // 현재 Chain에서 처음 일치한 정책만 확정하고 뒤 정책은 shadowing 처리
-                return knownPolicy(policy.fact().attributes().get("policyKind"))
+                return knownPolicy(policy.fact().attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))
                         ? new PolicySelection(Coverage.ALL, policy, List.copyOf(shadowEvidence))
                         : new PolicySelection(Coverage.UNKNOWN, null);
             }
@@ -343,7 +339,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             List<Fact> endpoints
     ) {
         if (!Set.of("PATH", "METHOD_PATH").contains(matcher.type())
-                || !"DEFAULT".equals(policy.attributes().get("pathPatternSettings"))
+                || !"DEFAULT".equals(policy.attributes().get(MapInBootConstants.FactAttribute.PATH_PATTERN_SETTINGS))
                 || "ANY".equals(endpoint.method()) || !"DEFAULT".equals(endpoint.mvcPathPatternSettings())
                 || hasRequestConditions(endpointFact)) {
             return null;
@@ -351,7 +347,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
         if (matcher.method() != null && !matcher.method().equals(endpoint.method())) {
             return null;
         }
-        String handlerMapping = endpointFact.attributes().get("handlerMapping");
+        String handlerMapping = endpointFact.attributes().get(MapInBootConstants.FactAttribute.HANDLER_MAPPING);
         if (isBlank(handlerMapping) || !hasSingleUnconstrainedVariable(endpoint.path())) {
             return null;
         }
@@ -364,18 +360,18 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
 
         List<Fact> siblings = endpoints.stream()
                 .filter(candidate -> !candidate.subjectKey().equals(endpointFact.subjectKey()))
-                .filter(candidate -> handlerMapping.equals(candidate.attributes().get("handlerMapping")))
-                .filter(candidate -> !isBlank(candidate.attributes().get("handler"))
-                        && !candidate.attributes().get("handler").equals(endpointFact.attributes().get("handler")))
-                .filter(candidate -> endpoint.method().equals(candidate.attributes().get("httpMethod")))
-                .filter(candidate -> "DEFAULT".equals(candidate.attributes().get("mvcPathPatternSettings")))
+                .filter(candidate -> handlerMapping.equals(candidate.attributes().get(MapInBootConstants.FactAttribute.HANDLER_MAPPING)))
+                .filter(candidate -> !isBlank(candidate.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                        && !candidate.attributes().get(MapInBootConstants.FactAttribute.HANDLER).equals(endpointFact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
+                .filter(candidate -> endpoint.method().equals(candidate.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD)))
+                .filter(candidate -> "DEFAULT".equals(candidate.attributes().get(MapInBootConstants.FactAttribute.MVC_PATH_PATTERN_SETTINGS)))
                 .filter(candidate -> !hasRequestConditions(candidate))
-                .filter(candidate -> matcher.path().equals(candidate.attributes().get("path")))
+                .filter(candidate -> matcher.path().equals(candidate.attributes().get(MapInBootConstants.FactAttribute.PATH)))
                 .toList();
         if (siblings.size() != 1 || siblings.get(0).evidenceIds().isEmpty()) {
             return null;
         }
-        PathPattern siblingPattern = parsePathPattern(siblings.get(0).attributes().get("path"));
+        PathPattern siblingPattern = parsePathPattern(siblings.get(0).attributes().get(MapInBootConstants.FactAttribute.PATH));
         return siblingPattern != null && !siblingPattern.hasPatternSyntax()
                 && PathPattern.SPECIFICITY_COMPARATOR.compare(siblingPattern, endpointPattern) < 0
                 ? siblings.get(0) : null;
@@ -405,7 +401,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
     }
 
     private boolean policyMatchesChain(PolicyFact policy, ChainFact chain) {
-        return policy.fact().attributes().get("chainKey").equals(chain.fact().attributes().get("chainKey"))
+        return policy.fact().attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY).equals(chain.fact().attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
                 && policy.proxyBeanName().equals(chain.proxyBeanName())
                 && policy.chainOrder() == chain.order();
     }
@@ -416,9 +412,9 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
     }
 
     private EndpointRequest endpointRequest(Fact fact) {
-        String method = fact.attributes().get("httpMethod");
-        String path = fact.attributes().get("path");
-        String mvcPathPatternSettings = fact.attributes().get("mvcPathPatternSettings");
+        String method = fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD);
+        String path = fact.attributes().get(MapInBootConstants.FactAttribute.PATH);
+        String mvcPathPatternSettings = fact.attributes().get(MapInBootConstants.FactAttribute.MVC_PATH_PATTERN_SETTINGS);
         if (isBlank(fact.subjectKey()) || isBlank(method) || isBlank(path)) {
             return null;
         }
@@ -432,8 +428,8 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
     }
 
     private MatcherExpression matcher(Fact fact) {
-        String type = fact.attributes().get("matcherType");
-        String condition = fact.attributes().get("matcherCondition");
+        String type = fact.attributes().get(MapInBootConstants.FactAttribute.MATCHER_TYPE);
+        String condition = fact.attributes().get(MapInBootConstants.FactAttribute.MATCHER_CONDITION);
         if (isBlank(type) || isBlank(condition)) {
             return MatcherExpression.invalid();
         }
@@ -441,14 +437,14 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             return "ANY".equals(condition) ? new MatcherExpression("ANY", null, null, List.of(), true)
                     : MatcherExpression.invalid();
         }
-        if (condition.contains("/") && !"DEFAULT".equals(fact.attributes().get("pathPatternSettings"))) {
+        if (condition.contains("/") && !"DEFAULT".equals(fact.attributes().get(MapInBootConstants.FactAttribute.PATH_PATTERN_SETTINGS))) {
             return MatcherExpression.invalid();
         }
         if ("PATH".equals(type)) {
             return new MatcherExpression("PATH", null, condition, List.of(), true);
         }
         if ("METHOD_PATH".equals(type)) {
-            String method = fact.attributes().get("httpMethod");
+            String method = fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD);
             int separator = condition.indexOf(' ');
             if (isBlank(method) && separator > 0) {
                 method = condition.substring(0, separator);
@@ -464,8 +460,8 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
     }
 
     private MatcherExpression policyMatcher(Fact fact) {
-        String type = fact.attributes().get("policyMatcherType");
-        String condition = fact.attributes().get("policyMatcherCondition");
+        String type = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_TYPE);
+        String condition = fact.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_CONDITION);
         if (isBlank(type) || isBlank(condition)) {
             return MatcherExpression.invalid();
         }
@@ -473,7 +469,7 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
             return "ANY".equals(condition) ? new MatcherExpression("ANY", null, null, List.of(), true)
                     : MatcherExpression.invalid();
         }
-        if (condition.contains("/") && !"DEFAULT".equals(fact.attributes().get("pathPatternSettings"))) {
+        if (condition.contains("/") && !"DEFAULT".equals(fact.attributes().get(MapInBootConstants.FactAttribute.PATH_PATTERN_SETTINGS))) {
             return MatcherExpression.invalid();
         }
         if ("PATH".equals(type)) {
@@ -896,15 +892,15 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
 
     private Relation relation(String serviceId, Fact endpoint, Fact chain) {
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("matcherType", chain.attributes().get("matcherType"));
-        attributes.put("matcherCondition", chain.attributes().get("matcherCondition"));
-        attributes.put("chainKey", chain.attributes().get("chainKey"));
-        attributes.put("chainOrder", chain.attributes().get("chainOrder"));
+        attributes.put(MapInBootConstants.FactAttribute.MATCHER_TYPE, chain.attributes().get(MapInBootConstants.FactAttribute.MATCHER_TYPE));
+        attributes.put(MapInBootConstants.FactAttribute.MATCHER_CONDITION, chain.attributes().get(MapInBootConstants.FactAttribute.MATCHER_CONDITION));
+        attributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY));
+        attributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, chain.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER));
         Map<String, String> identity = Map.of(
-                "matcherType", attributes.get("matcherType"),
-                "matcherCondition", attributes.get("matcherCondition"),
-                "chainKey", attributes.get("chainKey"),
-                "chainOrder", attributes.get("chainOrder"));
+                MapInBootConstants.FactAttribute.MATCHER_TYPE, attributes.get(MapInBootConstants.FactAttribute.MATCHER_TYPE),
+                MapInBootConstants.FactAttribute.MATCHER_CONDITION, attributes.get(MapInBootConstants.FactAttribute.MATCHER_CONDITION),
+                MapInBootConstants.FactAttribute.CHAIN_KEY, attributes.get(MapInBootConstants.FactAttribute.CHAIN_KEY),
+                MapInBootConstants.FactAttribute.CHAIN_ORDER, attributes.get(MapInBootConstants.FactAttribute.CHAIN_ORDER));
         String sourceId = idGenerator.generate(serviceId, NodeType.ENDPOINT, endpoint.subjectKey());
         String targetId = idGenerator.generate(serviceId, NodeType.SECURITY_CHAIN, chain.subjectKey());
         String id = idGenerator.generateEdge(sourceId, targetId, EdgeType.MATCHED_BY, identity);
@@ -921,30 +917,30 @@ public class EndpointChainMatchingAnalysisAdapter extends AbstractAnalysisAdapte
 
     private Relation securedBy(String serviceId, Fact endpoint, Fact policy, List<String> additionalEvidence) {
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("securityKind", "AUTHORIZATION");
-        attributes.put("policySource", "URL");
-        attributes.put("chainKey", policy.attributes().get("chainKey"));
-        attributes.put("chainOrder", policy.attributes().get("chainOrder"));
-        attributes.put("policyOrder", policy.attributes().get("policyOrder"));
-        attributes.put("policyKind", policy.attributes().get("policyKind"));
-        attributes.put("policyMatcherType", policy.attributes().get("policyMatcherType"));
-        if (policy.attributes().get("policyMatcherCondition") != null) {
-            attributes.put("policyMatcherCondition", policy.attributes().get("policyMatcherCondition"));
+        attributes.put(MapInBootConstants.RelationAttribute.SECURITY_KIND, MapInBootConstants.RelationSecurityKind.AUTHORIZATION);
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_SOURCE, "URL");
+        attributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, policy.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY));
+        attributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, policy.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER));
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_ORDER, policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_ORDER));
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_KIND, policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND));
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_MATCHER_TYPE, policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_TYPE));
+        if (policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_CONDITION) != null) {
+            attributes.put(MapInBootConstants.FactAttribute.POLICY_MATCHER_CONDITION, policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_MATCHER_CONDITION));
         }
-        if (policy.attributes().get("requiredAuthority") != null) {
-            attributes.put("requiredAuthority", policy.attributes().get("requiredAuthority"));
+        if (policy.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY) != null) {
+            attributes.put(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY, policy.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY));
         }
-        if (policy.attributes().get("authorityOperator") != null) {
-            attributes.put("authorityOperator", policy.attributes().get("authorityOperator"));
+        if (policy.attributes().get(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR) != null) {
+            attributes.put(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR, policy.attributes().get(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR));
         }
-        String handler = endpoint.attributes().get("handler");
+        String handler = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
         String sourceId = idGenerator.generate(serviceId, NodeType.HANDLER, handler);
         String targetId = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, policy.subjectKey());
         Map<String, String> identity = new TreeMap<>();
-        identity.put("securityKind", "AUTHORIZATION");
-        identity.put("policySource", "URL");
-        if (policy.attributes().get("authorityOperator") != null) {
-            identity.put("authorityOperator", policy.attributes().get("authorityOperator"));
+        identity.put(MapInBootConstants.RelationAttribute.SECURITY_KIND, MapInBootConstants.RelationSecurityKind.AUTHORIZATION);
+        identity.put(MapInBootConstants.FactAttribute.POLICY_SOURCE, "URL");
+        if (policy.attributes().get(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR) != null) {
+            identity.put(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR, policy.attributes().get(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR));
         }
         String id = idGenerator.generateEdge(sourceId, targetId, EdgeType.SECURED_BY, identity);
         Set<String> evidenceIds = new TreeSet<>();

@@ -1,5 +1,6 @@
 package com.mapinboot.starter.collector;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -22,24 +23,23 @@ import org.springframework.web.context.WebApplicationContext;
 
 // Servlet Container 등록 수집기
 public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "SERVLET_REGISTRATION";
-    private static final String DISPATCHER_SERVLET_CLASS = "org.springframework.web.servlet.DispatcherServlet";
+    private static final String DISPATCHER_SERVLET_CLASS = org.springframework.web.servlet.DispatcherServlet.class.getName();
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public ServletRegistrationCollectorAdapter() {
-        super("starter-servlet-registration", "Servlet Container 등록 정보 수집", Set.of(TYPE));
+        super(MapInBootConstants.AdapterId.STARTER_SERVLET_REGISTRATION, "Servlet Container 등록 정보 수집", Set.of(MapInBootConstants.FactType.SERVLET_REGISTRATION));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || isBlank(context.serviceId())) {
-            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         ServletContext servletContext = context.applicationContext() instanceof WebApplicationContext webApplicationContext
                 ? webApplicationContext.getServletContext() : null;
         if (servletContext == null) {
-            return CollectorResults.unavailable(id(), "ServletContext 미제공 환경");
+            return CollectionResult.unavailable(id(), "ServletContext 미제공 환경");
         }
 
         List<Fact> facts = new ArrayList<>();
@@ -68,15 +68,15 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
                     String subjectKey = "servlet|" + servletName + "|" + pattern;
                     String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SERVLET, "evidence|" + subjectKey);
                     Map<String, String> attributes = new TreeMap<>();
-                    attributes.put("servletName", servletName);
-                    attributes.put("urlPattern", pattern);
+                    attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAME, servletName);
+                    attributes.put(MapInBootConstants.FactAttribute.URL_PATTERN, pattern);
                     String className = registration.getClassName();
                     if (!isBlank(className)) {
-                        attributes.put("servletClass", className);
+                        attributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, className);
                         attributes.put("servletKind", DISPATCHER_SERVLET_CLASS.equals(className) ? "DISPATCHER" : "SERVLET");
                     }
                     facts.add(new Fact(idGenerator.generate(context.serviceId(), NodeType.SERVLET, "fact|" + subjectKey),
-                            TYPE, subjectKey, attributes, List.of(evidenceId)));
+                            MapInBootConstants.FactType.SERVLET_REGISTRATION, subjectKey, attributes, List.of(evidenceId)));
                     evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME, "servlet:" + servletName,
                             "Servlet 등록: " + servletName));
                 }

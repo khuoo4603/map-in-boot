@@ -1,5 +1,6 @@
 package com.mapinboot.starter.collector;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -22,23 +23,21 @@ import org.springframework.web.context.WebApplicationContext;
 
 // Servlet Container Filter 등록 수집기
 public class ServletFilterCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "FILTER_REGISTRATION";
-
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public ServletFilterCollectorAdapter() {
-        super("starter-servlet-filter", "Servlet Container Filter 등록 정보 수집", Set.of(TYPE));
+        super(MapInBootConstants.AdapterId.STARTER_SERVLET_FILTER, "Servlet Container Filter 등록 정보 수집", Set.of(MapInBootConstants.FactType.FILTER_REGISTRATION));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || isBlank(context.serviceId())) {
-            return CollectorResults.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         ServletContext servletContext = context.applicationContext() instanceof WebApplicationContext webApplicationContext
                 ? webApplicationContext.getServletContext() : null;
         if (servletContext == null) {
-            return CollectorResults.unavailable(id(), "ServletContext 미제공 환경");
+            return CollectionResult.unavailable(id(), "ServletContext 미제공 환경");
         }
 
         List<Fact> facts = new ArrayList<>();
@@ -67,13 +66,13 @@ public class ServletFilterCollectorAdapter extends AbstractCollectorAdapter {
                 String subjectKey = "filter|" + registrationName + "|" + filterClass;
                 String evidenceId = idGenerator.generate(context.serviceId(), NodeType.FILTER, "evidence|" + subjectKey);
                 Map<String, String> attributes = new TreeMap<>();
-                attributes.put("filterClass", filterClass);
-                attributes.put("registrationKind", "SERVLET");
-                attributes.put("registrationName", registrationName);
-                addMappings(attributes, "urlPatterns", registration.getUrlPatternMappings());
-                addMappings(attributes, "servletNames", registration.getServletNameMappings());
+                attributes.put(MapInBootConstants.FactAttribute.FILTER_CLASS, filterClass);
+                attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_KIND, MapInBootConstants.RegistrationKind.SERVLET);
+                attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_NAME, registrationName);
+                addMappings(attributes, MapInBootConstants.FactAttribute.URL_PATTERNS, registration.getUrlPatternMappings());
+                addMappings(attributes, MapInBootConstants.FactAttribute.SERVLET_NAMES, registration.getServletNameMappings());
                 facts.add(new Fact(idGenerator.generate(context.serviceId(), NodeType.FILTER, "fact|" + subjectKey),
-                        TYPE, subjectKey, attributes, List.of(evidenceId)));
+                        MapInBootConstants.FactType.FILTER_REGISTRATION, subjectKey, attributes, List.of(evidenceId)));
                 evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME, "filter:" + registrationName,
                         "Filter 등록: " + registrationName));
             } catch (RuntimeException exception) {
