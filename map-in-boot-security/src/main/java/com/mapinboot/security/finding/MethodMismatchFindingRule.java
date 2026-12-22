@@ -61,7 +61,7 @@ final class MethodMismatchFindingRule {
                 .toList();
     }
 
-    private boolean ready(AnalysisReport report) {
+    boolean ready(AnalysisReport report) {
         // 필수 입력의 UNKNOWN은 제외하되 PARTIAL에서 확인된 결과는 개별 비교 허용
         if (report == null || report.collectionReport() == null) {
             return false;

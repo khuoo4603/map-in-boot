@@ -512,17 +512,23 @@ class MapInBootBootstrapTest {
     }
 
     @Test
-    void bootstrapExposesFindingRuleDiagnosticsWhenEvaluationFails() {
+    void bootstrapPublishesValidFindingsWithIncompleteRuleCoverage() {
         try (AnnotationConfigApplicationContext context = context(
                 Map.of("spring.application.name", "test-service"), DiagnosticFindingConfiguration.class)) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
 
             context.publishEvent(readyEvent(context));
-            await(() -> bootstrap.failure() != null);
+            await(() -> "PARTIAL".equals(bootstrap.executionPhase()) || bootstrap.failure() != null);
 
+            assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
-            assertNull(bootstrap.snapshot());
+            assertNotNull(bootstrap.snapshot());
+            assertEquals("PARTIAL", bootstrap.executionPhase());
+            assertEquals(List.of("test-finding"), bootstrap.snapshot().findings().stream()
+                    .map(Finding::id).toList());
+            assertEquals(AnalysisStatus.UNKNOWN,
+                    bootstrap.snapshot().analysisStatus().get("finding-rule:TEST_RULE"));
             assertEquals(1, bootstrap.findingDiagnostics().size());
             assertEquals("finding-rule:TEST_RULE", bootstrap.findingDiagnostics().get(0).adapterId());
         }
@@ -990,7 +996,9 @@ class MapInBootBootstrapTest {
                 @Override
                 public FindingEvaluation evaluateWithDiagnostics(
                         com.mapinboot.core.analysis.model.AnalysisReport report) {
-                    return new FindingEvaluation(List.of(), List.of(
+                    Finding finding = new Finding("test-finding", "TEST_RULE", "테스트 Finding", "확인된 결과",
+                            Confidence.LIKELY, List.of(), List.of(), List.of(), "근거 확인");
+                    return new FindingEvaluation(List.of(finding), List.of(
                             new AdapterDiagnostic("finding-rule:TEST_RULE", ErrorCode.ADAPTER_FAILED,
                                     "규칙 진단")));
                 }

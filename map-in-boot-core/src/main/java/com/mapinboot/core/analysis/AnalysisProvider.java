@@ -129,7 +129,9 @@ public class AnalysisProvider {
                 return;
             }
             // Collection Evidence와 additionalEvidence 통합 및 ID 충돌 상태 하향
-            boolean hasConflict = addRelations(adapterId, relations, result.relations(), diagnostics, new LinkedHashSet<>());
+            Set<String> conflictingEvidenceIds = conflictingEvidenceIds(evidence, result.additionalEvidence());
+            boolean hasConflict = addRelations(
+                    adapterId, relations, result.relations(), diagnostics, new LinkedHashSet<>(), conflictingEvidenceIds);
             hasConflict |= addEvidence(adapterId, evidence, result.additionalEvidence(), diagnostics, new LinkedHashSet<>());
             diagnostics.addAll(result.diagnostics());
             statusByAdapter.put(adapterId, conflictedStatus(result.status(), hasConflict));
@@ -161,11 +163,23 @@ public class AnalysisProvider {
             List<Relation> target,
             List<Relation> values,
             List<AdapterDiagnostic> diagnostics,
-            Set<String> conflictIds
+            Set<String> conflictIds,
+            Set<String> conflictingEvidenceIds
     ) {
         boolean hasConflict = false;
         for (Relation value : values) {
             if (!target.contains(value)) {
+                List<String> invalidEvidenceIds = value.evidenceIds().stream()
+                        .filter(conflictingEvidenceIds::contains)
+                        .toList();
+                if (!invalidEvidenceIds.isEmpty()) {
+                    hasConflict = true;
+                    diagnostics.add(new AdapterDiagnostic(
+                            adapterId, ErrorCode.INVALID_STATE,
+                            "Adapter [" + adapterId + "] Relation [" + value.id()
+                                    + "] 제외: 충돌 Evidence 참조 " + invalidEvidenceIds));
+                    continue;
+                }
                 if (target.stream().anyMatch(existing -> existing.id().equals(value.id()))) {
                     hasConflict = true;
                     if (conflictIds.add(value.id())) {
@@ -179,6 +193,23 @@ public class AnalysisProvider {
             }
         }
         return hasConflict;
+    }
+
+    // 기존 또는 동일 결과 내에서 서로 다른 내용으로 중복된 Evidence ID 추출
+    private Set<String> conflictingEvidenceIds(List<Evidence> target, List<Evidence> values) {
+        Map<String, Evidence> knownById = new LinkedHashMap<>();
+        for (Evidence value : target) {
+            knownById.putIfAbsent(value.id(), value);
+        }
+
+        Set<String> conflictingIds = new LinkedHashSet<>();
+        for (Evidence value : values) {
+            Evidence existing = knownById.putIfAbsent(value.id(), value);
+            if (existing != null && !existing.equals(value)) {
+                conflictingIds.add(value.id());
+            }
+        }
+        return conflictingIds;
     }
 
     // 동일 Evidence 제외 및 상이한 동일 ID 충돌 격리

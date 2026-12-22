@@ -42,11 +42,12 @@ class ProviderTest {
         Fact factA = new Fact("fact-a", "ENDPOINT_MAPPING", "A", Map.of(), List.of("evidence-a"));
         Fact factB = new Fact("fact-b", "SECURITY_CHAIN", "B", Map.of(), List.of("evidence-b"));
         Fact conflictingFact = new Fact("fact-a", "ENDPOINT_MAPPING", "B", Map.of(), List.of("evidence-a"));
+        Fact misattributedFact = new Fact("fact-c", "ENDPOINT_MAPPING", "C", Map.of(), List.of("evidence-a"));
         AdapterDiagnostic diagnostic = new AdapterDiagnostic("B", ErrorCode.ADAPTER_FAILED, "부분 수집");
         TestCollector dependent = new TestCollector(
                 "B", true, Set.of("A"),
                 new CollectionResult(
-                        "B", List.of(factA, conflictingFact, factB),
+                        "B", List.of(factA, conflictingFact, misattributedFact, factB),
                         List.of(evidenceA, conflictingEvidence, evidenceB), AnalysisStatus.READY, List.of(diagnostic)),
                 null, calls);
         TestCollector prerequisite = new TestCollector(
@@ -59,6 +60,7 @@ class ProviderTest {
 
         assertEquals(List.of("A", "B"), calls);
         assertEquals(List.of(factA, factB), report.facts());
+        assertFalse(report.facts().contains(misattributedFact));
         assertEquals(List.of(evidenceA, evidenceB), report.evidence());
         assertEquals(AnalysisStatus.READY, report.statusByAdapter().get("A"));
         assertEquals(AnalysisStatus.PARTIAL, report.statusByAdapter().get("B"));
@@ -66,6 +68,8 @@ class ProviderTest {
         assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("B")
                 && value.errorCode() == ErrorCode.INVALID_STATE
                 && value.summary().contains("fact-a")));
+        assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("B")
+                && value.summary().contains("Fact [fact-c]")));
     }
 
     @Test
@@ -125,6 +129,33 @@ class ProviderTest {
     }
 
     @Test
+    void collectionProviderIsolatesEnabledAndDependencyInspectionFailures() {
+        List<String> calls = new ArrayList<>();
+        Fact fact = new Fact("fact", "ENDPOINT_MAPPING", "endpoint", Map.of(), List.of());
+        TestCollector successful = new TestCollector(
+                "good", true, Set.of(),
+                new CollectionResult("good", List.of(fact), List.of(), AnalysisStatus.READY, List.of()), null, calls);
+        TestCollector enabledFailure = new TestCollector(
+                "enabled-failure", true, Set.of(), null, null, calls, new IllegalStateException(), null);
+        TestCollector dependencyFailure = new TestCollector(
+                "dependency-failure", true, Set.of(), null, null, calls, null, new IllegalStateException());
+
+        CollectionReport report = new CollectionProvider().execute(
+                new CollectionContext(null, "service", "instance"),
+                List.of(enabledFailure, dependencyFailure, successful));
+
+        assertEquals(List.of("good"), calls);
+        assertEquals(List.of(fact), report.facts());
+        assertEquals(AnalysisStatus.UNKNOWN, report.statusByAdapter().get("enabled-failure"));
+        assertEquals(AnalysisStatus.UNKNOWN, report.statusByAdapter().get("dependency-failure"));
+        assertEquals(AnalysisStatus.READY, report.statusByAdapter().get("good"));
+        assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("enabled-failure")
+                && value.errorCode() == ErrorCode.ADAPTER_FAILED));
+        assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("dependency-failure")
+                && value.errorCode() == ErrorCode.INVALID_CONFIG));
+    }
+
+    @Test
     void analysisProviderMergesCollectionAndAnalysisEvidence() {
         Fact fact = new Fact("fact", "ENDPOINT_MAPPING", "endpoint", Map.of(), List.of("collection-evidence"));
         Evidence collectionEvidence = new Evidence("collection-evidence", EvidenceSource.RUNTIME, "endpoint", "수집 근거");
@@ -136,6 +167,9 @@ class ProviderTest {
                 "relation-b", "endpoint", "handler", EdgeType.FLOWS_TO, Map.of(), Confidence.LIKELY, List.of());
         Relation conflictingRelation = new Relation(
                 "relation-a", "endpoint", "other-chain", EdgeType.MATCHED_BY, Map.of(), Confidence.CONFIRMED, List.of());
+        Relation misattributedRelation = new Relation(
+                "relation-c", "endpoint", "handler", EdgeType.FLOWS_TO,
+                Map.of(), Confidence.LIKELY, List.of("collection-evidence"));
         CollectionReport collectionReport = new CollectionReport(
                 List.of(fact), List.of(collectionEvidence), Map.of("collector", AnalysisStatus.READY), List.of());
         List<String> calls = new ArrayList<>();
@@ -147,7 +181,7 @@ class ProviderTest {
         TestAnalysis second = new TestAnalysis(
                 "second", true, Set.of("ENDPOINT_MAPPING"),
                 new AnalysisResult(
-                        "second", List.of(relationA, conflictingRelation, relationB),
+                        "second", List.of(relationA, conflictingRelation, relationB, misattributedRelation),
                         List.of(conflictingEvidence), AnalysisStatus.READY, List.of()),
                 null, calls);
 
@@ -157,12 +191,15 @@ class ProviderTest {
         assertEquals(List.of("first", "second"), calls);
         assertEquals(collectionReport, report.collectionReport());
         assertEquals(List.of(relationA, relationB), report.relations());
+        assertFalse(report.relations().contains(misattributedRelation));
         assertEquals(List.of(collectionEvidence, analysisEvidence), report.evidence());
         assertEquals(AnalysisStatus.READY, report.statusByAdapter().get("first"));
         assertEquals(AnalysisStatus.PARTIAL, report.statusByAdapter().get("second"));
         assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("second")
                 && value.errorCode() == ErrorCode.INVALID_STATE
                 && value.summary().contains("relation-a")));
+        assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("second")
+                && value.summary().contains("Relation [relation-c]")));
     }
 
     @Test
@@ -233,12 +270,43 @@ class ProviderTest {
         assertEquals(ErrorCode.DUPLICATE_ADAPTER, exception.getErrorCode());
     }
 
+    @Test
+    void analysisProviderIsolatesEnabledAndRequiredFactInspectionFailures() {
+        CollectionReport collectionReport = new CollectionReport(List.of(), List.of(), Map.of(), List.of());
+        List<String> calls = new ArrayList<>();
+        Relation relation = new Relation(
+                "relation", "source", "target", EdgeType.FLOWS_TO, Map.of(), Confidence.LIKELY, List.of());
+        TestAnalysis successful = new TestAnalysis(
+                "good", true, Set.of(),
+                new AnalysisResult("good", List.of(relation), List.of(), AnalysisStatus.READY, List.of()), null, calls);
+        TestAnalysis enabledFailure = new TestAnalysis(
+                "enabled-failure", true, Set.of(), null, null, calls, new IllegalStateException(), null);
+        TestAnalysis requiredFactsFailure = new TestAnalysis(
+                "required-facts-failure", true, Set.of(), null, null, calls, null, new IllegalStateException());
+
+        AnalysisReport report = new AnalysisProvider().execute(
+                new AnalysisContext(collectionReport, "service"),
+                List.of(enabledFailure, requiredFactsFailure, successful));
+
+        assertEquals(List.of("good"), calls);
+        assertEquals(List.of(relation), report.relations());
+        assertEquals(AnalysisStatus.UNKNOWN, report.statusByAdapter().get("enabled-failure"));
+        assertEquals(AnalysisStatus.UNKNOWN, report.statusByAdapter().get("required-facts-failure"));
+        assertEquals(AnalysisStatus.READY, report.statusByAdapter().get("good"));
+        assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("enabled-failure")
+                && value.errorCode() == ErrorCode.ADAPTER_FAILED));
+        assertTrue(report.diagnostics().stream().anyMatch(value -> value.adapterId().equals("required-facts-failure")
+                && value.errorCode() == ErrorCode.ADAPTER_FAILED));
+    }
+
     private static final class TestCollector extends AbstractCollectorAdapter {
         private final boolean active;
         private final Set<String> dependencies;
         private final CollectionResult result;
         private final RuntimeException failure;
         private final List<String> calls;
+        private final RuntimeException enabledFailure;
+        private final RuntimeException dependencyFailure;
 
         private TestCollector(
                 String id,
@@ -248,21 +316,42 @@ class ProviderTest {
                 RuntimeException failure,
                 List<String> calls
         ) {
+            this(id, active, dependencies, result, failure, calls, null, null);
+        }
+
+        private TestCollector(
+                String id,
+                boolean active,
+                Set<String> dependencies,
+                CollectionResult result,
+                RuntimeException failure,
+                List<String> calls,
+                RuntimeException enabledFailure,
+                RuntimeException dependencyFailure
+        ) {
             super(id, id, Set.of());
             this.active = active;
             this.dependencies = dependencies;
             this.result = result;
             this.failure = failure;
             this.calls = calls;
+            this.enabledFailure = enabledFailure;
+            this.dependencyFailure = dependencyFailure;
         }
 
         @Override
         public boolean enabled() {
+            if (enabledFailure != null) {
+                throw enabledFailure;
+            }
             return active;
         }
 
         @Override
         public Set<String> dependsOn() {
+            if (dependencyFailure != null) {
+                throw dependencyFailure;
+            }
             return dependencies;
         }
 
@@ -282,6 +371,8 @@ class ProviderTest {
         private final AnalysisResult result;
         private final RuntimeException failure;
         private final List<String> calls;
+        private final RuntimeException enabledFailure;
+        private final RuntimeException requiredFactsFailure;
 
         private TestAnalysis(
                 String id,
@@ -291,21 +382,42 @@ class ProviderTest {
                 RuntimeException failure,
                 List<String> calls
         ) {
+            this(id, active, requiredFacts, result, failure, calls, null, null);
+        }
+
+        private TestAnalysis(
+                String id,
+                boolean active,
+                Set<String> requiredFacts,
+                AnalysisResult result,
+                RuntimeException failure,
+                List<String> calls,
+                RuntimeException enabledFailure,
+                RuntimeException requiredFactsFailure
+        ) {
             super(id, id, Set.of());
             this.active = active;
             this.requiredFacts = requiredFacts;
             this.result = result;
             this.failure = failure;
             this.calls = calls;
+            this.enabledFailure = enabledFailure;
+            this.requiredFactsFailure = requiredFactsFailure;
         }
 
         @Override
         public boolean enabled() {
+            if (enabledFailure != null) {
+                throw enabledFailure;
+            }
             return active;
         }
 
         @Override
         public Set<String> requiredFactTypes() {
+            if (requiredFactsFailure != null) {
+                throw requiredFactsFailure;
+            }
             return requiredFacts;
         }
 

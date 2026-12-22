@@ -2,6 +2,7 @@ package com.mapinboot.starter.snapshot;
 
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.collection.model.CollectionReport;
+import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.error.MapInBootException;
@@ -52,6 +53,21 @@ public class SnapshotAssembler {
 
     public Snapshot assemble(AnalysisReport report, String serviceId, String instanceId, String applicationVersion,
                              RuntimeArchitecture runtimeArchitecture) {
+        SnapshotAssemblyResult assembly = assembleWithDiagnostics(
+                report, serviceId, instanceId, applicationVersion, runtimeArchitecture);
+        List<AdapterDiagnostic> failures = assembly.findingDiagnostics().stream()
+                .filter(diagnostic -> !isCoverageDiagnostic(diagnostic))
+                .toList();
+        if (!failures.isEmpty()) {
+            throw new FindingEvaluationException(failures);
+        }
+        return assembly.snapshot();
+    }
+
+    // 독립 Rule 결과와 실패 진단을 함께 보존하는 실행 경로
+    public SnapshotAssemblyResult assembleWithDiagnostics(
+            AnalysisReport report, String serviceId, String instanceId, String applicationVersion,
+            RuntimeArchitecture runtimeArchitecture) {
         if (report == null || report.collectionReport() == null || isBlank(serviceId) || isBlank(instanceId)
                 || runtimeArchitecture == null) {
             throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Snapshot 조립 입력이 올바르지 않습니다.");
@@ -63,8 +79,10 @@ public class SnapshotAssembler {
         // 같은 AnalysisReport로 Graph·Finding을 만든 뒤 상태와 Evidence 표시 코드를 묶어 검증
         SecurityGraph graph = graphBuilder.build(serviceId, report);
         String graphFingerprint = fingerprintGenerator.generate(graph);
-        List<Finding> findings = evaluateFindings(report, graph);
+        FindingEvaluation evaluation = evaluateFindings(report, graph);
+        List<Finding> findings = evaluation.findings();
         Map<String, AnalysisStatus> analysisStatus = mergeStatuses(report.collectionReport(), report);
+        addFindingStatuses(analysisStatus, evaluation);
         validateSnapshotContents(graph, report.evidence(), findings, analysisStatus);
         Map<String, String> evidenceDisplayCodes = evidenceDisplayCodeResolver.resolve(
                 report.collectionReport(), report, report.evidence());
@@ -86,7 +104,7 @@ public class SnapshotAssembler {
                 evidenceDisplayCodes,
                 runtimeArchitecture);
         validateSnapshot(snapshot);
-        return snapshot;
+        return new SnapshotAssemblyResult(snapshot, evaluation.diagnostics());
     }
 
     static void validateSnapshot(Snapshot snapshot) {
@@ -141,9 +159,9 @@ public class SnapshotAssembler {
         }
     }
 
-    private List<Finding> evaluateFindings(AnalysisReport report, SecurityGraph graph) {
+    private FindingEvaluation evaluateFindings(AnalysisReport report, SecurityGraph graph) {
         if (findingEvaluators.isEmpty()) {
-            return List.of();
+            return new FindingEvaluation(List.of(), List.of());
         }
         try {
             FindingEvaluation evaluation = findingEvaluators.get(0).evaluateWithDiagnostics(report, graph);
@@ -151,16 +169,28 @@ public class SnapshotAssembler {
                     || evaluation.findings().stream().anyMatch(finding -> finding == null)) {
                 throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Finding 결과가 올바르지 않습니다.");
             }
-            // 진단이 포함된 Finding 결과는 완료 Snapshot으로 내보내지 않음
-            if (!evaluation.diagnostics().isEmpty()) {
-                throw new FindingEvaluationException(evaluation.diagnostics());
-            }
-            return List.copyOf(evaluation.findings());
+            return new FindingEvaluation(evaluation.findings(), evaluation.diagnostics());
         } catch (MapInBootException exception) {
             throw exception;
         } catch (RuntimeException exception) {
             throw new MapInBootException(ErrorCode.ADAPTER_FAILED, "Finding 평가에 실패했습니다.", exception);
         }
+    }
+
+    private void addFindingStatuses(Map<String, AnalysisStatus> statuses, FindingEvaluation evaluation) {
+        for (AdapterDiagnostic diagnostic : evaluation.diagnostics()) {
+            if (diagnostic == null || isBlank(diagnostic.adapterId())) {
+                throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Finding 진단 식별자가 올바르지 않습니다.");
+            }
+            if (statuses.putIfAbsent(diagnostic.adapterId(), AnalysisStatus.UNKNOWN) != null) {
+                throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Finding 상태 식별자가 중복되었습니다.");
+            }
+        }
+    }
+
+    private boolean isCoverageDiagnostic(AdapterDiagnostic diagnostic) {
+        return diagnostic.errorCode() == ErrorCode.INVALID_STATE
+                && diagnostic.adapterId().startsWith("finding-coverage:");
     }
 
     private Map<String, AnalysisStatus> mergeStatuses(CollectionReport collectionReport, AnalysisReport analysisReport) {
@@ -236,6 +266,16 @@ public class SnapshotAssembler {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    // 부분 Rule 평가를 포함한 Snapshot과 진단 전달
+    public record SnapshotAssemblyResult(Snapshot snapshot, List<AdapterDiagnostic> findingDiagnostics) {
+        public SnapshotAssemblyResult {
+            if (snapshot == null || findingDiagnostics == null) {
+                throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Snapshot 조립 결과가 올바르지 않습니다.");
+            }
+            findingDiagnostics = List.copyOf(findingDiagnostics);
+        }
     }
 
     private static String loadSdkVersion() {

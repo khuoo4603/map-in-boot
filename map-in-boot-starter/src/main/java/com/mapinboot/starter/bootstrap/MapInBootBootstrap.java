@@ -153,12 +153,14 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             if (shouldStop()) {
                 return;
             }
-            Snapshot assembled = snapshotAssembler.assemble(
+            SnapshotAssembler.SnapshotAssemblyResult assembly = snapshotAssembler.assembleWithDiagnostics(
                     analyzed, serviceId, instanceId, applicationVersion(), runtimeArchitecture);
+            Snapshot assembled = assembly.snapshot();
+            findingDiagnostics.set(assembly.findingDiagnostics());
             if (Thread.currentThread().isInterrupted()) {
                 return;
             }
-            boolean complete = isComplete(collected, analyzed);
+            boolean complete = isComplete(collected, analyzed) && assembly.findingDiagnostics().isEmpty();
             currentExecutionComplete.set(complete);
             snapshotJsonCodec.encode(assembled);
             if (shouldStop()) {
@@ -182,6 +184,10 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             }
             if (hasIncompleteStatus(collected.statusByAdapter()) || hasIncompleteStatus(analyzed.statusByAdapter())) {
                 log.warn("Map in Boot 분석이 부분 상태로 완료되었습니다.");
+                return;
+            }
+            if (!assembly.findingDiagnostics().isEmpty()) {
+                log.warn("Map in Boot Finding Rule 평가가 부분 상태로 완료되었습니다.");
                 return;
             }
             log.info("Map in Boot 분석이 완료되었습니다.");

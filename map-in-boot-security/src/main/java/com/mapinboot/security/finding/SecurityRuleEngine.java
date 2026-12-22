@@ -6,6 +6,7 @@ import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.FindingEvaluationException;
+import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
@@ -35,6 +36,7 @@ public class SecurityRuleEngine implements FindingEvaluator {
     private static final String REPORT_FACT = "analysisReport";
     private static final String FINDINGS_FACT = "findings";
     private static final String DIAGNOSTICS_FACT = "diagnostics";
+    private static final String COVERAGE_DIAGNOSTIC_PREFIX = "finding-coverage:";
 
     private final DefaultRulesEngine rulesEngine;
     private final Rules rules;
@@ -70,8 +72,11 @@ public class SecurityRuleEngine implements FindingEvaluator {
     @Override
     public List<Finding> evaluate(AnalysisReport report) {
         FindingEvaluation evaluation = evaluateWithDiagnostics(report);
-        if (!evaluation.diagnostics().isEmpty()) {
-            throw new FindingEvaluationException(evaluation.diagnostics());
+        List<AdapterDiagnostic> failures = evaluation.diagnostics().stream()
+                .filter(diagnostic -> !isCoverageDiagnostic(diagnostic))
+                .toList();
+        if (!failures.isEmpty()) {
+            throw new FindingEvaluationException(failures);
         }
         return evaluation.findings();
     }
@@ -85,7 +90,7 @@ public class SecurityRuleEngine implements FindingEvaluator {
     public FindingEvaluation evaluateWithDiagnostics(AnalysisReport report, SecurityGraph graph) {
         // Finding 계산과 Graph 참조 검증을 분리해 근거가 불완전한 연결을 방지
         FindingEvaluation evaluation = evaluateWithoutGraph(report);
-        if (graph == null || !evaluation.diagnostics().isEmpty() || evaluation.findings().isEmpty()) {
+        if (graph == null || evaluation.findings().isEmpty()) {
             return evaluation;
         }
         return new FindingEvaluation(linkGraphNodes(evaluation.findings(), report, graph), evaluation.diagnostics());
@@ -99,6 +104,7 @@ public class SecurityRuleEngine implements FindingEvaluator {
         facts.put(FINDINGS_FACT, findings);
         facts.put(DIAGNOSTICS_FACT, diagnostics);
         rulesEngine.fire(rules, facts);
+        diagnostics.addAll(ruleCoverageDiagnostics(report));
         try {
             return new FindingEvaluation(sortedFindings(findings), List.copyOf(diagnostics));
         } catch (RuntimeException exception) {
@@ -106,6 +112,84 @@ public class SecurityRuleEngine implements FindingEvaluator {
                     "Finding 식별 충돌"));
             return new FindingEvaluation(List.of(), List.copyOf(diagnostics));
         }
+    }
+
+    private List<AdapterDiagnostic> ruleCoverageDiagnostics(AnalysisReport report) {
+        if (report == null || report.collectionReport() == null) {
+            return List.of();
+        }
+        Map<String, AnalysisStatus> collection = report.collectionReport().statusByAdapter();
+        Map<String, AnalysisStatus> analysis = report.statusByAdapter();
+        AnalysisStatus endpointStatus = collection.get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING);
+        boolean endpointScope = endpointStatus == AnalysisStatus.PARTIAL || endpointStatus == AnalysisStatus.UNKNOWN
+                || !FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING).isEmpty();
+        if (!endpointScope) {
+            return objectAndStateCoverageDiagnostics(report, collection);
+        }
+
+        List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        if (!FindingData.chainAnalysisReady(report)) {
+            diagnostics.add(coverage("CHAIN_MISSING", "Endpoint·SecurityChain·MATCHED_BY 입력의 완전성을 확인하지 못했습니다."));
+            diagnostics.add(coverage("CHAIN_ORDER", "Endpoint·SecurityChain·MATCHED_BY 입력의 완전성을 확인하지 못했습니다."));
+        }
+
+        PublicEndpointFindingRule publicEndpoint = new PublicEndpointFindingRule();
+        AnalysisStatus matchingStatus = analysis.get(SecurityConstants.AdapterId.SECURITY_ENDPOINT_CHAIN_MATCHING);
+        if (!publicEndpoint.ready(report) || matchingStatus != AnalysisStatus.READY) {
+            diagnostics.add(coverage("PUBLIC_ENDPOINT", "Endpoint·URL 정책·Chain 연결 입력의 전체 범위를 확인하지 못했습니다."));
+        }
+
+        MethodMismatchFindingRule methodMismatch = new MethodMismatchFindingRule();
+        AnalysisStatus methodCollectionStatus = collection.get(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION);
+        AnalysisStatus methodAnalysisStatus = analysis.get(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION_ANALYSIS);
+        if (!methodMismatch.ready(report) || methodCollectionStatus != AnalysisStatus.READY
+                || matchingStatus != AnalysisStatus.READY || methodAnalysisStatus != AnalysisStatus.READY) {
+            diagnostics.add(coverage("METHOD_MISMATCH", "URL 정책·Method Security 입력의 전체 범위를 확인하지 못했습니다."));
+        }
+
+        FilterOrderFindingRule filterOrder = new FilterOrderFindingRule();
+        AnalysisStatus chainStatus = collection.get(SecurityConstants.AdapterId.SECURITY_CHAIN);
+        if (!filterOrder.available(report) || chainStatus != AnalysisStatus.READY) {
+            diagnostics.add(coverage("FILTER_ORDER", "SecurityChain·Filter 등록 입력의 전체 범위를 확인하지 못했습니다."));
+        }
+        diagnostics.addAll(objectAndStateCoverageDiagnostics(report, collection));
+        return diagnostics;
+    }
+
+    private List<AdapterDiagnostic> objectAndStateCoverageDiagnostics(
+            AnalysisReport report,
+            Map<String, AnalysisStatus> collectionStatuses
+    ) {
+        List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        if (incompleteCollector(collectionStatuses.get("security-object-authorization"))
+                || hasIncompletePaths(report, MapInBootConstants.FactType.OBJECT_ACCESS_PATH)) {
+            diagnostics.add(coverage("OBJECT_BINDING", "일부 객체 접근 경로의 근거가 불완전합니다."));
+        }
+        if (incompleteCollector(collectionStatuses.get("security-business-state"))
+                || hasIncompletePaths(report, MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION)) {
+            diagnostics.add(coverage("STATE_BYPASS", "일부 업무 상태 경로의 근거가 불완전합니다."));
+        }
+        return diagnostics;
+    }
+
+    private boolean incompleteCollector(AnalysisStatus status) {
+        return status == AnalysisStatus.PARTIAL || status == AnalysisStatus.UNKNOWN;
+    }
+
+    private boolean hasIncompletePaths(AnalysisReport report, String factType) {
+        return FindingData.facts(report, factType).stream().anyMatch(fact ->
+                "INCOMPLETE".equals(fact.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))
+                        || "UNRESOLVED".equals(fact.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME)));
+    }
+
+    private AdapterDiagnostic coverage(String ruleId, String summary) {
+        return new AdapterDiagnostic(COVERAGE_DIAGNOSTIC_PREFIX + ruleId, ErrorCode.INVALID_STATE,
+                "Finding Rule [" + ruleId + "] 평가 범위 불완전: " + summary);
+    }
+
+    private boolean isCoverageDiagnostic(AdapterDiagnostic diagnostic) {
+        return diagnostic != null && diagnostic.errorCode() == ErrorCode.INVALID_STATE
+                && diagnostic.adapterId() != null && diagnostic.adapterId().startsWith(COVERAGE_DIAGNOSTIC_PREFIX);
     }
 
     // 실제 Graph Node가 유일하게 대응되는 신규 Finding에만 참조 ID 연결

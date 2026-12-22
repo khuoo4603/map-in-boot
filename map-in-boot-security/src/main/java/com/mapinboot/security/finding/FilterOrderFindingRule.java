@@ -72,7 +72,7 @@ final class FilterOrderFindingRule {
         return List.copyOf(targets);
     }
 
-    private boolean available(AnalysisReport report) {
+    boolean available(AnalysisReport report) {
         if (report == null || report.collectionReport() == null) {
             return false;
         }
