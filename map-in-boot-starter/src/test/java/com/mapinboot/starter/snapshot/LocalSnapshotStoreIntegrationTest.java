@@ -21,6 +21,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -88,6 +92,48 @@ class LocalSnapshotStoreIntegrationTest {
         assertEquals(latest.evidenceDisplayCodes(), store.loadLatest("service").orElseThrow().evidenceDisplayCodes());
         assertEquals(1, managedFiles().size());
         assertEquals(latest.capturedAt(), store.loadLatest("service").orElseThrow().capturedAt());
+    }
+
+    @Test
+    void concurrentSameFingerprintSavesReturnLatestPersistedSnapshot() throws Exception {
+        LocalSnapshotStore initialStore = store(new SnapshotJsonCodec(), 7);
+        Snapshot previous = snapshot(Instant.parse("2026-10-30T00:00:00Z"), AnalysisStatus.READY, "/one");
+        initialStore.save(previous, true);
+
+        CountDownLatch bothReadPrevious = new CountDownLatch(2);
+        CountDownLatch newerSaveCompleted = new CountDownLatch(1);
+        AtomicInteger previousReads = new AtomicInteger();
+        Instant olderTime = Instant.parse("2026-10-31T00:00:00Z");
+        Snapshot older = snapshot(olderTime, AnalysisStatus.READY, "/one");
+        Snapshot newer = snapshot(Instant.parse("2026-11-01T00:00:00Z"), AnalysisStatus.READY, "/one");
+        SnapshotJsonCodec olderCodec = new RacingSnapshotJsonCodec(
+                previous.snapshotId(), previousReads, bothReadPrevious, newerSaveCompleted, olderTime);
+        SnapshotJsonCodec newerCodec = new RacingSnapshotJsonCodec(
+                previous.snapshotId(), previousReads, bothReadPrevious, newerSaveCompleted, null);
+        LocalSnapshotStore olderStore = store(olderCodec, 7);
+        LocalSnapshotStore newerStore = store(newerCodec, 7);
+        var executor = Executors.newFixedThreadPool(2);
+
+        try {
+            var olderSave = executor.submit(() -> olderStore.save(older, true));
+            var newerSave = executor.submit(() -> newerStore.save(newer, true));
+
+            Snapshot newerResult = newerSave.get(3, TimeUnit.SECONDS).orElseThrow();
+            newerSaveCompleted.countDown();
+            Snapshot olderResult = olderSave.get(3, TimeUnit.SECONDS).orElseThrow();
+            Snapshot persisted = initialStore.loadLatest("service").orElseThrow();
+
+            assertEquals(0, bothReadPrevious.getCount());
+            assertEquals(newer.capturedAt(), newerResult.capturedAt());
+            assertEquals(newer.capturedAt(), olderResult.capturedAt());
+            assertEquals(newer.capturedAt(), persisted.capturedAt());
+            assertEquals(previous.snapshotId(), olderResult.snapshotId());
+            assertEquals(1, managedFiles().size());
+        } finally {
+            newerSaveCompleted.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -228,6 +274,71 @@ class LocalSnapshotStoreIntegrationTest {
                 () -> new LocalSnapshotStore(tempDirectory, 7, new SnapshotJsonCodec()).loadLatest("service"));
 
         assertEquals(ErrorCode.UNSUPPORTED_SCHEMA, exception.getErrorCode());
+    }
+
+    @Test
+    void countsMixedReadFailuresByTheCurrentFileError() throws Exception {
+        Path directory = tempDirectory.resolve("mixed-errors");
+        Files.createDirectories(directory);
+        Snapshot source = snapshot(Instant.parse("2026-10-31T00:00:00Z"), AnalysisStatus.READY, "/one");
+        SnapshotJsonCodec codec = new SnapshotJsonCodec();
+        String unsupported = codec.encode(source).replace("\"schemaVersion\":\"2\"", "\"schemaVersion\":\"3\"");
+        Path first = directory.resolve("snapshot-11111111-1111-1111-1111-111111111111.json");
+        Path second = directory.resolve("snapshot-22222222-2222-2222-2222-222222222222.json");
+        Path valid = directory.resolve("snapshot-33333333-3333-3333-3333-333333333333.json");
+        Files.writeString(first, codec.encode(source));
+        Files.writeString(second, codec.encode(source));
+        Files.writeString(valid, codec.encode(source));
+
+        Path unsupportedPath = first;
+        Path nonRegularPath = second;
+        for (int attempt = 0; attempt < 8; attempt++) {
+            List<Path> order = managedReadOrder(directory).stream()
+                    .filter(path -> path.equals(first) || path.equals(second))
+                    .toList();
+            unsupportedPath = order.get(0);
+            nonRegularPath = order.get(1);
+            replaceWithFile(unsupportedPath, unsupported);
+            replaceWithDirectory(nonRegularPath);
+            List<Path> finalOrder = managedReadOrder(directory).stream()
+                    .filter(path -> path.equals(first) || path.equals(second))
+                    .toList();
+            if (finalOrder.get(0).equals(unsupportedPath)) {
+                break;
+            }
+        }
+        List<Path> finalErrorOrder = managedReadOrder(directory).stream()
+                .filter(path -> path.equals(first) || path.equals(second))
+                .toList();
+        assertEquals(unsupportedPath, finalErrorOrder.get(0), "파일 시스템 오류 순서를 결정적으로 구성");
+
+        Map<ErrorCode, Integer> issueCounts = new java.util.EnumMap<>(ErrorCode.class);
+        Optional<Snapshot> loaded = new LocalSnapshotStore(directory, 7, codec)
+                .loadLatestWithDiagnostics("service", (code, count) -> issueCounts.merge(code, count, Integer::sum));
+
+        assertTrue(loaded.isPresent());
+        assertEquals(1, issueCounts.get(ErrorCode.UNSUPPORTED_SCHEMA));
+        assertEquals(1, issueCounts.get(ErrorCode.SNAPSHOT_READ_FAILED));
+    }
+
+    private List<Path> managedReadOrder(Path directory) throws Exception {
+        try (var paths = Files.newDirectoryStream(directory, "snapshot-*.json")) {
+            return java.util.stream.StreamSupport.stream(paths.spliterator(), false).toList();
+        }
+    }
+
+    private void replaceWithFile(Path path, String content) throws Exception {
+        if (Files.exists(path)) {
+            Files.delete(path);
+        }
+        Files.writeString(path, content);
+    }
+
+    private void replaceWithDirectory(Path path) throws Exception {
+        if (Files.exists(path)) {
+            Files.delete(path);
+        }
+        Files.createDirectory(path);
     }
 
     @Test
@@ -386,5 +497,63 @@ class LocalSnapshotStoreIntegrationTest {
                 snapshot.serviceId(), snapshot.instanceId(), snapshot.applicationVersion(), snapshot.graphFingerprint(),
                 snapshot.nodes(), snapshot.edges(), List.of(updated), snapshot.findings(), snapshot.analysisStatus(),
                 snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
+    }
+
+    private static final class RacingSnapshotJsonCodec extends SnapshotJsonCodec {
+        private final String previousSnapshotId;
+        private final AtomicInteger previousReads;
+        private final CountDownLatch bothReadPrevious;
+        private final CountDownLatch newerSaveCompleted;
+        private final Instant delayedSnapshotTime;
+
+        private RacingSnapshotJsonCodec(
+                String previousSnapshotId,
+                AtomicInteger previousReads,
+                CountDownLatch bothReadPrevious,
+                CountDownLatch newerSaveCompleted,
+                Instant delayedSnapshotTime) {
+            this.previousSnapshotId = previousSnapshotId;
+            this.previousReads = previousReads;
+            this.bothReadPrevious = bothReadPrevious;
+            this.newerSaveCompleted = newerSaveCompleted;
+            this.delayedSnapshotTime = delayedSnapshotTime;
+        }
+
+        @Override
+        public Snapshot decode(String json) {
+            Snapshot decoded = super.decode(json);
+            if (previousSnapshotId.equals(decoded.snapshotId()) && previousReads.incrementAndGet() <= 2) {
+                bothReadPrevious.countDown();
+                awaitBothReads();
+            }
+            return decoded;
+        }
+
+        @Override
+        public String encode(Snapshot snapshot) {
+            if (delayedSnapshotTime != null && previousSnapshotId.equals(snapshot.snapshotId())
+                    && delayedSnapshotTime.equals(snapshot.capturedAt())) {
+                try {
+                    if (!newerSaveCompleted.await(3, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("신규 Snapshot 저장 대기 시간 초과");
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Snapshot 저장 대기 중 중단", exception);
+                }
+            }
+            return super.encode(snapshot);
+        }
+
+        private void awaitBothReads() {
+            try {
+                if (!bothReadPrevious.await(3, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("두 Snapshot 저장이 기존본을 함께 읽지 못함");
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("기존 Snapshot 읽기 대기 중 중단", exception);
+            }
+        }
     }
 }

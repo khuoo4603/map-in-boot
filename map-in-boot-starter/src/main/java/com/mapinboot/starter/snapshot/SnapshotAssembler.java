@@ -29,9 +29,12 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
 // AnalysisReport 기반 Graph·Finding·Snapshot 조립
 public class SnapshotAssembler {
+    private static final Log log = LogFactory.getLog(SnapshotAssembler.class);
     private static final String SDK_VERSION_RESOURCE = "META-INF/map-in-boot-version.properties";
     private final GraphBuilder graphBuilder = new GraphBuilder();
     private final GraphFingerprintGenerator fingerprintGenerator = new GraphFingerprintGenerator();
@@ -76,16 +79,27 @@ public class SnapshotAssembler {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "FindingEvaluator가 중복 등록되었습니다.");
         }
 
+        long assemblyStartedAt = System.nanoTime();
         // 같은 AnalysisReport로 Graph·Finding을 만든 뒤 상태와 Evidence 표시 코드를 묶어 검증
+        long stageStartedAt = System.nanoTime();
         SecurityGraph graph = graphBuilder.build(serviceId, report);
+        logStageTiming("graphBuild", System.nanoTime() - stageStartedAt);
+        stageStartedAt = System.nanoTime();
         String graphFingerprint = fingerprintGenerator.generate(graph);
+        logStageTiming("fingerprint", System.nanoTime() - stageStartedAt);
+        stageStartedAt = System.nanoTime();
         FindingEvaluation evaluation = evaluateFindings(report, graph);
+        logStageTiming("findingEvaluation", System.nanoTime() - stageStartedAt);
         List<Finding> findings = evaluation.findings();
         Map<String, AnalysisStatus> analysisStatus = mergeStatuses(report.collectionReport(), report);
         addFindingStatuses(analysisStatus, evaluation);
+        stageStartedAt = System.nanoTime();
         validateSnapshotContents(graph, report.evidence(), findings, analysisStatus);
+        logStageTiming("assemblyValidation", System.nanoTime() - stageStartedAt);
+        stageStartedAt = System.nanoTime();
         Map<String, String> evidenceDisplayCodes = evidenceDisplayCodeResolver.resolve(
                 report.collectionReport(), report, report.evidence());
+        logStageTiming("evidenceDisplayCodes", System.nanoTime() - stageStartedAt);
 
         Snapshot snapshot = new Snapshot(
                 UUID.randomUUID().toString(),
@@ -103,8 +117,18 @@ public class SnapshotAssembler {
                 analysisStatus,
                 evidenceDisplayCodes,
                 runtimeArchitecture);
+        stageStartedAt = System.nanoTime();
         validateSnapshot(snapshot);
+        logStageTiming("snapshotValidation", System.nanoTime() - stageStartedAt);
+        logStageTiming("assemblyTotal", System.nanoTime() - assemblyStartedAt);
         return new SnapshotAssemblyResult(snapshot, evaluation.diagnostics());
+    }
+
+    private static void logStageTiming(String stage, long elapsedNanos) {
+        if (log.isDebugEnabled()) {
+            log.debug("[Map in Boot] 조립 단계 시간(ms) | " + stage + "="
+                    + Math.max(0L, elapsedNanos) / 1_000_000);
+        }
     }
 
     static void validateSnapshot(Snapshot snapshot) {
@@ -132,7 +156,11 @@ public class SnapshotAssembler {
                 invalidSnapshot("Runtime Architecture의 Graph 참조가 없습니다.");
             }
         }
-        if (!snapshot.graphFingerprint().equals(new GraphFingerprintGenerator().generate(graph))) {
+        GraphFingerprintGenerator fingerprintGenerator = new GraphFingerprintGenerator();
+        long fingerprintStartedAt = System.nanoTime();
+        String calculatedFingerprint = fingerprintGenerator.generate(graph);
+        logStageTiming("snapshotFingerprintValidation", System.nanoTime() - fingerprintStartedAt);
+        if (!snapshot.graphFingerprint().equals(calculatedFingerprint)) {
             invalidSnapshot("Snapshot Graph Fingerprint가 일치하지 않습니다.");
         }
     }

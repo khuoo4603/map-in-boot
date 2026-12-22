@@ -18,9 +18,12 @@ import com.mapinboot.core.graph.model.GraphEdge;
 import com.mapinboot.core.graph.model.GraphNode;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -33,6 +36,7 @@ import org.jeasy.rules.core.DefaultRulesEngine;
 
 // 7개 Security Finding Rule의 단일 평가 진입점
 public class SecurityRuleEngine implements FindingEvaluator {
+    private static final Log log = LogFactory.getLog(SecurityRuleEngine.class);
     private static final String REPORT_FACT = "analysisReport";
     private static final String FINDINGS_FACT = "findings";
     private static final String DIAGNOSTICS_FACT = "diagnostics";
@@ -105,13 +109,7 @@ public class SecurityRuleEngine implements FindingEvaluator {
         facts.put(DIAGNOSTICS_FACT, diagnostics);
         rulesEngine.fire(rules, facts);
         diagnostics.addAll(ruleCoverageDiagnostics(report));
-        try {
-            return new FindingEvaluation(sortedFindings(findings), List.copyOf(diagnostics));
-        } catch (RuntimeException exception) {
-            diagnostics.add(new AdapterDiagnostic("finding-engine", ErrorCode.INVALID_STATE,
-                    "Finding 식별 충돌"));
-            return new FindingEvaluation(List.of(), List.copyOf(diagnostics));
-        }
+        return new FindingEvaluation(sortedFindings(findings, diagnostics), List.copyOf(diagnostics));
     }
 
     private List<AdapterDiagnostic> ruleCoverageDiagnostics(AnalysisReport report) {
@@ -435,18 +433,32 @@ public class SecurityRuleEngine implements FindingEvaluator {
                 .skipOnFirstNonTriggeredRule(false);
     }
 
-    private List<Finding> sortedFindings(List<Finding> findings) {
+    private List<Finding> sortedFindings(List<Finding> findings, List<AdapterDiagnostic> diagnostics) {
         Map<String, Finding> findingsById = new TreeMap<>();
+        Set<String> conflictingIds = new HashSet<>();
         for (Finding finding : findings) {
             if (finding == null || finding.id() == null || finding.id().isBlank()) {
-                throw new IllegalStateException("Finding 식별자가 누락되었습니다.");
+                addFindingEngineDiagnostic(diagnostics);
+                continue;
+            }
+            if (conflictingIds.contains(finding.id())) {
+                continue;
             }
             Finding existing = findingsById.putIfAbsent(finding.id(), finding);
             if (existing != null && !existing.equals(finding)) {
-                throw new IllegalStateException("Finding 식별 충돌");
+                findingsById.remove(finding.id());
+                conflictingIds.add(finding.id());
+                addFindingEngineDiagnostic(diagnostics);
             }
         }
         return List.copyOf(findingsById.values());
+    }
+
+    private void addFindingEngineDiagnostic(List<AdapterDiagnostic> diagnostics) {
+        if (diagnostics.stream().noneMatch(diagnostic -> "finding-engine".equals(diagnostic.adapterId()))) {
+            diagnostics.add(new AdapterDiagnostic("finding-engine", ErrorCode.INVALID_STATE,
+                    "Finding 식별 누락 또는 충돌"));
+        }
     }
 
     private record FindingRule(
@@ -489,12 +501,32 @@ public class SecurityRuleEngine implements FindingEvaluator {
     private static final class FindingRuleListener implements RuleListener {
         @Override
         public void onEvaluationError(Rule rule, Facts facts, Exception exception) {
+            logSafeTrace(exception);
             addDiagnostic(rule, facts);
         }
 
         @Override
         public void onFailure(Rule rule, Facts facts, Exception exception) {
+            logSafeTrace(exception);
             addDiagnostic(rule, facts);
+        }
+
+        private void logSafeTrace(Exception exception) {
+            if (!log.isDebugEnabled()) {
+                return;
+            }
+            StringBuilder trace = new StringBuilder("[Map in Boot] Finding Rule 안전 진단 상세 | 원인 ")
+                    .append(exception.getClass().getSimpleName());
+            StackTraceElement[] frames = exception.getStackTrace();
+            int frameCount = Math.min(frames.length, 20);
+            for (int index = 0; index < frameCount; index++) {
+                StackTraceElement frame = frames[index];
+                trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
+            }
+            if (frames.length > frameCount) {
+                trace.append("\n  나머지 Stack Frame 생략");
+            }
+            log.debug(trace.toString());
         }
 
         private void addDiagnostic(Rule rule, Facts facts) {

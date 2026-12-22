@@ -71,7 +71,7 @@ public final class DevelopmentDiagnosticController {
     // 현재 수집·분석 결과의 읽기 전용 조회
     @GetMapping(value = MapInBootWebPaths.TEST_REPORT_SUFFIX, produces = MediaType.APPLICATION_JSON_VALUE)
     public DevelopmentDiagnosticReport report() {
-        return DevelopmentDiagnosticReport.from(bootstrap);
+        return DevelopmentDiagnosticReport.from(bootstrap.statusView());
     }
 
     private ResponseEntity<Resource> resource(String name, MediaType contentType) {
@@ -99,15 +99,15 @@ public final class DevelopmentDiagnosticController {
             boolean persistedSnapshotPresent,
             PersistedSnapshotResponse persistedSnapshot
     ) {
-        static DevelopmentDiagnosticReport from(MapInBootBootstrap bootstrap) {
-            CollectionReport collection = bootstrap.collectionReport();
-            AnalysisReport analysis = bootstrap.analysisReport();
-            Snapshot current = bootstrap.snapshot();
-            Snapshot persisted = bootstrap.persistedSnapshot();
+        static DevelopmentDiagnosticReport from(MapInBootBootstrap.StatusView state) {
+            CollectionReport collection = state.collectionReport();
+            AnalysisReport analysis = state.analysisReport();
+            Snapshot current = state.snapshot();
+            Snapshot persisted = state.persistedSnapshot();
             List<Evidence> evidence = current == null ? evidence(collection, analysis) : current.evidence();
             return new DevelopmentDiagnosticReport(
-                    bootstrap.executionPhase(),
-                    bootstrap.failureCode(),
+                    state.executionPhase(),
+                    state.failureCode(),
                     collection != null,
                     collection == null ? Map.of() : collection.statusByAdapter(),
                     collection == null ? List.of() : collection.facts(),
@@ -116,7 +116,7 @@ public final class DevelopmentDiagnosticController {
                     analysis == null ? List.of() : analysis.relations(),
                     evidence,
                     current == null ? Map.of() : current.evidenceDisplayCodes(),
-                    diagnostics(collection, analysis, bootstrap.findingDiagnostics(), bootstrap.snapshotDiagnostics()),
+                    diagnostics(collection, analysis, state.findingDiagnostics(), state.snapshotDiagnostics()),
                     current != null,
                     current == null ? null : CurrentSnapshotResponse.from(current),
                     persisted != null,

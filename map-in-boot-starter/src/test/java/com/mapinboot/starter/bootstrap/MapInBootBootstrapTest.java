@@ -224,6 +224,46 @@ class MapInBootBootstrapTest {
     }
 
     @Test
+    void interruptingActiveAnalysisPublishesFailureAndKeepsPriorSnapshot() throws Exception {
+        Path snapshots = tempDirectory.resolve("interrupted-analysis");
+        String serviceId = "interrupted-analysis";
+        String previousSnapshotId;
+        try (AnnotationConfigApplicationContext previous = context(Map.of(
+                "spring.application.name", serviceId,
+                "mapinboot.snapshot.directory", snapshots.toString()), ReadyAdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = previous.getBean(MapInBootBootstrap.class);
+            previous.publishEvent(readyEvent(previous));
+            await(() -> bootstrap.persistedSnapshot() != null);
+            previousSnapshotId = bootstrap.persistedSnapshot().snapshotId();
+        }
+
+        AnnotationConfigApplicationContext context = context(Map.of(
+                "spring.application.name", serviceId,
+                "mapinboot.snapshot.directory", snapshots.toString()), BlockingAnalysisConfiguration.class);
+        BlockingCollector collector = context.getBean(BlockingCollector.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(collector.started.await(2, TimeUnit.SECONDS));
+            assertEquals(previousSnapshotId, bootstrap.persistedSnapshot().snapshotId());
+
+            collector.interruptWorker();
+            assertTrue(collector.interrupted.await(1, TimeUnit.SECONDS));
+            await(() -> "FAILED".equals(bootstrap.executionPhase()));
+
+            assertTrue(collector.interruptPreserved());
+            assertEquals(ErrorCode.ADAPTER_FAILED.getCode(), bootstrap.failureCode());
+            assertEquals(previousSnapshotId, bootstrap.persistedSnapshot().snapshotId());
+            assertNull(bootstrap.snapshot());
+        } finally {
+            collector.release.countDown();
+            if (context.isActive()) {
+                context.close();
+            }
+        }
+    }
+
+    @Test
     void closeImmediatelyBeforeSnapshotSavePreventsLatePublication() throws Exception {
         Path snapshots = tempDirectory.resolve("close-before-save");
         AnnotationConfigApplicationContext context = context(Map.of(
@@ -421,15 +461,32 @@ class MapInBootBootstrapTest {
     }
 
     @Test
+    void completionUsesCollectorParticipationCapturedDuringExecution() {
+        try (AnnotationConfigApplicationContext context = context(
+                Map.of("spring.application.name", "single-enabled-check"), StatefulEnabledCollectorConfiguration.class)) {
+            StatefulEnabledCollector collector = context.getBean(StatefulEnabledCollector.class);
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+            context.publishEvent(readyEvent(context));
+            await(() -> "COMPLETED".equals(bootstrap.executionPhase())
+                    || "FAILED".equals(bootstrap.executionPhase()));
+
+            assertEquals(1, collector.enabledCalls());
+            assertEquals("COMPLETED", bootstrap.executionPhase());
+        }
+    }
+
+    @Test
     void bootstrapRunsOnceAfterReadyEventAndPreservesReportsWithoutAdapters() {
-        try (AnnotationConfigApplicationContext context = context(Map.of())) {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(Map.of())) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
             ApplicationReadyEvent event = readyEvent(context);
 
             context.publishEvent(event);
             context.publishEvent(event);
 
-            await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
+            await(() -> "PARTIAL".equals(bootstrap.executionPhase()) || bootstrap.failure() != null);
 
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
@@ -438,6 +495,9 @@ class MapInBootBootstrapTest {
             assertTrue(bootstrap.collectionReport().facts().isEmpty());
             assertTrue(bootstrap.analysisReport().relations().isEmpty());
             assertTrue(bootstrap.snapshot().findings().isEmpty());
+            assertEquals("PARTIAL", bootstrap.executionPhase());
+            assertTrue(logs.events().stream()
+                    .noneMatch(entry -> entry.getFormattedMessage().contains(ErrorCode.INVALID_CONFIG.getCode())));
         }
     }
 
@@ -1293,6 +1353,14 @@ class MapInBootBootstrapTest {
     }
 
     @Configuration(proxyBeanMethods = false)
+    static class StatefulEnabledCollectorConfiguration {
+        @Bean
+        StatefulEnabledCollector statefulEnabledCollector() {
+            return new StatefulEnabledCollector();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
     static class ManyFailureCollectorConfiguration {
         @Bean
         FailingCollector collectorOne() {
@@ -1362,6 +1430,7 @@ class MapInBootBootstrapTest {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final CountDownLatch interrupted = new CountDownLatch(1);
+        private volatile Thread runningThread;
         private volatile boolean interruptPreserved;
 
         BlockingCollector() {
@@ -1370,6 +1439,7 @@ class MapInBootBootstrapTest {
 
         @Override
         public CollectionResult collect(CollectionContext context) {
+            runningThread = Thread.currentThread();
             Thread.currentThread().setContextClassLoader(
                     new ClassLoader(Thread.currentThread().getContextClassLoader()) { });
             started.countDown();
@@ -1385,6 +1455,10 @@ class MapInBootBootstrapTest {
 
         boolean interruptPreserved() {
             return interruptPreserved;
+        }
+
+        void interruptWorker() {
+            runningThread.interrupt();
         }
     }
 
@@ -1672,6 +1746,19 @@ class MapInBootBootstrapTest {
             CollectionResult result = super.collect(context);
             return new CollectionResult(result.adapterId(), result.facts(), result.evidence(), AnalysisStatus.READY,
                     result.diagnostics());
+        }
+    }
+
+    static class StatefulEnabledCollector extends TestCollector {
+        private final AtomicInteger enabledCalls = new AtomicInteger();
+
+        @Override
+        public boolean enabled() {
+            return enabledCalls.getAndIncrement() == 0;
+        }
+
+        int enabledCalls() {
+            return enabledCalls.get();
         }
     }
 

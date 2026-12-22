@@ -113,8 +113,7 @@ public class LocalSnapshotStore {
             }
             Path target = newTarget();
             writeAtomically(target, json);
-            cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
-            return Optional.of(snapshot);
+            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), snapshot);
         }
 
         if (isComplete(snapshot) && latestComplete.isPresent()
@@ -125,8 +124,7 @@ public class LocalSnapshotStore {
             }
             Snapshot updated = withSnapshotId(snapshot, previous.snapshotId());
             writeAtomically(newTarget(), codec.encode(updated));
-            cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
-            return Optional.of(updated);
+            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), updated);
         }
 
         if (!isComplete(snapshot) && latestAny.isPresent()
@@ -138,14 +136,12 @@ public class LocalSnapshotStore {
             }
             Snapshot updated = withSnapshotId(snapshot, previous.snapshotId());
             writeAtomically(newTarget(), codec.encode(updated));
-            cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
-            return Optional.of(updated);
+            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), updated);
         }
 
         Path target = newTarget();
         writeAtomically(target, json);
-        cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
-        return Optional.of(snapshot);
+        return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), snapshot);
     }
 
     /**
@@ -182,8 +178,9 @@ public class LocalSnapshotStore {
                 }
                 foundManagedFile = true;
                 if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                    firstFailure = firstFailure == null ? snapshotReadFailed(null) : firstFailure;
-                    countReadIssue(issueCounts, firstFailure);
+                    MapInBootException readFailure = snapshotReadFailed(null);
+                    firstFailure = firstFailure == null ? readFailure : firstFailure;
+                    countReadIssue(issueCounts, readFailure);
                     continue;
                 }
                 try {
@@ -197,15 +194,18 @@ public class LocalSnapshotStore {
                     }
                     snapshots.add(new StoredSnapshot(path, snapshot));
                 } catch (MapInBootException exception) {
+                    logSafeTrace("Snapshot 읽기", exception);
                     firstFailure = firstFailure == null ? exception : firstFailure;
                     countReadIssue(issueCounts, exception);
                 } catch (IOException exception) {
+                    logSafeTrace("Snapshot 읽기", exception);
                     MapInBootException readFailure = snapshotReadFailed(exception);
                     firstFailure = firstFailure == null ? readFailure : firstFailure;
                     countReadIssue(issueCounts, readFailure);
                 }
             }
         } catch (IOException exception) {
+            logSafeTrace("Snapshot 디렉터리 조회", exception);
             throw snapshotReadFailed(exception);
         }
         // 관리 대상 파일이 있으나 유효본이 전혀 없을 때 복원 실패를 명시
@@ -235,6 +235,7 @@ public class LocalSnapshotStore {
         } catch (MapInBootException exception) {
             throw exception;
         } catch (IOException exception) {
+            logSafeTrace("Snapshot 디렉터리 준비", exception);
             throw snapshotWriteFailed(exception);
         }
     }
@@ -259,10 +260,12 @@ public class LocalSnapshotStore {
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             temporary = null;
         } catch (AtomicMoveNotSupportedException exception) {
+            logSafeTrace("Snapshot 원자 저장", exception);
             throw snapshotWriteFailed(exception);
         } catch (MapInBootException exception) {
             throw exception;
         } catch (IOException exception) {
+            logSafeTrace("Snapshot 원자 저장", exception);
             throw snapshotWriteFailed(exception);
         } finally {
             if (temporary != null) {
@@ -275,10 +278,10 @@ public class LocalSnapshotStore {
         }
     }
 
-    private void cleanupAfterSave(String serviceId) {
+    private Optional<Snapshot> cleanupAfterSave(String serviceId) {
         List<StoredSnapshot> snapshots = readSnapshots(serviceId, false, null, false);
         if (snapshots.isEmpty()) {
-            return;
+            return Optional.empty();
         }
 
         Instant cutoff = Instant.now().minus(retentionDays, ChronoUnit.DAYS);
@@ -310,13 +313,15 @@ public class LocalSnapshotStore {
                 deleteManaged(stored.path());
             }
         }
+        return latestAny.map(StoredSnapshot::snapshot);
     }
 
-    private void cleanupAfterSaveSafely(
-            String serviceId, BiConsumer<ErrorCode, Integer> diagnostics) {
+    private Optional<Snapshot> cleanupAfterSaveSafely(
+            String serviceId, BiConsumer<ErrorCode, Integer> diagnostics, Snapshot savedSnapshot) {
         try {
-            cleanupAfterSave(serviceId);
+            return cleanupAfterSave(serviceId).or(() -> Optional.of(savedSnapshot));
         } catch (RuntimeException exception) {
+            logSafeTrace("Snapshot 보존기간 정리", exception);
             ErrorCode code = exception instanceof MapInBootException mapInBootException
                     ? mapInBootException.getErrorCode() : ErrorCode.SNAPSHOT_WRITE_FAILED;
             if (diagnostics == null) {
@@ -325,6 +330,7 @@ public class LocalSnapshotStore {
             } else {
                 diagnostics.accept(code == null ? ErrorCode.SNAPSHOT_WRITE_FAILED : code, 1);
             }
+            return Optional.of(savedSnapshot);
         }
     }
 
@@ -335,8 +341,27 @@ public class LocalSnapshotStore {
         try {
             Files.deleteIfExists(path);
         } catch (IOException exception) {
+            logSafeTrace("Snapshot 정리", exception);
             throw snapshotWriteFailed(exception);
         }
+    }
+
+    private void logSafeTrace(String phase, Throwable cause) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        StringBuilder trace = new StringBuilder("[Map in Boot] ").append(phase).append(" 안전 진단 상세 | 원인 ")
+                .append(cause.getClass().getSimpleName());
+        StackTraceElement[] frames = cause.getStackTrace();
+        int frameCount = Math.min(frames.length, 20);
+        for (int index = 0; index < frameCount; index++) {
+            StackTraceElement frame = frames[index];
+            trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
+        }
+        if (frames.length > frameCount) {
+            trace.append("\n  나머지 Stack Frame 생략");
+        }
+        log.debug(trace.toString());
     }
 
     private boolean isManagedTarget(Path path) {

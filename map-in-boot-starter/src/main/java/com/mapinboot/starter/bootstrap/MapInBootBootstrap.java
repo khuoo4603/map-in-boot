@@ -15,6 +15,7 @@ import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.snapshot.Snapshot;
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureCollector;
 import com.mapinboot.starter.snapshot.LocalSnapshotStore;
@@ -73,6 +74,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     private final AtomicBoolean currentExecutionComplete = new AtomicBoolean();
     private final AtomicBoolean persistenceComplete = new AtomicBoolean();
     private final AtomicBoolean persistenceSkipped = new AtomicBoolean();
+    private final AtomicBoolean interruptionRecorded = new AtomicBoolean();
     private long analysisStartedAtNanos;
 
     public MapInBootBootstrap(
@@ -104,14 +106,16 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     // ApplicationReady 이후 단일 비동기 실행 위임
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
-        // 이 ApplicationContext의 기동 완료만 한 번 수락해 분석을 중복 실행하지 않음
-        if (event.getApplicationContext() != applicationContext || contextClosing.get()) {
+        if (event.getApplicationContext() != applicationContext) {
             return;
         }
-        if (!started.compareAndSet(false, true)) {
-            return;
+        // 종료와 기동 완료 수락을 같은 잠금에서 직렬화해 종료 후 작업 접수 차단
+        synchronized (stateLock) {
+            if (contextClosing.get() || !started.compareAndSet(false, true)) {
+                return;
+            }
+            analysisStartedAtNanos = System.nanoTime();
         }
-        analysisStartedAtNanos = System.nanoTime();
         log.info("[Map in Boot] 애플리케이션 구조 분석을 시작합니다.");
         String serviceId = serviceId(event);
         if (serviceId == null) {
@@ -162,6 +166,14 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     }
 
     private void analyzeInContext(String serviceId) {
+        long totalStartedAt = System.nanoTime();
+        long restoreNanos = 0;
+        long collectionNanos = 0;
+        long analysisNanos = 0;
+        long runtimeArchitectureNanos = 0;
+        long assemblyNanos = 0;
+        long validationEncodeNanos = 0;
+        long persistenceNanos = 0;
         List<SafeDiagnostic> recoverableDiagnostics = new java.util.ArrayList<>();
         List<AdapterDiagnostic> coverageDiagnostics = List.of();
         if (!publishIfOpen(() -> {
@@ -172,12 +184,23 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         }
         try {
             // 직전 보존본 조회는 현재 수집·분석 실행과 별도 상태로 유지
-            restorePersistedSnapshot(serviceId, recoverableDiagnostics);
+            long stageStartedAt = System.nanoTime();
+            try {
+                restorePersistedSnapshot(serviceId, recoverableDiagnostics);
+            } finally {
+                restoreNanos = System.nanoTime() - stageStartedAt;
+            }
             if (shouldStop()) {
                 return;
             }
-            CollectionReport collected = collectionProvider.execute(
-                    new CollectionContext(applicationContext, serviceId, instanceId), collectorAdapters);
+            CollectionReport collected;
+            stageStartedAt = System.nanoTime();
+            try {
+                collected = collectionProvider.execute(
+                        new CollectionContext(applicationContext, serviceId, instanceId), collectorAdapters);
+            } finally {
+                collectionNanos = System.nanoTime() - stageStartedAt;
+            }
             if (shouldStop()) {
                 return;
             }
@@ -186,7 +209,13 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             }
             addDiagnostics(recoverableDiagnostics, "Collector", collected.diagnostics());
             addIncompleteStatuses(recoverableDiagnostics, "Collector", collected.statusByAdapter());
-            AnalysisReport analyzed = analysisProvider.execute(new AnalysisContext(collected, serviceId), analysisAdapters);
+            AnalysisReport analyzed;
+            stageStartedAt = System.nanoTime();
+            try {
+                analyzed = analysisProvider.execute(new AnalysisContext(collected, serviceId), analysisAdapters);
+            } finally {
+                analysisNanos = System.nanoTime() - stageStartedAt;
+            }
             if (shouldStop()) {
                 return;
             }
@@ -195,13 +224,25 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             }
             addDiagnostics(recoverableDiagnostics, "Analyzer", analyzed.diagnostics());
             addIncompleteStatuses(recoverableDiagnostics, "Analyzer", analyzed.statusByAdapter());
-            var runtimeArchitecture = runtimeArchitectureAssembler.assemble(
-                    serviceId, collected, runtimeArchitectureCollectors);
+            stageStartedAt = System.nanoTime();
+            RuntimeArchitecture runtimeArchitecture;
+            try {
+                runtimeArchitecture = runtimeArchitectureAssembler.assemble(
+                        serviceId, collected, runtimeArchitectureCollectors);
+            } finally {
+                runtimeArchitectureNanos = System.nanoTime() - stageStartedAt;
+            }
             if (shouldStop()) {
                 return;
             }
-            SnapshotAssembler.SnapshotAssemblyResult assembly = snapshotAssembler.assembleWithDiagnostics(
-                    analyzed, serviceId, instanceId, applicationVersion(), runtimeArchitecture);
+            stageStartedAt = System.nanoTime();
+            SnapshotAssembler.SnapshotAssemblyResult assembly;
+            try {
+                assembly = snapshotAssembler.assembleWithDiagnostics(
+                        analyzed, serviceId, instanceId, applicationVersion(), runtimeArchitecture);
+            } finally {
+                assemblyNanos = System.nanoTime() - stageStartedAt;
+            }
             Snapshot assembled = assembly.snapshot();
             coverageDiagnostics = assembly.findingDiagnostics().stream()
                     .filter(this::isCoverageDiagnostic)
@@ -209,11 +250,16 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             addDiagnostics(recoverableDiagnostics, "Finding Rule", assembly.findingDiagnostics().stream()
                     .filter(diagnostic -> !isCoverageDiagnostic(diagnostic))
                     .toList());
-            if (Thread.currentThread().isInterrupted()) {
+            if (shouldStop()) {
                 return;
             }
             boolean complete = isComplete(collected, analyzed) && assembly.findingDiagnostics().isEmpty();
-            snapshotJsonCodec.encode(assembled);
+            stageStartedAt = System.nanoTime();
+            try {
+                snapshotJsonCodec.encode(assembled);
+            } finally {
+                validationEncodeNanos = System.nanoTime() - stageStartedAt;
+            }
             if (shouldStop()) {
                 return;
             }
@@ -229,24 +275,25 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 if (shouldStop()) {
                     return;
                 }
-                persisted = snapshotStore.saveWithDiagnostics(
-                        assembled, complete,
-                        (code, count) -> addDiagnostic(
-                                recoverableDiagnostics, "SnapshotSave", "snapshot-store", code, count));
+                stageStartedAt = System.nanoTime();
+                try {
+                    persisted = snapshotStore.saveWithDiagnostics(
+                            assembled, complete,
+                            (code, count) -> addDiagnostic(
+                                    recoverableDiagnostics, "SnapshotSave", "snapshot-store", code, count));
+                } finally {
+                    persistenceNanos = System.nanoTime() - stageStartedAt;
+                }
             }
             Optional<Snapshot> saved = persisted;
             if (!publishIfOpen(() -> {
                 persistenceSkipped.set(snapshotStore != null && saved.isEmpty());
                 saved.ifPresent(persistedSnapshot::set);
+                snapshotDiagnostics.set(groupSnapshotDiagnostics(recoverableDiagnostics));
                 persistenceComplete.set(true);
             })) {
                 return;
             }
-
-            if (collectorAdapters.isEmpty() || analysisAdapters.isEmpty()) {
-                addDiagnostic(recoverableDiagnostics, "구성", "Adapter", ErrorCode.INVALID_CONFIG, 1);
-            }
-            publishSnapshotDiagnostics(recoverableDiagnostics);
             if (shouldStop()) {
                 return;
             }
@@ -260,7 +307,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                     findingDiagnostics.set(findingEvaluationException.diagnostics());
                     addDiagnostics(recoverableDiagnostics, "Finding Rule", findingEvaluationException.diagnostics());
                 }
-                publishSnapshotDiagnostics(recoverableDiagnostics);
+                snapshotDiagnostics.set(groupSnapshotDiagnostics(recoverableDiagnostics));
                 setFailure(exception);
             })) {
                 return;
@@ -271,21 +318,83 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             logRecoverableDiagnostics(recoverableDiagnostics);
             logRuleCoverage(coverageDiagnostics);
             logTerminalFailure("분석", exception);
+        } finally {
+            logStageTiming(restoreNanos, collectionNanos, analysisNanos, runtimeArchitectureNanos,
+                    assemblyNanos, validationEncodeNanos, persistenceNanos,
+                    System.nanoTime() - totalStartedAt);
         }
+    }
+
+    private void logStageTiming(
+            long restoreNanos,
+            long collectionNanos,
+            long analysisNanos,
+            long runtimeArchitectureNanos,
+            long assemblyNanos,
+            long validationEncodeNanos,
+            long persistenceNanos,
+            long totalNanos) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug("[Map in Boot] 실행 단계 시간(ms) | restore=" + millis(restoreNanos)
+                + " | collection=" + millis(collectionNanos)
+                + " | analysis=" + millis(analysisNanos)
+                + " | runtimeArchitecture=" + millis(runtimeArchitectureNanos)
+                + " | snapshotAssembly=" + millis(assemblyNanos)
+                + " | validationEncode=" + millis(validationEncodeNanos)
+                + " | persistence=" + millis(persistenceNanos)
+                + " | total=" + millis(totalNanos)
+                + " | 중첩: snapshotAssembly 내부 Graph·Fingerprint·Finding 시간 별도 로그");
+    }
+
+    private long millis(long nanos) {
+        return Math.max(0L, nanos) / 1_000_000;
     }
 
     private boolean publishIfOpen(Runnable publication) {
+        boolean logInterruption;
         synchronized (stateLock) {
-            if (contextClosing.get() || Thread.currentThread().isInterrupted()) {
+            if (contextClosing.get()) {
                 return false;
             }
-            publication.run();
-            return true;
+            if (Thread.currentThread().isInterrupted()) {
+                failureCode.compareAndSet(null, ErrorCode.ADAPTER_FAILED);
+                logInterruption = interruptionRecorded.compareAndSet(false, true);
+            } else {
+                publication.run();
+                return true;
+            }
         }
+        if (logInterruption) {
+            logInterruptedExecution();
+        }
+        return false;
     }
 
     private boolean shouldStop() {
-        return contextClosing.get() || Thread.currentThread().isInterrupted();
+        if (contextClosing.get()) {
+            return true;
+        }
+        if (!Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        boolean recordInterruption = false;
+        synchronized (stateLock) {
+            if (!contextClosing.get()) {
+                failureCode.compareAndSet(null, ErrorCode.ADAPTER_FAILED);
+                recordInterruption = interruptionRecorded.compareAndSet(false, true);
+            }
+        }
+        if (recordInterruption) {
+            logInterruptedExecution();
+        }
+        return true;
+    }
+
+    private void logInterruptedExecution() {
+        log.warn("[Map in Boot] 분석 작업 중단 | 오류 " + ErrorCode.ADAPTER_FAILED.getCode()
+                + " | 결과: 현재 실행을 완료하지 못했습니다 | 조치: 작업 실행기와 종료 상태를 확인하세요.");
     }
 
     private void setFailure(RuntimeException exception) {
@@ -333,7 +442,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         }
     }
 
-    private void publishSnapshotDiagnostics(List<SafeDiagnostic> diagnostics) {
+    private List<AdapterDiagnostic> groupSnapshotDiagnostics(List<SafeDiagnostic> diagnostics) {
         Map<String, SafeDiagnostic> groups = new LinkedHashMap<>();
         for (SafeDiagnostic diagnostic : diagnostics) {
             if (!"snapshot-store".equals(diagnostic.target())) {
@@ -342,14 +451,12 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             groups.merge(diagnostic.errorCode().getCode(), diagnostic,
                     (first, next) -> first.withCount(first.count() + next.count()));
         }
-        synchronized (stateLock) {
-            snapshotDiagnostics.set(groups.values().stream()
-                    .map(diagnostic -> new AdapterDiagnostic(
-                            diagnostic.target(), diagnostic.errorCode(),
-                            diagnostic.errorCode().getDescription()
-                                    + (diagnostic.count() > 1 ? " (" + diagnostic.count() + "건)" : "")))
-                    .toList());
-        }
+        return groups.values().stream()
+                .map(diagnostic -> new AdapterDiagnostic(
+                        diagnostic.target(), diagnostic.errorCode(),
+                        diagnostic.errorCode().getDescription()
+                                + (diagnostic.count() > 1 ? " (" + diagnostic.count() + "건)" : "")))
+                .toList();
     }
 
     private void logRuleCoverage(List<AdapterDiagnostic> diagnostics) {
@@ -436,14 +543,20 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     }
 
     private void logWebAccessPath() {
-        if (!(applicationContext instanceof WebApplicationContext)) {
+        if (!(applicationContext instanceof WebApplicationContext webApplicationContext)) {
             return;
         }
         Environment environment = applicationContext.getEnvironment();
         if (!environment.getProperty("mapinboot.web.enabled", Boolean.class, true)) {
             return;
         }
-        String contextPath = safePath(environment.getProperty("server.servlet.context-path", ""));
+        jakarta.servlet.ServletContext servletContext = webApplicationContext.getServletContext();
+        String configuredContextPath = environment.getProperty("server.servlet.context-path", "");
+        String resolvedContextPath = servletContext == null ? null : servletContext.getContextPath();
+        if (resolvedContextPath == null || resolvedContextPath.isBlank()) {
+            resolvedContextPath = configuredContextPath;
+        }
+        String contextPath = safePath(resolvedContextPath);
         String servletPath = safePath(environment.getProperty("spring.mvc.servlet.path", ""));
         if (contextPath == null || servletPath == null) {
             return;
@@ -559,10 +672,9 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         if (collection == null || analysis == null) {
             return false;
         }
-        Set<String> activeCollectorIds = activeIds(collectorAdapters);
-        Set<String> activeAnalyzerIds = activeIds(analysisAdapters);
-        if (activeCollectorIds == null || activeAnalyzerIds == null
-                || activeCollectorIds.isEmpty()) {
+        Set<String> activeCollectorIds = new java.util.HashSet<>(collection.statusByAdapter().keySet());
+        Set<String> activeAnalyzerIds = new java.util.HashSet<>(analysis.statusByAdapter().keySet());
+        if (activeCollectorIds.isEmpty()) {
             return false;
         }
         if (!allReady(activeCollectorIds, collection.statusByAdapter())) {
@@ -585,33 +697,6 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         return collectedFactTypes.containsAll(requiredFactTypes)
                 && !hasIncompleteStatus(collection.statusByAdapter())
                 && !hasIncompleteStatus(analysis.statusByAdapter());
-    }
-
-    private Set<String> activeIds(List<?> adapters) {
-        Set<String> ids = new java.util.HashSet<>();
-        try {
-            for (Object adapter : adapters) {
-                boolean enabled;
-                String id;
-                if (adapter instanceof CollectorAdapter collectorAdapter) {
-                    enabled = collectorAdapter.enabled();
-                    id = collectorAdapter.id();
-                } else if (adapter instanceof AnalysisAdapter analysisAdapter) {
-                    enabled = analysisAdapter.enabled();
-                    id = analysisAdapter.id();
-                } else {
-                    return null;
-                }
-                if (enabled) {
-                    if (id == null || id.isBlank() || !ids.add(id)) {
-                        return null;
-                    }
-                }
-            }
-            return ids;
-        } catch (RuntimeException exception) {
-            return null;
-        }
     }
 
     private boolean allReady(Set<String> activeIds, java.util.Map<String, AnalysisStatus> statuses) {

@@ -1002,23 +1002,27 @@ class SecurityRuleEngineTest {
     }
 
     @Test
-    void diagnosesConflictingFindingIdsInsteadOfKeepingOneContent() {
+    void keepsIndependentFindingWhenConflictingIdsAreRejected() {
         Finding first = new Finding("collision", "TEST_RULE", "첫 번째", "첫 번째", Confidence.CONFIRMED,
                 List.of(), List.of(), List.of(), "첫 번째 근거");
         Finding second = new Finding("collision", "TEST_RULE", "두 번째", "두 번째", Confidence.LIKELY,
                 List.of(), List.of(), List.of(), "두 번째 근거");
+        Finding independent = new Finding("independent", "OTHER_RULE", "독립 결과", "독립 결과",
+                Confidence.CONFIRMED, List.of(), List.of(), List.of(), "독립 근거");
         SecurityRuleEngine engine = new SecurityRuleEngine(List.of(
                 rule("FIRST", 1, facts -> facts.<List<Finding>>get("findings").add(first)),
-                rule("SECOND", 2, facts -> facts.<List<Finding>>get("findings").add(second))));
+                rule("SECOND", 2, facts -> facts.<List<Finding>>get("findings").add(second)),
+                rule("INDEPENDENT", 3, facts -> facts.<List<Finding>>get("findings").add(independent))));
         AnalysisReport report = new AnalysisReport(
                 new CollectionReport(List.of(), List.of(), Map.of(), List.of()),
                 List.of(), List.of(), Map.of(), List.of());
 
         FindingEvaluation evaluation = engine.evaluateWithDiagnostics(report);
 
-        assertTrue(evaluation.findings().isEmpty());
+        assertEquals(List.of(independent), evaluation.findings());
         assertEquals(List.of("finding-engine"),
                 evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
     }
 
     private Rule rule(String name, int priority, Consumer<Facts> action) {

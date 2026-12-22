@@ -18,9 +18,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
 // 의존성 순서에 따라 수집을 실행하고 실패 상태를 Collector 단위로 격리 집계
 public class CollectionProvider {
+    private static final Log log = LogFactory.getLog(CollectionProvider.class);
 
     // 활성 상태와 선행 완료 여부를 확인하며 Fact·Evidence·진단을 누적
     public CollectionReport execute(CollectionContext context, Collection<CollectorAdapter> adapters) {
@@ -45,6 +48,7 @@ public class CollectionProvider {
                     activeIds.add(entry.getKey());
                 }
             } catch (Exception exception) {
+                logSafeTrace("Collector 활성 상태 확인", exception);
                 fail(entry.getKey(), ErrorCode.ADAPTER_FAILED, "활성 상태 확인 실패", statusByAdapter, diagnostics);
             }
         }
@@ -63,6 +67,7 @@ public class CollectionProvider {
                 try {
                     dependencies = adapter.dependsOn();
                 } catch (Exception exception) {
+                    logSafeTrace("Collector 의존성 확인", exception);
                     dependencies = null;
                 }
                 if (dependencies == null) {
@@ -156,8 +161,27 @@ public class CollectionProvider {
             diagnostics.addAll(result.diagnostics());
             statusByAdapter.put(adapterId, conflictedStatus(result.status(), hasConflict));
         } catch (Exception exception) {
+            logSafeTrace("Collector 실행", exception);
             fail(adapterId, ErrorCode.ADAPTER_FAILED, "Collector 실행 실패", statusByAdapter, diagnostics);
         }
+    }
+
+    private void logSafeTrace(String phase, Exception exception) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        StringBuilder trace = new StringBuilder("[Map in Boot] ").append(phase).append(" 안전 진단 상세 | 원인 ")
+                .append(exception.getClass().getSimpleName());
+        StackTraceElement[] frames = exception.getStackTrace();
+        int frameCount = Math.min(frames.length, 20);
+        for (int index = 0; index < frameCount; index++) {
+            StackTraceElement frame = frames[index];
+            trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
+        }
+        if (frames.length > frameCount) {
+            trace.append("\n  나머지 Stack Frame 생략");
+        }
+        log.debug(trace.toString());
     }
 
     // 실패 Adapter의 UNKNOWN 상태 및 Diagnostic 기록

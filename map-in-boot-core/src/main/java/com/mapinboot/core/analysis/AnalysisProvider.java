@@ -19,9 +19,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
 // 등록 순서에 따라 분석을 실행하고 실패 상태를 Adapter 단위로 격리 집계
 public class AnalysisProvider {
+    private static final Log log = LogFactory.getLog(AnalysisProvider.class);
 
     // 필수 Fact와 수집 상태를 확인한 뒤 각 Analyzer 결과를 기존 보고서에 합산
     public AnalysisReport execute(AnalysisContext context, Collection<AnalysisAdapter> adapters) {
@@ -75,6 +78,7 @@ public class AnalysisProvider {
                 }
                 analyze(context, adapter, adapterId, relations, evidence, statusByAdapter, diagnostics);
             } catch (Exception exception) {
+                logSafeTrace("Analyzer 구성 확인", exception);
                 fail(adapterId, ErrorCode.ADAPTER_FAILED, "Analyzer 실행 실패", statusByAdapter, diagnostics);
             }
         }
@@ -136,8 +140,27 @@ public class AnalysisProvider {
             diagnostics.addAll(result.diagnostics());
             statusByAdapter.put(adapterId, conflictedStatus(result.status(), hasConflict));
         } catch (Exception exception) {
+            logSafeTrace("Analyzer 실행", exception);
             fail(adapterId, ErrorCode.ADAPTER_FAILED, "Analyzer 실행 실패", statusByAdapter, diagnostics);
         }
+    }
+
+    private void logSafeTrace(String phase, Exception exception) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        StringBuilder trace = new StringBuilder("[Map in Boot] ").append(phase).append(" 안전 진단 상세 | 원인 ")
+                .append(exception.getClass().getSimpleName());
+        StackTraceElement[] frames = exception.getStackTrace();
+        int frameCount = Math.min(frames.length, 20);
+        for (int index = 0; index < frameCount; index++) {
+            StackTraceElement frame = frames[index];
+            trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
+        }
+        if (frames.length > frameCount) {
+            trace.append("\n  나머지 Stack Frame 생략");
+        }
+        log.debug(trace.toString());
     }
 
     // 실패 Analyzer의 UNKNOWN 상태 및 Diagnostic 기록
