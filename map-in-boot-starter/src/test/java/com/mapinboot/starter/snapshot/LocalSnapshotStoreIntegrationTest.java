@@ -27,6 +27,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.opentest4j.TestAbortedException;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -227,6 +228,29 @@ class LocalSnapshotStoreIntegrationTest {
                 () -> new LocalSnapshotStore(tempDirectory, 7, new SnapshotJsonCodec()).loadLatest("service"));
 
         assertEquals(ErrorCode.UNSUPPORTED_SCHEMA, exception.getErrorCode());
+    }
+
+    @Test
+    void refusesManagedSnapshotSymlinkWithoutReadingItsTarget() throws Exception {
+        Path outside = tempDirectory.resolve("outside.json");
+        String outsideContents = new SnapshotJsonCodec().encode(
+                snapshot(Instant.now(), AnalysisStatus.READY, "/outside"));
+        Files.writeString(outside, outsideContents);
+        Files.createDirectories(tempDirectory.resolve("snapshots"));
+        Path link = tempDirectory.resolve("snapshots")
+                .resolve("snapshot-11111111-1111-1111-1111-111111111111.json");
+        try {
+            Files.createSymbolicLink(link, outside);
+        } catch (UnsupportedOperationException | java.io.IOException | SecurityException exception) {
+            throw new TestAbortedException("현재 파일시스템에서 Symbolic Link 생성이 불가", exception);
+        }
+
+        MapInBootException exception = assertThrows(MapInBootException.class,
+                () -> new LocalSnapshotStore(tempDirectory.resolve("snapshots"), 7,
+                        new SnapshotJsonCodec()).loadLatest("service"));
+
+        assertEquals(ErrorCode.SNAPSHOT_READ_FAILED, exception.getErrorCode());
+        assertEquals(outsideContents, Files.readString(outside));
     }
 
     @Test

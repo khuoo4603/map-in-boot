@@ -17,10 +17,14 @@ def bootcompatOutput = providers.gradleProperty('bootcompatOutputDir')
 def sdkStarter = providers.gradleProperty('sdkStarter').map(Boolean::parseBoolean).getOrElse(false)
 def sdkSecurity = providers.gradleProperty('sdkSecurity').map(Boolean::parseBoolean).getOrElse(false)
 def hostSecurity = providers.gradleProperty('hostSecurity').map(Boolean::parseBoolean).getOrElse(false)
+def devtoolsFixture = providers.gradleProperty('devtoolsFixture').map(Boolean::parseBoolean).getOrElse(false)
 
 layout.buildDirectory.set(bootcompatOutput)
 if (hostSecurity) {
     sourceSets.main.java.srcDir('src/host-security/java')
+}
+if (devtoolsFixture) {
+    sourceSets.main.java.srcDir('src/devtools-support/java')
 }
 
 java {
@@ -67,6 +71,21 @@ dependencies {
     }
     if (hostSecurity) {
         implementation 'org.springframework.boot:spring-boot-starter-security'
+    }
+    if (devtoolsFixture) {
+        developmentOnly 'org.springframework.boot:spring-boot-devtools'
+    }
+}
+
+if (devtoolsFixture) {
+    ['one', 'two'].each { revision ->
+        tasks.register("compileDevtoolsRestart${revision.capitalize()}", JavaCompile) {
+            source = fileTree("src/devtools-restart/${revision}/java")
+            classpath = sourceSets.main.compileClasspath
+            destinationDirectory = layout.buildDirectory.dir('classes/java/main')
+            options.encoding = 'UTF-8'
+            options.release = 21
+        }
     }
 }
 

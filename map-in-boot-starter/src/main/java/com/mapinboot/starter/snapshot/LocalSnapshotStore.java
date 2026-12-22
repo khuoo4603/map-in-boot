@@ -119,8 +119,12 @@ public class LocalSnapshotStore {
 
         if (isComplete(snapshot) && latestComplete.isPresent()
                 && storageKey(latestComplete.get().snapshot()).equals(storageKey(snapshot))) {
-            Snapshot updated = withSnapshotId(snapshot, latestComplete.get().snapshot().snapshotId());
-            writeAtomically(latestComplete.get().path(), codec.encode(updated));
+            Snapshot previous = latestComplete.get().snapshot();
+            if (!snapshot.capturedAt().isAfter(previous.capturedAt())) {
+                return Optional.of(previous);
+            }
+            Snapshot updated = withSnapshotId(snapshot, previous.snapshotId());
+            writeAtomically(newTarget(), codec.encode(updated));
             cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
             return Optional.of(updated);
         }
@@ -128,8 +132,12 @@ public class LocalSnapshotStore {
         if (!isComplete(snapshot) && latestAny.isPresent()
                 && !isComplete(latestAny.get().snapshot())
                 && storageKey(latestAny.get().snapshot()).equals(storageKey(snapshot))) {
-            Snapshot updated = withSnapshotId(snapshot, latestAny.get().snapshot().snapshotId());
-            writeAtomically(latestAny.get().path(), codec.encode(updated));
+            Snapshot previous = latestAny.get().snapshot();
+            if (!snapshot.capturedAt().isAfter(previous.capturedAt())) {
+                return Optional.of(previous);
+            }
+            Snapshot updated = withSnapshotId(snapshot, previous.snapshotId());
+            writeAtomically(newTarget(), codec.encode(updated));
             cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
             return Optional.of(updated);
         }

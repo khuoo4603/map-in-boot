@@ -700,8 +700,7 @@ class Run:
 
     @staticmethod
     def analysis_log_count(log: str) -> int:
-        return sum(log.count(marker) for marker in (
-            "Map in Boot 분석이 완료되었습니다.", "Map in Boot 분석이 부분 상태로 완료되었습니다."))
+        return log.count("[Map in Boot] 분석 완료 |")
 
     @staticmethod
     def verify_external_servlet_topology(snapshot: dict) -> dict:

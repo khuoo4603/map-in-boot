@@ -12,6 +12,7 @@ import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
+import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Evidence;
@@ -39,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -65,6 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -190,6 +193,8 @@ class MapInBootBootstrapTest {
         ExecutorService hostExecutor = context.getBean("hostExecutor", ExecutorService.class);
         MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
         BlockingCollector collector = context.getBean(BlockingCollector.class);
+        ClassLoader hostClassLoader = hostExecutor.submit(
+                () -> Thread.currentThread().getContextClassLoader()).get(1, TimeUnit.SECONDS);
 
         try {
             context.publishEvent(readyEvent(context));
@@ -207,6 +212,8 @@ class MapInBootBootstrapTest {
             assertFalse(Files.exists(snapshots), "종료된 Context의 Snapshot 저장소가 생성되지 않아야 합니다.");
             assertFalse(hostExecutor.isShutdown());
             assertEquals("host-ready", hostExecutor.submit(() -> "host-ready").get(1, TimeUnit.SECONDS));
+            assertSame(hostClassLoader, hostExecutor.submit(
+                    () -> Thread.currentThread().getContextClassLoader()).get(1, TimeUnit.SECONDS));
         } finally {
             collector.release.countDown();
             if (context.isActive()) {
@@ -270,12 +277,71 @@ class MapInBootBootstrapTest {
 
             assertTrue(store.saveCompleted.await(2, TimeUnit.SECONDS));
             assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
-            assertNotNull(bootstrap.persistedSnapshot());
-            assertEquals(bootstrap.snapshot().snapshotId(), bootstrap.persistedSnapshot().snapshotId());
+            assertNull(bootstrap.persistedSnapshot(), "닫힌 Context는 늦은 저장 결과를 상태로 게시하지 않아야 합니다.");
+            assertEquals(bootstrap.snapshot().snapshotId(),
+                    store.loadLatest("close-during-save").orElseThrow().snapshotId());
             assertEquals(1, fileCount(snapshots));
         } finally {
             store.release.countDown();
             if (context.isActive()) context.close();
+        }
+    }
+
+    @Test
+    void olderContextSaveCannotReplaceNewerSameServiceSnapshot() throws Exception {
+        Path snapshots = tempDirectory.resolve("context-save-generation");
+        Map<String, Object> properties = Map.of(
+                "spring.application.name", "context-save-generation",
+                "mapinboot.snapshot.directory", snapshots.toString());
+        AnnotationConfigApplicationContext olderContext = context(
+                properties, BlockingSaveConfiguration.class, ReadyAdapterConfiguration.class);
+        BlockingSaveSnapshotStore blockingStore = olderContext.getBean(BlockingSaveSnapshotStore.class);
+        ExecutorService olderExecutor = olderContext.getBean("mapInBootExecutor", ExecutorService.class);
+        MapInBootBootstrap olderBootstrap = olderContext.getBean(MapInBootBootstrap.class);
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO)) {
+            try {
+                olderContext.publishEvent(readyEvent(olderContext));
+                assertTrue(blockingStore.saveStarted.await(2, TimeUnit.SECONDS));
+                Snapshot olderSnapshot = olderBootstrap.snapshot();
+                assertNotNull(olderSnapshot);
+
+                olderContext.close();
+                assertTrue(blockingStore.interrupted.await(1, TimeUnit.SECONDS));
+                assertFalse(olderExecutor.isTerminated());
+
+                try (AnnotationConfigApplicationContext newerContext = context(
+                        properties, ReadyAdapterConfiguration.class)) {
+                    MapInBootBootstrap newerBootstrap = newerContext.getBean(MapInBootBootstrap.class);
+                    newerContext.publishEvent(readyEvent(newerContext));
+                    await(() -> newerBootstrap.snapshot() != null
+                            && newerBootstrap.persistedSnapshot() != null
+                            && !"ANALYZING".equals(newerBootstrap.executionPhase()));
+                    Snapshot newerSnapshot = newerBootstrap.snapshot();
+                    assertEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
+                    assertEquals(olderSnapshot.runtimeArchitecture().architectureFingerprint(),
+                            newerSnapshot.runtimeArchitecture().architectureFingerprint());
+
+                    blockingStore.release.countDown();
+                    assertTrue(blockingStore.saveCompleted.await(2, TimeUnit.SECONDS));
+                    assertTrue(olderExecutor.awaitTermination(2, TimeUnit.SECONDS));
+
+                    Snapshot persisted = newerContext.getBean(LocalSnapshotStore.class)
+                            .loadLatest("context-save-generation").orElseThrow();
+                    assertEquals(newerSnapshot.instanceId(), persisted.instanceId());
+                    assertEquals(newerSnapshot.capturedAt(), persisted.capturedAt());
+                    MapInBootBootstrap.StatusView statusView = newerBootstrap.statusView();
+                    assertEquals("COMPLETED", statusView.executionPhase());
+                    assertEquals(newerSnapshot.snapshotId(), statusView.snapshot().snapshotId());
+                    assertEquals(newerSnapshot.snapshotId(), statusView.persistedSnapshot().snapshotId());
+                    assertNull(olderBootstrap.persistedSnapshot());
+                    assertEquals(1, logs.events().stream()
+                            .filter(event -> event.getFormattedMessage().contains("분석 완료"))
+                            .count(), "닫힌 Context의 늦은 작업은 완료 로그를 추가하지 않아야 합니다.");
+                }
+            } finally {
+                blockingStore.release.countDown();
+                if (olderContext.isActive()) olderContext.close();
+            }
         }
     }
 
@@ -504,6 +570,44 @@ class MapInBootBootstrapTest {
             } finally {
                 callers.shutdownNow();
             }
+        }
+    }
+
+    @Test
+    void foreignReadyEventDoesNotConsumeOwnedContextStart() {
+        try (AnnotationConfigApplicationContext context = context(Map.of(), AdapterConfiguration.class);
+             AnnotationConfigApplicationContext foreignContext = new AnnotationConfigApplicationContext()) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            TestCollector collector = context.getBean(TestCollector.class);
+            TestAnalyzer analyzer = context.getBean(TestAnalyzer.class);
+
+            context.publishEvent(readyEvent(foreignContext));
+            assertEquals("NOT_STARTED", bootstrap.executionPhase());
+            context.publishEvent(readyEvent(context));
+            context.publishEvent(readyEvent(context));
+            await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
+
+            assertNull(bootstrap.failure());
+            assertEquals(1, collector.calls());
+            assertEquals(1, analyzer.calls());
+        }
+    }
+
+    @Test
+    void rejectedReadyEventSubmissionBecomesTerminalWithoutRunningAdapters() {
+        Executor rejectingExecutor = command -> {
+            throw new RejectedExecutionException();
+        };
+        try (AnnotationConfigApplicationContext context = context(
+                Map.of(), rejectingExecutor, AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+            context.publishEvent(readyEvent(context));
+
+            assertEquals("FAILED", bootstrap.executionPhase());
+            assertEquals(ErrorCode.ADAPTER_FAILED.getCode(), bootstrap.failureCode());
+            assertEquals(0, context.getBean(TestCollector.class).calls());
+            assertEquals(0, context.getBean(TestAnalyzer.class).calls());
         }
     }
 
@@ -1266,6 +1370,8 @@ class MapInBootBootstrapTest {
 
         @Override
         public CollectionResult collect(CollectionContext context) {
+            Thread.currentThread().setContextClassLoader(
+                    new ClassLoader(Thread.currentThread().getContextClassLoader()) { });
             started.countDown();
             try {
                 release.await();
@@ -1511,15 +1617,18 @@ class MapInBootBootstrapTest {
         public java.util.Optional<com.mapinboot.core.snapshot.Snapshot> save(
                 com.mapinboot.core.snapshot.Snapshot snapshot, boolean complete) {
             saveStarted.countDown();
+            boolean wasInterrupted = false;
             while (true) {
                 try {
                     release.await();
                     break;
                 } catch (InterruptedException exception) {
+                    wasInterrupted = true;
                     interrupted.countDown();
                 }
             }
             try {
+                if (wasInterrupted) Thread.currentThread().interrupt();
                 return super.save(snapshot, complete);
             } finally {
                 saveCompleted.countDown();

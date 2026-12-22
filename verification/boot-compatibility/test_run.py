@@ -22,6 +22,14 @@ SPEC.loader.exec_module(run_module)
 
 
 class AnalysisStatusTests(unittest.TestCase):
+    def test_analysis_log_count_matches_current_sdk_completion_format(self) -> None:
+        log = """INFO [Map in Boot] 애플리케이션 구조 분석을 시작합니다.
+INFO [Map in Boot] 분석 완료 | READY | Node 3개 | Edge 2개 | Finding 0건 | 0.03초
+INFO [Map in Boot] 분석 완료 | PARTIAL | Node 2개 | Edge 1개 | Finding 0건 | 0.02초
+"""
+
+        self.assertEqual(2, run_module.Run.analysis_log_count(log))
+
     def test_read_analysis_status_rejects_only_unrelated_collector_statuses(self) -> None:
         payload = {
             "phase": "COMPLETED",
