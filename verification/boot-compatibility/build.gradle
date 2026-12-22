@@ -74,6 +74,42 @@ springBoot {
     mainClass = 'verification.bootcompatibility.CompatibilityApplication'
 }
 
+tasks.register('writeBootcompatDependencyReports') {
+    doLast {
+        def reportDirectory = file(providers.gradleProperty('bootcompatReportDir')
+                .getOrElse(layout.buildDirectory.dir('dependency-reports').get().asFile.absolutePath))
+        reportDirectory.mkdirs()
+        ['compileClasspath', 'runtimeClasspath', 'providedRuntime'].each { configurationName ->
+            def configuration = configurations.getByName(configurationName)
+            def resolution = configuration.incoming.resolutionResult
+            def requestMap = [:].withDefault { new TreeSet<String>() }
+            resolution.allComponents.each { component ->
+                component.dependencies.findAll { dependency ->
+                    dependency instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult
+                            && dependency.selected.id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                }.each { dependency ->
+                    def id = dependency.selected.id
+                    requestMap["${id.group}:${id.module}:${id.version}"] << dependency.requested.displayName
+                }
+            }
+            def dependencies = resolution.allComponents.findAll { component ->
+                component.id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+            }.collect { component ->
+                def id = component.id
+                def key = "${id.group}:${id.module}:${id.version}"
+                [group: id.group, artifact: id.module, version: id.version, scope: configurationName,
+                 requested: requestMap[key].toList().sort(),
+                 selectionReason: component.selectionReason.descriptions.collect { it.description }.unique().sort()]
+            }.sort { left, right ->
+                "${left.group}:${left.artifact}:${left.version}" <=> "${right.group}:${right.artifact}:${right.version}"
+            }
+            new File(reportDirectory, "${configurationName}.json").text =
+                    groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+                            configuration: configurationName, dependencies: dependencies])) + '\n'
+        }
+    }
+}
+
 tasks.named('bootWar') {
     archiveBaseName = 'boot-compatibility-consumer'
     archiveVersion = ''

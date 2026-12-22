@@ -60,7 +60,7 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                 if (!beanFactory.containsSingleton(name)) continue;
                 Object bean = beanFactory.getSingleton(name);
                 if (bean instanceof RequestMappingHandlerMapping mapping && seen.put(mapping, Boolean.TRUE) == null) {
-                    mappings.put(MvcContextInventory.mappingName(applicationContext, owner, name), mapping);
+                    mappings.put(MvcContextInventory.mappingName(inventory, applicationContext, owner, name), mapping);
                 }
             }
         }

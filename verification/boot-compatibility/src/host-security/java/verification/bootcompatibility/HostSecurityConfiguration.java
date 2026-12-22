@@ -18,14 +18,17 @@ public class HostSecurityConfiguration {
         return new InMemoryUserDetailsManager(User.withUsername(username)
                 .password("{noop}" + password)
                 .roles("HOST_USER", "MAP_IN_BOOT_ADMIN")
-                .build());
+                .build(), User.withUsername("host-readonly")
+                        .password("{noop}fixture-readonly-password")
+                        .roles("HOST_USER")
+                        .build());
     }
 
     @Bean
     SecurityFilterChain hostSecurityFilterChain(
             HttpSecurity http,
-            @Value("${mapinboot.web.auth-mode:HOST}") String authMode,
-            @Value("${mapinboot.web.required-role:MAP_IN_BOOT_ADMIN}") String requiredRole) throws Exception {
+            @Value("${fixture.host-security.auth-mode:HOST}") String authMode,
+            @Value("${fixture.host-security.required-role:MAP_IN_BOOT_ADMIN}") String requiredRole) throws Exception {
         http.authorizeHttpRequests(authorize -> {
             authorize.requestMatchers("/host/secure").hasRole("HOST_USER");
             if ("HOST".equalsIgnoreCase(authMode)) {

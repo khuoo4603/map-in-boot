@@ -53,16 +53,16 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         List<RuntimeCoverage> coverage = new ArrayList<>();
         List<RuntimeEvidence> evidence = new ArrayList<>();
         List<Fact> facts = collectionReport == null ? List.of() : collectionReport.facts();
-        List<OwnedBean<RequestMappingHandlerMapping>> mappings = singletonBeans(RequestMappingHandlerMapping.class, inventory.contexts());
-        List<OwnedBean<RequestMappingHandlerAdapter>> adapters = singletonBeans(RequestMappingHandlerAdapter.class, inventory.contexts());
-        List<OwnedBean<MappedInterceptor>> interceptors = singletonBeans(MappedInterceptor.class, inventory.contexts());
+        List<OwnedBean<RequestMappingHandlerMapping>> mappings = singletonBeans(RequestMappingHandlerMapping.class, inventory);
+        List<OwnedBean<RequestMappingHandlerAdapter>> adapters = singletonBeans(RequestMappingHandlerAdapter.class, inventory);
+        List<OwnedBean<MappedInterceptor>> interceptors = singletonBeans(MappedInterceptor.class, inventory);
         // 이미 생성된 MVC Singleton만 조회해 수집 중 Host Bean 초기화를 유발하지 않음
         boolean partial = !inventory.complete();
 
         for (OwnedBean<RequestMappingHandlerMapping> entry : mappings) {
             try {
                 RequestMappingHandlerMapping mapping = entry.bean();
-                String contextId = RuntimeData.contextScope(entry.owner());
+                String contextId = MvcContextInventory.contextScope(inventory, entry.owner());
                 String mappingName = entry.mappingName();
                 String beanName = beanName(mappingName);
                 String applicationId = applicationContextId(serviceId, contextId, entry.owner());
@@ -102,7 +102,7 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         for (OwnedBean<RequestMappingHandlerAdapter> entry : adapters) {
             try {
                 RequestMappingHandlerAdapter adapter = entry.bean();
-                String contextId = RuntimeData.contextScope(entry.owner());
+                String contextId = MvcContextInventory.contextScope(inventory, entry.owner());
                 String beanName = beanName(entry.key());
                 String applicationId = applicationContextId(serviceId, contextId, entry.owner());
                 String adapterId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_ADAPTER", contextId, entry.key(), adapter.getClass().getName());
@@ -143,7 +143,7 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         for (OwnedBean<MappedInterceptor> entry : interceptors) {
             try {
                 MappedInterceptor interceptor = entry.bean();
-                String contextId = RuntimeData.contextScope(entry.owner());
+                String contextId = MvcContextInventory.contextScope(inventory, entry.owner());
                 String beanName = beanName(entry.key());
                 String applicationId = applicationContextId(serviceId, contextId, entry.owner());
                 Object interceptorObject = interceptor.getInterceptor();
@@ -170,7 +170,7 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         }
 
         for (ApplicationContext context : inventory.contexts()) {
-            String contextId = RuntimeData.contextScope(context);
+            String contextId = MvcContextInventory.contextScope(inventory, context);
             boolean hasMappings = mappings.stream().anyMatch(bean -> bean.owner() == context);
             boolean hasAdapters = adapters.stream().anyMatch(bean -> bean.owner() == context);
             CoverageState state = !hasMappings && !hasAdapters
@@ -183,18 +183,19 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         return new RuntimeArchitectureContribution(null, components, relationships, coverage, evidence);
     }
 
-    private <T> List<OwnedBean<T>> singletonBeans(Class<T> type, List<ApplicationContext> contexts) {
+    private <T> List<OwnedBean<T>> singletonBeans(Class<T> type, MvcContextInventory.Inventory inventory) {
         Map<String, OwnedBean<T>> result = new TreeMap<>();
         IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
-        for (ApplicationContext context : contexts) {
+        for (ApplicationContext context : inventory.contexts()) {
             if (!(context instanceof ConfigurableApplicationContext configurable)) continue;
             ConfigurableListableBeanFactory beanFactory = configurable.getBeanFactory();
             for (String name : beanFactory.getBeanNamesForType(type, false, false)) {
                 if (!beanFactory.containsSingleton(name)) continue;
                 Object bean = beanFactory.getSingleton(name);
                 if (type.isInstance(bean) && seen.put(bean, Boolean.TRUE) == null) {
-                    String key = RuntimeData.contextScope(context) + ":" + name;
-                    String mappingName = MvcContextInventory.mappingName(applicationContext, context, name);
+                    String contextScope = MvcContextInventory.contextScope(inventory, context);
+                    String key = contextScope + ":" + name;
+                    String mappingName = MvcContextInventory.mappingName(inventory, applicationContext, context, name);
                     result.put(key, new OwnedBean<>(context, name, type.cast(bean), key, mappingName));
                 }
             }

@@ -113,7 +113,7 @@ Security 분석이 필요하지 않으면 주석으로 표시한 두 의존성�
 | 설정 | 기본값 | 의미 |
 | --- | --- | --- |
 | `mapinboot.enabled` | `true` | SDK 분석과 WEB의 전체 상위 스위치 |
-| `mapinboot.web.enabled` | `false` | SDK WEB 노출 여부 |
+| `mapinboot.web.enabled` | `true` | SDK WEB 활성화 여부 |
 | `mapinboot.web.auth-mode` | 생략 시 `HOST` | 호스트 인증, SDK 비밀번호 인증, 인증 없음 중 선택 |
 | `mapinboot.web.required-role` | `MAP_IN_BOOT_ADMIN` | `HOST` 모드에서 요구하는 호스트 역할 |
 | `mapinboot.web.anonymous-preview` | `false` | 레거시 익명 Preview 호환 설정 |
@@ -121,6 +121,8 @@ Security 분석이 필요하지 않으면 주석으로 표시한 두 의존성�
 | `mapinboot.web.login.session-timeout` | `30m` | SDK 로그인 세션 유효 시간, 양수 |
 | `mapinboot.snapshot.directory` | `0.1.0`: `./mapinboot-data/snapshots`; `0.1.1` 이후: 미설정 시 실행 위치에서 결정 | Snapshot 저장 경로. 상대 경로는 실행 위치 기준 |
 | `mapinboot.snapshot.retention-days` | `7` | Snapshot 보관 기간, 1~90일 |
+
+`mapinboot.enabled`의 기본값이 `true`인 상태에서 `mapinboot.web.enabled`를 생략하면 SDK WEB이 자동 활성화됩니다. 기본 인증 모드는 `HOST`이므로 자동 활성화가 무인증 데이터 공개를 뜻하지 않습니다. 보호 경로는 호스트 Principal과 `MAP_IN_BOOT_ADMIN` 역할을 확인합니다. `mapinboot.web.enabled=false`를 명시하면 WEB만 비활성화되고 SDK 분석은 계속됩니다.
 
 SDK를 분석에 사용하고 호스트 역할로 보호하는 기본 예제입니다. 호스트 포트와 `server.servlet.context-path`를 사용한다면 그 값을 포함한 URL로 접속합니다.
 

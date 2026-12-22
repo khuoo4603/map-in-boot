@@ -8,7 +8,7 @@
 
 ```bash
 python verification/boot-compatibility/run.py --scenario preflight --run-id bootcompat-local-20261222-01
-python verification/boot-compatibility/run.py --mode baseline --scenario build --tool all --run-id bootcompat-local-20261222-01
+python verification/boot-compatibility/run.py --mode strict --scenario build --tool all --run-id bootcompat-local-20261222-01
 python verification/boot-compatibility/run.py --mode strict --scenario build --tool all --run-id bootcompat-local-20261222-01 --skip-publish
 python verification/boot-compatibility/run.py --mode strict --scenario dependencies --run-id bootcompat-local-20261222-01 --skip-publish
 python verification/boot-compatibility/run.py --mode strict --scenario runtime --run-id bootcompat-local-20261222-01
@@ -18,6 +18,10 @@ python verification/boot-compatibility/run.py --scenario cleanup --run-id bootco
 Windows Git Bash에서는 Docker가 `/workspace` 같은 컨테이너 경로를 Windows 경로로 바꾸지 않도록 `export MSYS_NO_PATHCONV=1`을 먼저 설정한 뒤 같은 Python 명령을 사용한다. Python 3, Docker Desktop의 Linux 컨테이너, Java 21, Git Bash와 네트워크 연결이 필요하다. Linux에서는 `python3`로 실행할 수 있다. fixture의 Gradle 빌드는 저장소의 Gradle Wrapper 8.14를 사용하고 별도 Gradle 사용자 캐시를 둔다. Maven 3.10.3은 고정 digest의 Java 21 컨테이너에서 실행한다.
 
 `--variant`를 반복 지정하면 필요한 조합만 빌드할 수 있다. 유효한 값은 `control`, `host-security`, `starter`, `starter-host-security`, `security`, `security-host-security`이다. 기본 실행은 여섯 조합을 Maven·Gradle 양쪽에서 빌드한다. 모든 테스트 출력, WAR, 의존성 격리 캐시, Snapshot은 무시 대상 `build/boot-compatibility/runs/<run-id>/` 아래에 둔다.
+
+`--mode baseline`은 기존 호출 호환을 위한 별칭이며 `strict`와 같은 필수 검증을 수행한다. 일반 실행은 `strict`를 사용한다.
+
+Starter 의존성만 추가해도 분석과 WEB Controller가 자동 등록된다. `mapinboot.web.enabled=false`를 명시하면 WEB을 끌 수 있고, 기본 인증 방식은 `HOST`, 기본 역할은 `MAP_IN_BOOT_ADMIN`이다. WEB 등록은 외부 네트워크 공개나 익명 접근 허용을 뜻하지 않으며, HOST 방식의 실제 접근에는 Host Security가 해당 역할을 승인해야 한다.
 
 ## 검증 환경
 
@@ -45,7 +49,7 @@ SDK는 기존 `publishAllPublicationsToBuildLocalRepository` task와 `releaseVer
 
 plain WAR와 실행 WAR의 WEB-INF 라이브러리 구성을 확인한다. Java class major 65, 외부 WAR의 Tomcat/Servlet API 부재, 실행 WAR의 `WEB-INF/lib-provided`, JSP 리소스를 검사한다. `runtime` 시나리오는 Java 21 실행 컨테이너와 Tomcat 11에서 REST/JSP 표식, Host Security 인증, 현재 분석 상태 및 이전 실행에서 복원한 Snapshot을 확인한다. 같은 외부 Tomcat JVM에서 SDK WAR를 undeploy/redeploy하고 JVM 시작 식별자, 분석 Instance ID, 종료 thread dump와 Tomcat 로그도 기록한다. `cleanup`은 기록된 실행 Label이 다시 일치하는 컨테이너·네트워크·Maven 캐시만 제거하고 이미지는 보존한다.
 
-`dependencies` 시나리오는 여섯 조합의 Maven effective POM·dependency tree와 Gradle compile/runtime/provided 그래프를 저장한다. 주요 라이브러리의 `dependencyInsight` 선택 이유도 개별 로그에 남긴다. Java21 Host Security 호출 지점의 SDK Fact와 Evidence 연결은 `runtime` 시나리오에서 확인한다.
+`dependencies` 시나리오는 여섯 조합의 Maven effective POM·dependency tree와 Gradle compile/runtime/provided 그래프를 저장하고, 각 도구의 대조군과 비교해 Host 좌표·버전·scope 보존 및 허용 SDK 의존성 추가를 검사한다. 주요 라이브러리의 `dependencyInsight` 선택 이유도 개별 로그에 남긴다. Java21 Host Security 호출 지점의 SDK Fact와 Evidence 연결은 `runtime` 시나리오에서 확인한다.
 
 ## 결과와 정리
 

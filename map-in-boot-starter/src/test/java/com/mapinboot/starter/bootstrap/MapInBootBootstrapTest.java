@@ -23,6 +23,7 @@ import com.mapinboot.core.finding.Finding;
 import com.mapinboot.starter.autoconfigure.MapInBootAutoConfiguration;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.snapshot.LocalSnapshotStore;
+import com.mapinboot.starter.snapshot.SnapshotJsonCodec;
 import java.time.Duration;
 import java.time.Instant;
 import java.nio.file.Files;
@@ -47,6 +48,7 @@ import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.MapPropertySource;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -69,7 +71,22 @@ class MapInBootBootstrapTest {
             assertFalse(context.containsBean("mapInBootBootstrap"));
             assertFalse(context.containsBean("mapInBootExecutor"));
             assertFalse(context.containsBean("localSnapshotStore"));
-            assertNotNull(context.getBean(MapInBootProperties.class));
+            MapInBootProperties properties = context.getBean(MapInBootProperties.class);
+            assertTrue(properties.getWeb().isEnabled());
+            assertTrue(context.getBeansOfType(
+                    com.mapinboot.starter.web.api.StatusController.class).isEmpty());
+        }
+    }
+
+    @Test
+    void explicitSdkDisableWinsWhenWebIsExplicitlyEnabled() {
+        try (AnnotationConfigApplicationContext context = context(Map.of(
+                "mapinboot.enabled", "false", "mapinboot.web.enabled", "true"))) {
+            assertTrue(context.getBean(MapInBootProperties.class).getWeb().isEnabled());
+            assertFalse(context.containsBean("mapInBootBootstrap"));
+            assertFalse(context.containsBean("mapInBootExecutor"));
+            assertTrue(context.getBeansOfType(
+                    com.mapinboot.starter.web.api.StatusController.class).isEmpty());
         }
     }
 
@@ -99,7 +116,7 @@ class MapInBootBootstrapTest {
              AnnotationConfigApplicationContext minimumContext = contextWithoutTempDirectory(Map.of("mapinboot.snapshot.retention-days", "1"));
              AnnotationConfigApplicationContext maximumContext = contextWithoutTempDirectory(Map.of("mapinboot.snapshot.retention-days", "90"))) {
             assertTrue(defaultContext.getBean(MapInBootProperties.class).isEnabled());
-            assertFalse(defaultContext.getBean(MapInBootProperties.class).getWeb().isEnabled());
+            assertTrue(defaultContext.getBean(MapInBootProperties.class).getWeb().isEnabled());
             assertEquals("MAP_IN_BOOT_ADMIN", defaultContext.getBean(MapInBootProperties.class).getWeb().getRequiredRole());
             assertEquals("./mapinboot-data/snapshots",
                     defaultContext.getBean(MapInBootProperties.class).getSnapshot().getDirectory());
@@ -184,6 +201,144 @@ class MapInBootBootstrapTest {
                 context.close();
             }
             hostExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void closeImmediatelyBeforeSnapshotSavePreventsLatePublication() throws Exception {
+        Path snapshots = tempDirectory.resolve("close-before-save");
+        AnnotationConfigApplicationContext context = context(Map.of(
+                "spring.application.name", "close-before-save",
+                "mapinboot.snapshot.directory", snapshots.toString()), PausingCodecConfiguration.class,
+                ReadyAdapterConfiguration.class);
+        PausingSnapshotJsonCodec codec = context.getBean(PausingSnapshotJsonCodec.class);
+        ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(codec.entered.await(2, TimeUnit.SECONDS));
+            context.close();
+            assertTrue(codec.interrupted.await(1, TimeUnit.SECONDS));
+            codec.release.countDown();
+
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+            assertNull(bootstrap.snapshot());
+            assertFalse(Files.exists(snapshots));
+        } finally {
+            codec.release.countDown();
+            if (context.isActive()) context.close();
+        }
+    }
+
+    @Test
+    void closeDuringAtomicSnapshotSaveFinishesTheStartedWrite() throws Exception {
+        Path snapshots = tempDirectory.resolve("close-during-save");
+        AnnotationConfigApplicationContext context = context(Map.of(
+                "spring.application.name", "close-during-save",
+                "mapinboot.snapshot.directory", snapshots.toString()), BlockingSaveConfiguration.class,
+                ReadyAdapterConfiguration.class);
+        BlockingSaveSnapshotStore store = context.getBean(BlockingSaveSnapshotStore.class);
+        ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(store.saveStarted.await(2, TimeUnit.SECONDS));
+            assertNotNull(bootstrap.snapshot());
+            assertNull(bootstrap.persistedSnapshot());
+
+            long closeStarted = System.nanoTime();
+            context.close();
+            long closeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - closeStarted);
+            assertTrue(closeMillis < 3_000, "close took " + closeMillis + " ms");
+            assertTrue(store.interrupted.await(1, TimeUnit.SECONDS));
+            assertFalse(executor.isTerminated());
+            store.release.countDown();
+
+            assertTrue(store.saveCompleted.await(2, TimeUnit.SECONDS));
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+            assertNotNull(bootstrap.persistedSnapshot());
+            assertEquals(bootstrap.snapshot().snapshotId(), bootstrap.persistedSnapshot().snapshotId());
+            assertEquals(1, fileCount(snapshots));
+        } finally {
+            store.release.countDown();
+            if (context.isActive()) context.close();
+        }
+    }
+
+    @Test
+    void nonCooperativeCollectorCannotPublishAfterBoundedContextClose() throws Exception {
+        Path snapshots = tempDirectory.resolve("non-cooperative-close");
+        AnnotationConfigApplicationContext context = context(Map.of(
+                "spring.application.name", "non-cooperative-close",
+                "mapinboot.snapshot.directory", snapshots.toString()), NonCooperativeCollectorConfiguration.class);
+        NonCooperativeCollector collector = context.getBean(NonCooperativeCollector.class);
+        ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(collector.started.await(2, TimeUnit.SECONDS));
+
+            long start = System.nanoTime();
+            context.close();
+            long closeMillis = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+            assertTrue(closeMillis < 2_500, "non-cooperative task close took " + closeMillis + " ms");
+            assertTrue(collector.interrupted.await(1, TimeUnit.SECONDS));
+            assertFalse(executor.isTerminated());
+            collector.release.countDown();
+
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+            assertNull(bootstrap.collectionReport());
+            assertNull(bootstrap.analysisReport());
+            assertNull(bootstrap.snapshot());
+            assertNull(bootstrap.persistedSnapshot());
+            assertNull(bootstrap.failure());
+            assertFalse(Files.exists(snapshots));
+        } finally {
+            collector.release.countDown();
+            if (context.isActive()) context.close();
+        }
+    }
+
+    @Test
+    void executorShutdownFromWorkerAvoidsSelfWait() throws Exception {
+        try (AnnotationConfigApplicationContext context = context(Map.of())) {
+            ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+            var shutdown = executor.submit(executor::shutdown);
+
+            shutdown.get(1, TimeUnit.SECONDS);
+
+            assertTrue(executor.awaitTermination(1, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void executorShutdownRestoresInterruptedCallerStatus() throws Exception {
+        AnnotationConfigApplicationContext context = context(Map.of(), BlockingAnalysisConfiguration.class);
+        ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+        BlockingCollector collector = context.getBean(BlockingCollector.class);
+        AtomicReference<Boolean> callerInterrupted = new AtomicReference<>(false);
+
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(collector.started.await(2, TimeUnit.SECONDS));
+            Thread caller = new Thread(() -> {
+                Thread.currentThread().interrupt();
+                executor.shutdown();
+                callerInterrupted.set(Thread.currentThread().isInterrupted());
+            }, "map-in-boot-interrupted-shutdown-test");
+            caller.start();
+            caller.join(1000);
+
+            assertFalse(caller.isAlive());
+            assertTrue(callerInterrupted.get());
+            assertTrue(collector.interrupted.await(1, TimeUnit.SECONDS));
+        } finally {
+            collector.release.countDown();
+            if (context.isActive()) context.close();
         }
     }
 
@@ -748,6 +903,42 @@ class MapInBootBootstrapTest {
     }
 
     @Configuration(proxyBeanMethods = false)
+    static class NonCooperativeCollectorConfiguration {
+        @Bean
+        NonCooperativeCollector nonCooperativeCollector() {
+            return new NonCooperativeCollector();
+        }
+
+        @Bean
+        ReadyAnalyzer readyAnalyzer() {
+            return new ReadyAnalyzer();
+        }
+    }
+
+    static class NonCooperativeCollector extends AbstractCollectorAdapter {
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final CountDownLatch interrupted = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        NonCooperativeCollector() {
+            super("non-cooperative-collector", "종료 인터럽트 무시 검증용 수집기", Set.of());
+        }
+
+        @Override
+        public CollectionResult collect(CollectionContext context) {
+            started.countDown();
+            while (release.getCount() > 0) {
+                try {
+                    release.await();
+                } catch (InterruptedException exception) {
+                    interrupted.countDown();
+                }
+            }
+            return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.READY, List.of());
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
     static class MissingStructureConfiguration {
         @Bean
         MissingStructureCollector missingStructureCollector() {
@@ -838,6 +1029,78 @@ class MapInBootBootstrapTest {
                 Thread.currentThread().interrupt();
             }
             return java.util.Optional.empty();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class PausingCodecConfiguration {
+        @Bean
+        @Primary
+        PausingSnapshotJsonCodec pausingSnapshotJsonCodec() {
+            return new PausingSnapshotJsonCodec();
+        }
+    }
+
+    static class PausingSnapshotJsonCodec extends SnapshotJsonCodec {
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch interrupted = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public String encode(com.mapinboot.core.snapshot.Snapshot snapshot) {
+            entered.countDown();
+            boolean wasInterrupted = false;
+            while (true) {
+                try {
+                    release.await();
+                    break;
+                } catch (InterruptedException exception) {
+                    wasInterrupted = true;
+                    interrupted.countDown();
+                }
+            }
+            if (wasInterrupted) Thread.currentThread().interrupt();
+            return super.encode(snapshot);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class BlockingSaveConfiguration {
+        @Bean
+        BlockingSaveSnapshotStore blockingSaveSnapshotStore(
+                MapInBootProperties properties, SnapshotJsonCodec codec) {
+            return new BlockingSaveSnapshotStore(
+                    Path.of(properties.getSnapshot().getDirectory()), properties.getSnapshot().getRetentionDays(), codec);
+        }
+    }
+
+    static class BlockingSaveSnapshotStore extends LocalSnapshotStore {
+        private final CountDownLatch saveStarted = new CountDownLatch(1);
+        private final CountDownLatch interrupted = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final CountDownLatch saveCompleted = new CountDownLatch(1);
+
+        BlockingSaveSnapshotStore(Path directory, int retentionDays, SnapshotJsonCodec codec) {
+            super(directory, retentionDays, codec);
+        }
+
+        @Override
+        public java.util.Optional<com.mapinboot.core.snapshot.Snapshot> save(
+                com.mapinboot.core.snapshot.Snapshot snapshot, boolean complete) {
+            saveStarted.countDown();
+            while (true) {
+                try {
+                    release.await();
+                    break;
+                } catch (InterruptedException exception) {
+                    interrupted.countDown();
+                }
+            }
+            try {
+                return super.save(snapshot, complete);
+            } finally {
+                saveCompleted.countDown();
+            }
         }
     }
 

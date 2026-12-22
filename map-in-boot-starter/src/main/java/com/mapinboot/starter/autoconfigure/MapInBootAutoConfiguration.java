@@ -194,7 +194,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         SnapshotController snapshotController(
                 MapInBootBootstrap bootstrap, MapInBootProperties properties, Environment environment) {
             return new SnapshotController(bootstrap, properties, environment);
@@ -203,7 +203,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         StatusController statusController(
                 MapInBootBootstrap bootstrap, MapInBootProperties properties, Environment environment) {
             return new StatusController(bootstrap, properties, environment);
@@ -212,7 +212,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         MapInBootUiController mapInBootUiController(MapInBootProperties properties) {
             return new MapInBootUiController(properties);
         }
@@ -220,7 +220,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         LoginController loginController(
                 MapInBootProperties properties, ObjectProvider<SdkLoginService> loginServiceProvider) {
             return new LoginController(properties, loginServiceProvider);
@@ -229,7 +229,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         @ConditionalOnProperty(prefix = "mapinboot.web", name = "auth-mode", havingValue = "PASSWORD")
         LoginAttemptLimiter loginAttemptLimiter() {
             return new LoginAttemptLimiter();
@@ -238,7 +238,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         @ConditionalOnProperty(prefix = "mapinboot.web", name = "auth-mode", havingValue = "PASSWORD")
         SdkLoginService sdkLoginService(
                 MapInBootProperties properties, LoginAttemptLimiter attemptLimiter) {
@@ -249,7 +249,7 @@ public class MapInBootAutoConfiguration {
         @Profile("develop")
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         DevelopmentDiagnosticController developmentDiagnosticController(MapInBootBootstrap bootstrap) {
             return new DevelopmentDiagnosticController(bootstrap);
         }

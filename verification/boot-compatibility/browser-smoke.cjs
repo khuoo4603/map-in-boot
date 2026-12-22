@@ -106,6 +106,7 @@ async function verifyTarget(browser, target) {
   assert.ok(api.analysis.body.currentInstanceId, `${target.name}: current analysis instance`);
   assert.equal(api.snapshot.status, 200, `${target.name}: snapshot API`);
   assert.ok(api.snapshot.body.instanceId, `${target.name}: snapshot instance`);
+  await page.waitForFunction(() => window.MapInBootUi?.state?.status?.currentInstanceId);
   const appInstanceId = await page.evaluate(() => window.MapInBootUi.state.status.currentInstanceId);
   assert.equal(api.analysis.body.currentInstanceId, appInstanceId, `${target.name}: read-only API instance stability`);
 
