@@ -21,8 +21,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -177,9 +182,36 @@ class LocalSnapshotStoreIntegrationTest {
         assertNotNull(newestFile);
         Files.writeString(newestFile, "{broken-json");
 
-        Snapshot restored = store.loadLatest("service").orElseThrow();
+        Logger logger = (Logger) LoggerFactory.getLogger(LocalSnapshotStore.class);
+        Level previousLevel = logger.getLevel();
+        boolean previousAdditive = logger.isAdditive();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        try {
+            appender.setContext(logger.getLoggerContext());
+            appender.start();
+            logger.addAppender(appender);
+            logger.setLevel(Level.WARN);
+            logger.setAdditive(false);
 
-        assertEquals(older.snapshotId(), restored.snapshotId());
+            Map<ErrorCode, Integer> diagnostics = new java.util.HashMap<>();
+            Snapshot restored = store.loadLatestWithDiagnostics("service",
+                    (code, count) -> diagnostics.merge(code, count, Integer::sum)).orElseThrow();
+
+            assertEquals(older.snapshotId(), restored.snapshotId());
+            assertEquals(Map.of(ErrorCode.INVALID_SNAPSHOT, 1), diagnostics);
+            assertTrue(appender.list.isEmpty());
+
+            assertEquals(older.snapshotId(), store.loadLatest("service").orElseThrow().snapshotId());
+            assertEquals(1, appender.list.size());
+            assertTrue(appender.list.get(0).getFormattedMessage().contains(ErrorCode.INVALID_SNAPSHOT.getCode()));
+            assertTrue(appender.list.get(0).getFormattedMessage().startsWith("[Map in Boot]"));
+            assertFalse(appender.list.get(0).getFormattedMessage().contains(newestFile.toString()));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+            logger.setLevel(previousLevel);
+            logger.setAdditive(previousAdditive);
+        }
     }
 
     @Test

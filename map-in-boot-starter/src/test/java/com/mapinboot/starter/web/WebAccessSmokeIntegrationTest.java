@@ -110,18 +110,30 @@ class WebAccessSmokeIntegrationTest {
                 AccessHost.class,
                 Map.of("mapinboot.web.enabled", "true", "mapinboot.snapshot.directory", directory.toString()))) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
-            await(() -> bootstrap.failureCode() != null || bootstrap.snapshot() != null);
+            await(() -> "MIB-008".equals(bootstrap.failureCode()));
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
 
             mvc.perform(get("/mapinboot/api/status"))
                     .andExpect(status().isUnauthorized());
             mvc.perform(get("/mapinboot/api/status").with(principal(false)))
                     .andExpect(status().isForbidden());
-            mvc.perform(get("/mapinboot/api/status").with(principal(true)))
+            var statusResult = mvc.perform(get("/mapinboot/api/status").with(principal(true)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.phase").exists())
                     .andExpect(jsonPath("$.persistedSnapshotPresent").value(false))
-                    .andExpect(jsonPath("$.errorCode").value("MIB-007"));
+                    .andExpect(jsonPath("$.errorCode").value("MIB-008"))
+                    .andReturn();
+            JsonNode statusBody = JsonMapper.builder().build()
+                    .readTree(statusResult.getResponse().getContentAsString());
+            boolean hasSafeRestoreDiagnostic = false;
+            for (JsonNode diagnostic : statusBody.path("diagnostics")) {
+                if ("snapshot-store".equals(diagnostic.path("adapterId").asText())
+                        && "MIB-007".equals(diagnostic.path("errorCode").asText())) {
+                    hasSafeRestoreDiagnostic = true;
+                }
+            }
+            assertTrue(hasSafeRestoreDiagnostic);
+            assertFalse(statusBody.toString().contains(directory.toString()));
             mvc.perform(get("/mapinboot/"))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))

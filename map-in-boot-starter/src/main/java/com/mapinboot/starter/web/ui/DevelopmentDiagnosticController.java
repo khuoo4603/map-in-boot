@@ -116,7 +116,7 @@ public final class DevelopmentDiagnosticController {
                     analysis == null ? List.of() : analysis.relations(),
                     evidence,
                     current == null ? Map.of() : current.evidenceDisplayCodes(),
-                    diagnostics(collection, analysis, bootstrap.findingDiagnostics()),
+                    diagnostics(collection, analysis, bootstrap.findingDiagnostics(), bootstrap.snapshotDiagnostics()),
                     current != null,
                     current == null ? null : CurrentSnapshotResponse.from(current),
                     persisted != null,
@@ -145,7 +145,8 @@ public final class DevelopmentDiagnosticController {
         private static List<StatusController.DiagnosticResponse> diagnostics(
                 CollectionReport collection,
                 AnalysisReport analysis,
-                List<AdapterDiagnostic> findingDiagnostics
+                List<AdapterDiagnostic> findingDiagnostics,
+                List<AdapterDiagnostic> snapshotDiagnostics
         ) {
             List<AdapterDiagnostic> diagnostics = new ArrayList<>();
             if (collection != null) {
@@ -155,6 +156,7 @@ public final class DevelopmentDiagnosticController {
                 diagnostics.addAll(analysis.diagnostics());
             }
             diagnostics.addAll(findingDiagnostics);
+            diagnostics.addAll(snapshotDiagnostics);
             return StatusController.StatusResponse.toDiagnostics(diagnostics);
         }
     }

@@ -25,6 +25,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -38,6 +40,7 @@ public class LocalSnapshotStore {
     private final Path directory;
     private final int retentionDays;
     private final SnapshotJsonCodec codec;
+    private final ThreadLocal<BiConsumer<ErrorCode, Integer>> diagnosticSink = new ThreadLocal<>();
 
     public LocalSnapshotStore(Path directory, int retentionDays, SnapshotJsonCodec codec) {
         if (directory == null || codec == null || retentionDays < 1 || retentionDays > 90) {
@@ -52,9 +55,21 @@ public class LocalSnapshotStore {
         if (isBlank(serviceId)) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Snapshot 복원 serviceId가 비어 있습니다.");
         }
-        return readSnapshots(serviceId, true).stream()
+        return readSnapshots(serviceId, true, diagnosticSink.get(), true).stream()
                 .max(Comparator.comparing(stored -> stored.snapshot().capturedAt()))
                 .map(StoredSnapshot::snapshot);
+    }
+
+    /**
+     * Snapshot 읽기 진단을 호출자 집계기에 전달하는 조회 경계
+     * @param serviceId 대상 서비스 식별자
+     * @param diagnostics 오류 코드와 발생 수를 전달할 집계 함수
+     * @return 가장 최근 Snapshot, 없으면 빈 Optional
+     * @throws MapInBootException serviceId 미설정
+     */
+    public Optional<Snapshot> loadLatestWithDiagnostics(
+            String serviceId, BiConsumer<ErrorCode, Integer> diagnostics) {
+        return withDiagnosticSink(diagnostics, () -> loadLatest(serviceId));
     }
 
     public Optional<Snapshot> save(Snapshot snapshot, boolean complete) {
@@ -75,7 +90,7 @@ public class LocalSnapshotStore {
         }
         prepareDirectoryForWrite();
 
-        List<StoredSnapshot> existing = readSnapshots(snapshot.serviceId(), false);
+        List<StoredSnapshot> existing = readSnapshots(snapshot.serviceId(), false, diagnosticSink.get(), true);
         Optional<StoredSnapshot> latestAny = latest(existing);
         Optional<StoredSnapshot> latestComplete = existing.stream()
                 .filter(stored -> isComplete(stored.snapshot()))
@@ -98,7 +113,7 @@ public class LocalSnapshotStore {
             }
             Path target = newTarget();
             writeAtomically(target, json);
-            cleanupAfterSaveSafely(snapshot.serviceId());
+            cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
             return Optional.of(snapshot);
         }
 
@@ -106,7 +121,7 @@ public class LocalSnapshotStore {
                 && storageKey(latestComplete.get().snapshot()).equals(storageKey(snapshot))) {
             Snapshot updated = withSnapshotId(snapshot, latestComplete.get().snapshot().snapshotId());
             writeAtomically(latestComplete.get().path(), codec.encode(updated));
-            cleanupAfterSaveSafely(snapshot.serviceId());
+            cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
             return Optional.of(updated);
         }
 
@@ -115,17 +130,32 @@ public class LocalSnapshotStore {
                 && storageKey(latestAny.get().snapshot()).equals(storageKey(snapshot))) {
             Snapshot updated = withSnapshotId(snapshot, latestAny.get().snapshot().snapshotId());
             writeAtomically(latestAny.get().path(), codec.encode(updated));
-            cleanupAfterSaveSafely(snapshot.serviceId());
+            cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
             return Optional.of(updated);
         }
 
         Path target = newTarget();
         writeAtomically(target, json);
-        cleanupAfterSaveSafely(snapshot.serviceId());
+        cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get());
         return Optional.of(snapshot);
     }
 
-    private List<StoredSnapshot> readSnapshots(String serviceId, boolean failIfNoValid) {
+    /**
+     * Snapshot 저장 부수 진단을 호출자 집계기에 전달하는 저장 경계
+     * @param snapshot 저장 대상 Snapshot
+     * @param complete 분석 완전성 상태
+     * @param diagnostics 오류 코드와 발생 수를 전달할 집계 함수
+     * @return 저장 또는 재사용된 Snapshot, 저장 생략 시 빈 Optional
+     * @throws MapInBootException 입력 검증 또는 Snapshot 저장 실패
+     */
+    public Optional<Snapshot> saveWithDiagnostics(
+            Snapshot snapshot, boolean complete, BiConsumer<ErrorCode, Integer> diagnostics) {
+        return withDiagnosticSink(diagnostics, () -> save(snapshot, complete));
+    }
+
+    private List<StoredSnapshot> readSnapshots(
+            String serviceId, boolean failIfNoValid, BiConsumer<ErrorCode, Integer> diagnostics,
+            boolean logIssues) {
         if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
         }
@@ -134,6 +164,7 @@ public class LocalSnapshotStore {
         }
 
         List<StoredSnapshot> snapshots = new ArrayList<>();
+        Map<ErrorCode, Integer> issueCounts = new java.util.LinkedHashMap<>();
         boolean foundManagedFile = false;
         MapInBootException firstFailure = null;
         try (DirectoryStream<Path> paths = Files.newDirectoryStream(directory)) {
@@ -144,7 +175,7 @@ public class LocalSnapshotStore {
                 foundManagedFile = true;
                 if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
                     firstFailure = firstFailure == null ? snapshotReadFailed(null) : firstFailure;
-                    logReadIssue(firstFailure);
+                    countReadIssue(issueCounts, firstFailure);
                     continue;
                 }
                 try {
@@ -159,10 +190,11 @@ public class LocalSnapshotStore {
                     snapshots.add(new StoredSnapshot(path, snapshot));
                 } catch (MapInBootException exception) {
                     firstFailure = firstFailure == null ? exception : firstFailure;
-                    logReadIssue(exception);
+                    countReadIssue(issueCounts, exception);
                 } catch (IOException exception) {
-                    firstFailure = firstFailure == null ? snapshotReadFailed(exception) : firstFailure;
-                    logReadIssue(firstFailure);
+                    MapInBootException readFailure = snapshotReadFailed(exception);
+                    firstFailure = firstFailure == null ? readFailure : firstFailure;
+                    countReadIssue(issueCounts, readFailure);
                 }
             }
         } catch (IOException exception) {
@@ -171,6 +203,11 @@ public class LocalSnapshotStore {
         // 관리 대상 파일이 있으나 유효본이 전혀 없을 때 복원 실패를 명시
         if (snapshots.isEmpty() && foundManagedFile && failIfNoValid && firstFailure != null) {
             throw firstFailure;
+        }
+        if (diagnostics != null) {
+            issueCounts.forEach(diagnostics);
+        } else if (logIssues) {
+            logReadIssues(issueCounts);
         }
         return snapshots;
     }
@@ -231,7 +268,7 @@ public class LocalSnapshotStore {
     }
 
     private void cleanupAfterSave(String serviceId) {
-        List<StoredSnapshot> snapshots = readSnapshots(serviceId, false);
+        List<StoredSnapshot> snapshots = readSnapshots(serviceId, false, null, false);
         if (snapshots.isEmpty()) {
             return;
         }
@@ -267,11 +304,19 @@ public class LocalSnapshotStore {
         }
     }
 
-    private void cleanupAfterSaveSafely(String serviceId) {
+    private void cleanupAfterSaveSafely(
+            String serviceId, BiConsumer<ErrorCode, Integer> diagnostics) {
         try {
             cleanupAfterSave(serviceId);
         } catch (RuntimeException exception) {
-            log.warn("Snapshot Retention 정리 실패: " + errorSummary(exception));
+            ErrorCode code = exception instanceof MapInBootException mapInBootException
+                    ? mapInBootException.getErrorCode() : ErrorCode.SNAPSHOT_WRITE_FAILED;
+            if (diagnostics == null) {
+                log.warn("[Map in Boot] Snapshot 보존기간 정리 실패 | 오류 " + errorSummary(exception)
+                        + " | 조치: 저장 디렉터리 상태를 확인하세요.");
+            } else {
+                diagnostics.accept(code == null ? ErrorCode.SNAPSHOT_WRITE_FAILED : code, 1);
+            }
         }
     }
 
@@ -325,8 +370,29 @@ public class LocalSnapshotStore {
                 stored.runtimeArchitecture().architectureFingerprint());
     }
 
-    private void logReadIssue(MapInBootException exception) {
-        log.warn("Snapshot 자료 건너뜀: " + exception.getErrorCode().getCode());
+    private void countReadIssue(Map<ErrorCode, Integer> counts, MapInBootException exception) {
+        ErrorCode code = exception.getErrorCode() == null ? ErrorCode.SNAPSHOT_READ_FAILED : exception.getErrorCode();
+        counts.merge(code, 1, Integer::sum);
+    }
+
+    private void logReadIssues(Map<ErrorCode, Integer> counts) {
+        int emitted = 0;
+        int overflow = 0;
+        int overflowItems = 0;
+        for (Map.Entry<ErrorCode, Integer> entry : counts.entrySet()) {
+            if (emitted == 5) {
+                overflow++;
+                overflowItems += entry.getValue();
+                continue;
+            }
+            log.warn("[Map in Boot] Snapshot 자료 건너뜀 | 오류 " + entry.getKey().getCode()
+                    + " | " + entry.getValue() + "건 | 영향: 일부 저장본 제외 | 조치: 저장 상태를 확인하세요.");
+            emitted++;
+        }
+        if (overflow > 0) {
+            log.warn("[Map in Boot] Snapshot 읽기 추가 오류 " + overflow + "개 그룹, "
+                    + overflowItems + "건을 요약했습니다.");
+        }
     }
 
     private String errorSummary(RuntimeException exception) {
@@ -334,6 +400,25 @@ public class LocalSnapshotStore {
             return mapInBootException.getErrorCode().getCode();
         }
         return "예상하지 못한 오류";
+    }
+
+    private <T> T withDiagnosticSink(
+            BiConsumer<ErrorCode, Integer> diagnostics, Supplier<T> operation) {
+        BiConsumer<ErrorCode, Integer> previous = diagnosticSink.get();
+        if (diagnostics == null) {
+            diagnosticSink.remove();
+        } else {
+            diagnosticSink.set(diagnostics);
+        }
+        try {
+            return operation.get();
+        } finally {
+            if (previous == null) {
+                diagnosticSink.remove();
+            } else {
+                diagnosticSink.set(previous);
+            }
+        }
     }
 
     private Snapshot withSnapshotId(Snapshot snapshot, String snapshotId) {

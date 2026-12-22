@@ -36,7 +36,8 @@ final class MapInBootExecutor extends ThreadPoolExecutor {
             if (!awaitTermination(1, TimeUnit.SECONDS)) {
                 shutdownNow();
                 if (!awaitTermination(1, TimeUnit.SECONDS)) {
-                    log.warn("Map in Boot 분석 작업이 제한 시간 내 종료되지 않았습니다.");
+                    log.warn("[Map in Boot] 분석 작업 종료 지연 | 영향: 작업이 종료되지 않을 수 있음"
+                            + " | 조치: 종료 중인 분석 작업을 확인하세요.");
                 }
             }
         } catch (InterruptedException exception) {

@@ -85,6 +85,7 @@ public class StatusController {
                 diagnostics.addAll(toDiagnostics(analysis.diagnostics()));
             }
             diagnostics.addAll(toDiagnostics(bootstrap.findingDiagnostics()));
+            diagnostics.addAll(toDiagnostics(bootstrap.snapshotDiagnostics()));
             return new StatusResponse(
                     bootstrap.executionPhase(),
                     collection == null ? Map.of() : collection.statusByAdapter(),
