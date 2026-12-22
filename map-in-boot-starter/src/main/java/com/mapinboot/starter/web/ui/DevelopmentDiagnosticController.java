@@ -14,6 +14,7 @@ import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.web.api.StatusController;
 import com.mapinboot.starter.web.MapInBootWebPaths;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,10 +24,12 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import java.net.URI;
 
 // 개발 전용 SDK 진단 화면 진입점
 @RestController
@@ -43,8 +46,15 @@ public final class DevelopmentDiagnosticController {
         this.bootstrap = bootstrap;
     }
 
-    @GetMapping(value = MapInBootWebPaths.TEST_SUFFIX, produces = MediaType.TEXT_HTML_VALUE)
-    public ResponseEntity<Resource> test() {
+    @GetMapping(value = {MapInBootWebPaths.TEST_SUFFIX, MapInBootWebPaths.TEST_SUFFIX + "/"}, produces = MediaType.TEXT_HTML_VALUE)
+    public ResponseEntity<Resource> test(HttpServletRequest request) {
+        String contextPath = request.getContextPath();
+        String applicationPath = request.getRequestURI().substring(contextPath.length());
+        if (MapInBootWebPaths.TEST.equals(applicationPath)) {
+            String query = request.getQueryString();
+            String location = contextPath + MapInBootWebPaths.TEST + "/" + (query == null ? "" : "?" + query);
+            return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(location)).build();
+        }
         return resource("development-diagnostic.html", MediaType.TEXT_HTML);
     }
 

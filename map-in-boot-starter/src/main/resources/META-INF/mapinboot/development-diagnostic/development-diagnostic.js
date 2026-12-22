@@ -1,5 +1,5 @@
 (() => {
-  const reportUrl = "/mapinboot/test/api/report";
+  const reportUrl = "api/report";
   const state = { report: null, view: "dashboard", downloading: false };
   const $ = (id) => document.getElementById(id);
   const value = (input, fallback = "미확인") => input === null || input === undefined || input === "" ? fallback : String(input);
@@ -1147,7 +1147,7 @@
     button.disabled = true;
     setRequestState("Snapshot 다운로드 중", "loading");
     try {
-      const response = await fetch("/mapinboot/api/snapshot", {
+      const response = await fetch("../api/snapshot", {
         credentials: "same-origin",
         headers: { Accept: "application/json" }
       });

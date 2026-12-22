@@ -15,9 +15,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import org.springframework.boot.SpringBootVersion;
-import org.springframework.boot.web.server.WebServer;
-import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.SpringVersion;
 
@@ -53,22 +53,19 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
         };
         String serverKind = webType == WebApplicationType.NON_WEB ? "NONE" : "UNKNOWN";
         String serverClass = null;
-        WebServer webServer = null;
-        if (applicationContext instanceof WebServerApplicationContext webContext) {
-            webServer = webContext.getWebServer();
-            if (webServer != null) {
-                serverClass = webServer.getClass().getName();
-                serverKind = serverKind(serverClass);
-                deploymentMode = DeploymentMode.EMBEDDED;
-                String serverId = RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER", contextId, contextClass, serverClass);
-                int activePort = webServer.getPort();
-                Map<String, String> attributes = activePort > 0
-                        ? Map.of("serverKind", serverKind, "activePort", Integer.toString(activePort))
-                        : Map.of("serverKind", serverKind);
-                addEvidence(evidence, serverId, serverClass, "기동 완료된 WebServer 구현");
-                components.add(new RuntimeComponent(serverId, "WEB_SERVER", serverClass, null,
-                        contextId, applicationId, attributes, List.of(), List.of(serverId)));
-            }
+        Object webServer = webServer();
+        if (webServer != null) {
+            serverClass = webServer.getClass().getName();
+            serverKind = serverKind(serverClass);
+            deploymentMode = DeploymentMode.EMBEDDED;
+            String serverId = RuntimeArchitectureAssembler.stableId(serviceId, "WEB_SERVER", contextId, contextClass, serverClass);
+            int activePort = activePort(webServer);
+            Map<String, String> attributes = activePort > 0
+                    ? Map.of("serverKind", serverKind, "activePort", Integer.toString(activePort))
+                    : Map.of("serverKind", serverKind);
+            addEvidence(evidence, serverId, serverClass, "기동 완료된 WebServer 구현");
+            components.add(new RuntimeComponent(serverId, "WEB_SERVER", serverClass, null,
+                    contextId, applicationId, attributes, List.of(), List.of(serverId)));
         }
         Map<String, String> versions = new TreeMap<>();
         addVersion(versions, "springBoot", SpringBootVersion.getVersion());
@@ -120,7 +117,7 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
     }
 
     private WebApplicationType webApplicationType() {
-        if (applicationContext instanceof WebServerApplicationContext) {
+        if (webServer() != null) {
             String className = applicationContext.getClass().getName();
             if (className.contains("Servlet")) return WebApplicationType.SERVLET;
             if (className.contains("Reactive")) return WebApplicationType.REACTIVE;
@@ -133,6 +130,23 @@ public class HostRuntimeArchitectureCollector implements RuntimeArchitectureColl
             return WebApplicationType.REACTIVE;
         }
         return WebApplicationType.NON_WEB;
+    }
+
+    private Object webServer() {
+        try {
+            Method method = applicationContext.getClass().getMethod("getWebServer");
+            return method.invoke(applicationContext);
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException exception) {
+            return null;
+        }
+    }
+
+    private int activePort(Object webServer) {
+        try {
+            return (Integer) webServer.getClass().getMethod("getPort").invoke(webServer);
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException exception) {
+            return 0;
+        }
     }
 
     private boolean implementsType(Class<?> type, String targetName) {

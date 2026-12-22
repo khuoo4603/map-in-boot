@@ -34,6 +34,8 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationListener;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 
 // 기동 완료 이후 Core 실행 조정 및 결과 보존
 public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyEvent> {
@@ -52,6 +54,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     private final List<RuntimeArchitectureCollector> runtimeArchitectureCollectors;
     private final String instanceId = UUID.randomUUID().toString();
     private final AtomicBoolean started = new AtomicBoolean();
+    private final AtomicBoolean contextClosing = new AtomicBoolean();
     private final AtomicReference<CollectionReport> collectionReport = new AtomicReference<>();
     private final AtomicReference<AnalysisReport> analysisReport = new AtomicReference<>();
     private final AtomicReference<Snapshot> snapshot = new AtomicReference<>();
@@ -92,7 +95,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
         // 이 ApplicationContext의 기동 완료만 한 번 수락해 분석을 중복 실행하지 않음
-        if (event.getApplicationContext() != applicationContext) {
+        if (event.getApplicationContext() != applicationContext || contextClosing.get()) {
             return;
         }
         if (!started.compareAndSet(false, true)) {
@@ -110,8 +113,18 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         try {
             executor.execute(() -> analyze(serviceId));
         } catch (RuntimeException exception) {
-            failure.set(exception);
-            log.error(failureSummary(exception));
+            if (!contextClosing.get()) {
+                failure.set(exception);
+                log.error(failureSummary(exception));
+            }
+        }
+    }
+
+    // 종료 Context의 지연 작업 결과 게시 차단
+    @EventListener
+    public void onContextClosed(ContextClosedEvent event) {
+        if (event.getApplicationContext() == applicationContext) {
+            contextClosing.set(true);
         }
     }
 
@@ -121,20 +134,41 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             findingDiagnostics.set(List.of());
             // 직전 보존본 조회는 현재 수집·분석 실행과 별도 상태로 유지
             restorePersistedSnapshot(serviceId);
+            if (shouldStop()) {
+                return;
+            }
             CollectionReport collected = collectionProvider.execute(
                     new CollectionContext(applicationContext, serviceId, instanceId), collectorAdapters);
+            if (shouldStop()) {
+                return;
+            }
             collectionReport.set(collected);
             AnalysisReport analyzed = analysisProvider.execute(new AnalysisContext(collected, serviceId), analysisAdapters);
+            if (shouldStop()) {
+                return;
+            }
             analysisReport.set(analyzed);
             var runtimeArchitecture = runtimeArchitectureAssembler.assemble(
                     serviceId, collected, runtimeArchitectureCollectors);
+            if (shouldStop()) {
+                return;
+            }
             Snapshot assembled = snapshotAssembler.assemble(
                     analyzed, serviceId, instanceId, applicationVersion(), runtimeArchitecture);
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             boolean complete = isComplete(collected, analyzed);
             currentExecutionComplete.set(complete);
             snapshotJsonCodec.encode(assembled);
+            if (shouldStop()) {
+                return;
+            }
             snapshot.set(assembled);
             if (snapshotStore != null) {
+                if (shouldStop()) {
+                    return;
+                }
                 Optional<Snapshot> persisted = snapshotStore.save(
                         assembled, complete);
                 persistenceSkipped.set(persisted.isEmpty());
@@ -152,12 +186,19 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             }
             log.info("Map in Boot 분석이 완료되었습니다.");
         } catch (RuntimeException exception) {
+            if (contextClosing.get()) {
+                return;
+            }
             if (exception instanceof FindingEvaluationException findingEvaluationException) {
                 findingDiagnostics.set(findingEvaluationException.diagnostics());
             }
             failure.set(exception);
             log.error(failureSummary(exception));
         }
+    }
+
+    private boolean shouldStop() {
+        return contextClosing.get() || Thread.currentThread().isInterrupted();
     }
 
     private String failureSummary(RuntimeException exception) {

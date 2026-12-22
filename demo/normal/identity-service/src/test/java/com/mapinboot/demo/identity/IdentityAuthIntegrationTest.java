@@ -510,6 +510,9 @@ class IdentityAuthIntegrationTest {
         Cookie adminSession = login.getResponse().getCookie("MIB_IDENTITY_SESSION");
 
         mockMvc.perform(get("/mapinboot/test").cookie(adminSession))
+                .andExpect(status().isFound())
+                .andExpect(header().string(HttpHeaders.LOCATION, "/mapinboot/test/"));
+        mockMvc.perform(get("/mapinboot/test/").cookie(adminSession))
                 .andExpect(status().isOk());
         mockMvc.perform(get("/mapinboot-login").cookie(adminSession))
                 .andExpect(status().isNotFound());

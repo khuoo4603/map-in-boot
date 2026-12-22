@@ -2,14 +2,18 @@
   "use strict";
 
   const scope = typeof window !== "undefined" ? window : self;
+  const scriptUrl = typeof document !== "undefined" && document.currentScript && document.currentScript.src
+    ? document.currentScript.src : scope.location && scope.location.href;
+  const scriptBase = scriptUrl && typeof URL === "function" ? new URL(".", scriptUrl) : null;
+  const resolveScriptUrl = (path) => scriptBase ? new URL(path, scriptBase).href : `/mapinboot/${path}`;
   if (typeof window === "undefined" && !scope.MapInBootFlow && typeof importScripts === "function") {
-    importScripts("/mapinboot/graph-flow.js");
+    importScripts(resolveScriptUrl("graph-flow.js"));
   }
   const GRAPH_NODE_TYPE = scope.MapInBootFlow.nodeTypes;
   const GRAPH_EDGE_TYPE = scope.MapInBootFlow.edgeTypes;
 
   const ELK_VERSION = "0.12.1";
-  const WORKER_URL = "/mapinboot/vendor/elk-worker.min.js";
+  const WORKER_URL = resolveScriptUrl("vendor/elk-worker.min.js");
   const NODE_WIDTH = 260;
   const NODE_HEIGHT = 120;
   const OVERVIEW_CARD_WIDTHS = Object.freeze({ SERVLET_FILTERS: 500, SECURITY_CHAIN: 520,
@@ -7272,7 +7276,7 @@
       if (layoutWorker) return true;
       if (workerUnavailable || typeof scope.Worker !== "function") return false;
       try {
-        layoutWorker = new scope.Worker("/mapinboot/layout-client.js");
+        layoutWorker = new scope.Worker(resolveScriptUrl("layout-client.js"));
         const worker = layoutWorker;
         layoutWorker.onmessage = (event) => {
           if (layoutWorker !== worker) return;

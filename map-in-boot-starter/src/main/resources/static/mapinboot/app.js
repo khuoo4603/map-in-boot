@@ -2193,7 +2193,7 @@
   }
 
   async function refreshAuthStatus() {
-    const response = await fetch("/mapinboot/api/auth/status", {
+    const response = await fetch("api/auth/status", {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
       cache: "no-store"
@@ -2242,7 +2242,7 @@
   function redirectToLogin() {
     if (authMode !== "PASSWORD") return false;
     clearSdkData();
-    window.location.replace("/mapinboot/");
+    window.location.replace("./");
     return true;
   }
 
@@ -2305,12 +2305,12 @@
         redirectToLogin();
         return;
       }
-      const loadedStatus = await fetchJson("/mapinboot/api/status", "status");
+      const loadedStatus = await fetchJson("api/status", "status");
       if (currentGeneration !== loadGeneration) return;
       state.status = loadedStatus;
       if (state.status.persistedSnapshotPresent) {
         try {
-          const loadedSnapshot = await fetchJson("/mapinboot/api/snapshot", "snapshot");
+          const loadedSnapshot = await fetchJson("api/snapshot", "snapshot");
           if (currentGeneration !== loadGeneration) return;
           state.snapshot = loadedSnapshot;
           state.snapshotState = "loaded";
@@ -2900,7 +2900,7 @@
         redirectToLogin();
         return;
       }
-      const response = await fetch("/mapinboot/api/auth/logout", {
+      const response = await fetch("api/auth/logout", {
         method: "POST",
         credentials: "same-origin",
         headers: { "X-MapInBoot-CSRF": authCsrfToken || "" },
@@ -2920,7 +2920,7 @@
         return;
       }
       clearSdkData();
-      window.location.replace("/mapinboot/");
+      window.location.replace("./");
     } catch {
       showNotice("서버에 연결할 수 없어 로그아웃하지 못했습니다.", "error");
     } finally {

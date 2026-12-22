@@ -7,11 +7,13 @@ import com.mapinboot.starter.web.auth.SdkLoginService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import java.net.URI;
 
 // 정식 SDK 화면 진입 자원 제공
 @RestController
@@ -39,6 +41,13 @@ public final class MapInBootUiController {
 
     @GetMapping(value = {"", "/", "/index.html"}, produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<Resource> index(HttpServletRequest request) {
+        String contextPath = request.getContextPath();
+        String applicationPath = request.getRequestURI().substring(contextPath.length());
+        if (MapInBootWebPaths.BASE.equals(applicationPath)) {
+            String query = request.getQueryString();
+            String location = contextPath + MapInBootWebPaths.BASE + "/" + (query == null ? "" : "?" + query);
+            return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(location)).build();
+        }
         boolean passwordLogin = properties.getWeb().getAuthMode() == WebAuthMode.PASSWORD
                 && !SdkLoginService.hasAuthenticatedSession(request);
         return resource(passwordLogin ? LOGIN_RESOURCE : INDEX_RESOURCE, MediaType.TEXT_HTML);

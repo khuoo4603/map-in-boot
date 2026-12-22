@@ -17,13 +17,16 @@ import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.GraphFingerprintGenerator;
 import com.mapinboot.core.graph.model.SecurityGraph;
+import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureContribution;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
+import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
 import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.FilterRegistration;
+import jakarta.servlet.Servlet;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
@@ -40,6 +43,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
@@ -54,11 +60,20 @@ import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSec
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.mock.web.MockServletConfig;
+import org.springframework.mock.web.MockServletContext;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.DispatcherServlet;
+import org.springframework.web.servlet.FrameworkServlet;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -70,6 +85,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -167,6 +183,231 @@ class RuntimeCollectorIntegrationTest {
                     .allMatch(id -> collectionReport.evidence().stream().anyMatch(evidence -> evidence.id().equals(id)))));
             assertEquals(new GraphFingerprintGenerator().generate(graph), new GraphFingerprintGenerator().generate(repeatedGraph));
         }
+    }
+
+    @Test
+    void missingWebPropertyRegistersControllersWithDefaultHostPolicy() {
+        try (ConfigurableApplicationContext context = webContext(Map.of())) {
+            MapInBootProperties properties = context.getBean(MapInBootProperties.class);
+
+            assertTrue(properties.isEnabled());
+            assertTrue(properties.getWeb().isEnabled());
+            assertEquals("HOST", properties.getWeb().getAuthMode().name());
+            assertEquals("MAP_IN_BOOT_ADMIN", properties.getWeb().getRequiredRole());
+            assertNotNull(context.getBean(com.mapinboot.starter.web.api.StatusController.class));
+            assertNotNull(context.getBean(com.mapinboot.starter.web.api.SnapshotController.class));
+        }
+    }
+
+    @Test
+    void endpointAndRuntimeCollectorsIncludeInitializedDispatcherChildContextWithoutCreatingLazyMappings() {
+        try (ConfigurableApplicationContext context = webContext(Map.of())) {
+            ServletContext servletContext = ((WebApplicationContext) context).getServletContext();
+            AnnotationConfigWebApplicationContext child = new AnnotationConfigWebApplicationContext();
+            child.setId("child-mvc-context");
+            child.setParent(context);
+            child.setServletContext(servletContext);
+            child.register(ChildMvcConfiguration.class);
+            child.refresh();
+            String attributeName = FrameworkServlet.SERVLET_CONTEXT_PREFIX + "childDispatcher";
+            servletContext.setAttribute(attributeName, child);
+            try {
+                ChildMvcConfiguration.lazyMappingCreations.set(0);
+                CollectionContext collectionContext = collectionContext(context);
+                EndpointMappingCollectorAdapter endpointCollector = context.getBean(EndpointMappingCollectorAdapter.class);
+                CollectionReport report = new CollectionProvider().execute(collectionContext, List.of(endpointCollector));
+                RuntimeArchitectureContribution runtime = new MvcRuntimeArchitectureCollector(context)
+                        .collect("runtime-host", report);
+
+                assertTrue(report.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/child/actual")));
+                var childHandler = runtime.components().stream()
+                        .filter(component -> component.kind().equals("HANDLER_METHOD")
+                                && component.attributes().get("mapping").contains("/child/actual"))
+                        .findFirst().orElseThrow();
+                var rootHandler = runtime.components().stream()
+                        .filter(component -> component.kind().equals("HANDLER_METHOD")
+                                && component.attributes().get("mapping").contains("/runtime/first"))
+                        .findFirst().orElseThrow();
+
+                assertNotEquals(rootHandler.contextId(), childHandler.contextId());
+                assertFalse(childHandler.graphNodeIds().isEmpty());
+                assertFalse(childHandler.evidenceIds().isEmpty());
+                assertTrue(runtime.coverage().stream().anyMatch(item ->
+                        item.scope().equals(childHandler.contextId())
+                                && item.state() == com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.CoverageState.PRESENT));
+                assertEquals(0, ChildMvcConfiguration.lazyMappingCreations.get());
+            } finally {
+                servletContext.removeAttribute(attributeName);
+                child.close();
+            }
+        }
+    }
+
+    @Test
+    void distinctRegisteredDispatchersWithSameContextIdAndBeanNameAreBothCollected() throws Exception {
+        try (ConfigurableApplicationContext context = webContext(Map.of())) {
+            MockServletContext mockServletContext = new MockServletContext();
+            ServletContext servletContext = registeredServletContext(mockServletContext);
+            AnnotationConfigWebApplicationContext first = childContext(
+                    context, servletContext, FirstCollisionMvcConfiguration.class);
+            AnnotationConfigWebApplicationContext second = childContext(
+                    context, servletContext, SecondCollisionMvcConfiguration.class);
+            AnnotationConfigWebApplicationContext unregistered = new AnnotationConfigWebApplicationContext();
+            unregistered.setId("unregistered-child-id");
+            unregistered.setParent(context);
+            unregistered.setServletContext(servletContext);
+            unregistered.register(UnregisteredMvcConfiguration.class);
+            unregistered.refresh();
+            servletContext.setAttribute("unregistered-context", unregistered);
+            DispatcherServlet firstDispatcher = registerDispatcher(servletContext, "firstDispatcher", first, "/first/*");
+            DispatcherServlet secondDispatcher = registerDispatcher(servletContext, "secondDispatcher", second, "/second/*");
+            try {
+                assertNotNull(servletContext.getServletRegistration("firstDispatcher"));
+                assertNotNull(servletContext.getServletRegistration("secondDispatcher"));
+                assertTrue(servletContext.getAttribute(FrameworkServlet.SERVLET_CONTEXT_PREFIX + "firstDispatcher") == first);
+                assertTrue(servletContext.getAttribute(FrameworkServlet.SERVLET_CONTEXT_PREFIX + "secondDispatcher") == second);
+                assertEquals(first.getId(), second.getId());
+                assertTrue(first.containsBean("requestMappingHandlerMapping"));
+                assertTrue(second.containsBean("requestMappingHandlerMapping"));
+                assertTrue(first.getBean(RequestMappingHandlerMapping.class).getHandlerMethods().keySet().stream()
+                        .anyMatch(mapping -> mapping.getPatternValues().contains("/collision/first")));
+                assertTrue(second.getBean(RequestMappingHandlerMapping.class).getHandlerMethods().keySet().stream()
+                        .anyMatch(mapping -> mapping.getPatternValues().contains("/collision/second")));
+
+                CollectionContext collectionContext = collectionContext(context, servletContext);
+                EndpointMappingCollectorAdapter endpointCollector = context.getBean(EndpointMappingCollectorAdapter.class);
+                CollectionReport report = new CollectionProvider().execute(collectionContext, List.of(endpointCollector));
+                RuntimeArchitectureContribution runtime = new MvcRuntimeArchitectureCollector(collectionContext.applicationContext())
+                        .collect("runtime-host", report);
+
+                List<String> collectedPaths = report.facts().stream()
+                        .map(fact -> fact.attributes().get("path")).toList();
+                assertTrue(collectedPaths.contains("/collision/first"), () -> "수집 경로=" + collectedPaths);
+                assertTrue(collectedPaths.contains("/collision/second"), () -> "수집 경로=" + collectedPaths);
+                assertFalse(collectedPaths.contains("/collision/unregistered"), () -> "수집 경로=" + collectedPaths);
+                var handlers = runtime.components().stream()
+                        .filter(component -> component.kind().equals("HANDLER_METHOD")
+                                && (component.attributes().get("mapping").contains("/collision/first")
+                                        || component.attributes().get("mapping").contains("/collision/second")))
+                        .toList();
+                assertEquals(2, handlers.size(), () -> "MVC 구성=" + runtime.components().stream()
+                        .map(component -> component.kind() + ":" + component.beanName() + ":" + component.attributes())
+                        .toList());
+                assertEquals(2, handlers.stream().map(component -> component.contextId()).distinct().count());
+                assertTrue(handlers.stream().allMatch(component -> !component.graphNodeIds().isEmpty()
+                        && !component.evidenceIds().isEmpty()));
+                assertTrue(handlers.stream().flatMap(component -> component.evidenceIds().stream())
+                        .allMatch(id -> runtime.evidence().stream().anyMatch(item -> item.id().equals(id))));
+            } finally {
+                firstDispatcher.destroy();
+                secondDispatcher.destroy();
+                servletContext.removeAttribute("unregistered-context");
+                unregistered.close();
+                first.close();
+                second.close();
+            }
+        }
+    }
+
+    @Test
+    void sameChildContextRegisteredByTwoDispatchersIsCollectedOnceWithStableOwner() throws Exception {
+        try (ConfigurableApplicationContext context = webContext(Map.of())) {
+            ServletContext servletContext = registeredServletContext(new MockServletContext());
+            AnnotationConfigWebApplicationContext shared = childContext(
+                    context, servletContext, FirstCollisionMvcConfiguration.class);
+            DispatcherServlet laterName = registerDispatcher(servletContext, "zDispatcher", shared, "/z/*");
+            DispatcherServlet earlierName = registerDispatcher(servletContext, "aDispatcher", shared, "/a/*");
+            try {
+                CollectionContext collectionContext = collectionContext(context, servletContext);
+                EndpointMappingCollectorAdapter endpointCollector = context.getBean(EndpointMappingCollectorAdapter.class);
+                CollectionReport report = new CollectionProvider().execute(collectionContext, List.of(endpointCollector));
+                CollectionReport repeatedReport = new CollectionProvider().execute(
+                        collectionContext, List.of(endpointCollector));
+                RuntimeArchitectureContribution runtime = new MvcRuntimeArchitectureCollector(
+                        collectionContext.applicationContext()).collect("runtime-host", report);
+                RuntimeArchitectureContribution repeatedRuntime = new MvcRuntimeArchitectureCollector(
+                        collectionContext.applicationContext()).collect("runtime-host", repeatedReport);
+
+                assertEquals(report, repeatedReport);
+                assertEquals(1, report.facts().stream()
+                        .filter(fact -> fact.attributes().get("path").equals("/collision/first")).count());
+                var handlers = runtime.components().stream()
+                        .filter(component -> component.kind().equals("HANDLER_METHOD")
+                                && component.attributes().get("mapping").contains("/collision/first"))
+                        .toList();
+                assertEquals(1, handlers.size());
+                assertEquals("same-child-id", handlers.get(0).contextId());
+                assertFalse(handlers.get(0).graphNodeIds().isEmpty());
+                assertTrue(handlers.get(0).evidenceIds().stream()
+                        .allMatch(id -> runtime.evidence().stream().anyMatch(item -> item.id().equals(id))));
+                assertEquals(runtime.components().stream().map(component -> component.id()).sorted().toList(),
+                        repeatedRuntime.components().stream().map(component -> component.id()).sorted().toList());
+            } finally {
+                earlierName.destroy();
+                laterName.destroy();
+                shared.close();
+            }
+        }
+    }
+
+    private AnnotationConfigWebApplicationContext childContext(
+            ConfigurableApplicationContext parent, ServletContext servletContext, Class<?> configuration) {
+        AnnotationConfigWebApplicationContext child = new AnnotationConfigWebApplicationContext();
+        child.setId("same-child-id");
+        child.setParent(parent);
+        child.setServletContext(servletContext);
+        child.register(configuration);
+        child.refresh();
+        return child;
+    }
+
+    private DispatcherServlet registerDispatcher(
+            ServletContext servletContext, String name, WebApplicationContext context, String mapping)
+            throws ServletException {
+        DispatcherServlet dispatcher = new DispatcherServlet(context);
+        ServletRegistration.Dynamic registration = servletContext.addServlet(name, dispatcher);
+        assertNotNull(registration);
+        registration.addMapping(mapping);
+        dispatcher.init(new MockServletConfig(servletContext, name));
+        return dispatcher;
+    }
+
+    private ServletContext registeredServletContext(MockServletContext delegate) {
+        Map<String, ServletRegistration> registrations = new TreeMap<>();
+        return (ServletContext) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {ServletContext.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("addServlet")) {
+                        String name = (String) arguments[0];
+                        Servlet servlet = (Servlet) arguments[1];
+                        java.util.Set<String> mappings = new java.util.TreeSet<>();
+                        ServletRegistration.Dynamic registration = (ServletRegistration.Dynamic)
+                                Proxy.newProxyInstance(getClass().getClassLoader(),
+                                        new Class<?>[] {ServletRegistration.Dynamic.class},
+                                        (registrationProxy, registrationMethod, registrationArguments) -> {
+                                            return switch (registrationMethod.getName()) {
+                                                case "getName" -> name;
+                                                case "getClassName" -> servlet.getClass().getName();
+                                                case "getMappings" -> java.util.Set.copyOf(mappings);
+                                                case "addMapping" -> {
+                                                    String[] values = (String[]) registrationArguments[0];
+                                                    mappings.addAll(java.util.List.of(values));
+                                                    yield java.util.Set.of();
+                                                }
+                                                case "toString" -> name;
+                                                default -> null;
+                                            };
+                                        });
+                        registrations.put(name, registration);
+                        return registration;
+                    }
+                    if (method.getName().equals("getServletRegistration")) {
+                        return registrations.get(arguments[0]);
+                    }
+                    if (method.getName().equals("getServletRegistrations")) {
+                        return Map.copyOf(registrations);
+                    }
+                    return invoke(delegate, method, arguments);
+                });
     }
 
     @Test
@@ -282,6 +523,8 @@ class RuntimeCollectorIntegrationTest {
             assertNotNull(context.getBean(ServletRegistrationCollectorAdapter.class));
             assertNotNull(context.getBean(ServletFilterCollectorAdapter.class));
             assertFalse(context.getBean(MapInBootProperties.class).getWeb().isEnabled());
+            assertTrue(context.getBeansOfType(com.mapinboot.starter.web.api.StatusController.class).isEmpty());
+            assertTrue(context.getBeansOfType(com.mapinboot.starter.web.api.SnapshotController.class).isEmpty());
         }
 
         Path starterOnlyDirectory = tempDirectory.resolve("starter-only");
@@ -310,6 +553,24 @@ class RuntimeCollectorIntegrationTest {
 
             assertNull(bootstrap.failure());
             assertEquals(starterOnlySnapshotId, bootstrap.persistedSnapshot().snapshotId());
+        }
+    }
+
+    @Test
+    void hostHttpRemainsAvailableWhenSdkAnalysisFails() throws Exception {
+        try (ConfigurableApplicationContext context = webContext(Map.of(
+                "test.analysis.failure", "true"))) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            await(() -> bootstrap.failure() != null);
+
+            int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
+            HttpURLConnection connection = (HttpURLConnection) URI.create(
+                    "http://127.0.0.1:" + port + "/runtime/first").toURL().openConnection();
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(2000);
+            assertEquals(200, connection.getResponseCode());
+            assertEquals("ok", new String(connection.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            connection.disconnect();
         }
     }
 
@@ -377,17 +638,8 @@ class RuntimeCollectorIntegrationTest {
     }
 
     private CollectionContext failedEndpointContext(ConfigurableApplicationContext context) {
-        ApplicationContext decorated = (ApplicationContext) Proxy.newProxyInstance(
-                getClass().getClassLoader(), new Class<?>[] {ApplicationContext.class}, (proxy, method, arguments) -> {
-                    if (method.getName().equals("getBeansOfType") && arguments.length == 1
-                            && arguments[0] == RequestMappingHandlerMapping.class) {
-                        return Map.of(
-                                "failingHandlerMapping", new FailingHandlerMapping(),
-                                "requestMappingHandlerMapping", context.getBean(RequestMappingHandlerMapping.class));
-                    }
-                    return invoke(context, method, arguments);
-                });
-        return new CollectionContext(decorated, "runtime-host", "instance");
+        context.getBeanFactory().registerSingleton("failingHandlerMapping", new FailingHandlerMapping());
+        return new CollectionContext(context, "runtime-host", "instance");
     }
 
     private ServletContext registrationFailureContext(
@@ -464,6 +716,82 @@ class RuntimeCollectorIntegrationTest {
         boolean done();
     }
 
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class ChildMvcConfiguration {
+        private static final AtomicInteger lazyMappingCreations = new AtomicInteger();
+
+        @Bean
+        ChildMvcController childMvcController() {
+            return new ChildMvcController();
+        }
+
+        @Bean
+        @Lazy
+        RequestMappingHandlerMapping lazyRequestMappingHandlerMapping() {
+            lazyMappingCreations.incrementAndGet();
+            return new RequestMappingHandlerMapping();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class FirstCollisionMvcConfiguration {
+        @Bean
+        FirstCollisionController firstCollisionController() {
+            return new FirstCollisionController();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class SecondCollisionMvcConfiguration {
+        @Bean
+        SecondCollisionController secondCollisionController() {
+            return new SecondCollisionController();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class UnregisteredMvcConfiguration {
+        @Bean
+        UnregisteredCollisionController unregisteredCollisionController() {
+            return new UnregisteredCollisionController();
+        }
+    }
+
+    @RestController
+    static class FirstCollisionController {
+        @GetMapping("/collision/first")
+        String first() {
+            return "first";
+        }
+    }
+
+    @RestController
+    static class SecondCollisionController {
+        @GetMapping("/collision/second")
+        String second() {
+            return "second";
+        }
+    }
+
+    static class UnregisteredCollisionController {
+        @GetMapping("/collision/unregistered")
+        String unregistered() {
+            return "unregistered";
+        }
+    }
+
+    @RestController
+    static class ChildMvcController {
+        @GetMapping("/child/actual")
+        String actualEndpoint() {
+            return "child";
+        }
+    }
+
     @SpringBootConfiguration
     @EnableAutoConfiguration(exclude = {
             SecurityAutoConfiguration.class,
@@ -522,6 +850,18 @@ class RuntimeCollectorIntegrationTest {
         @ConditionalOnProperty(prefix = "test", name = "analyzer", havingValue = "true", matchIfMissing = true)
         CountingAnalyzer countingAnalyzer() {
             return new CountingAnalyzer();
+        }
+
+        @Bean
+        @ConditionalOnProperty(name = "test.analysis.failure", havingValue = "true")
+        AnalysisProvider failingAnalysisProvider() {
+            return new AnalysisProvider() {
+                @Override
+                public AnalysisReport execute(AnalysisContext context,
+                                              java.util.Collection<com.mapinboot.core.analysis.AnalysisAdapter> adapters) {
+                    throw new IllegalStateException("통제된 분석 실패");
+                }
+            };
         }
     }
 
