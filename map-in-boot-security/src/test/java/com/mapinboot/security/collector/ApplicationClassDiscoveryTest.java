@@ -1,5 +1,6 @@
 package com.mapinboot.security.collector;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -8,8 +9,10 @@ import com.mapinboot.core.collection.model.CollectionContext;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.framework.ProxyFactory;
@@ -42,7 +45,7 @@ class ApplicationClassDiscoveryTest {
     void discoversRegisteredBeansAndHandlersWithinDerivedPackages() {
         try (AnnotationConfigApplicationContext context = context(FixtureConfiguration.class)) {
             ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                    context, "security-class-discovery-test", "후보");
+                    context, "execution-one", "security-class-discovery-test", "후보");
             Set<String> classNames = discovery.targetClasses().stream()
                     .map(Class::getName)
                     .collect(Collectors.toSet());
@@ -64,11 +67,106 @@ class ApplicationClassDiscoveryTest {
     }
 
     @Test
+    void reusesClassGraphOutputOnlyWithinTheSameCollectionExecution() {
+        try (AnnotationConfigApplicationContext context = context(FixtureConfiguration.class)) {
+            ApplicationClassDiscovery.Discovery first = ApplicationClassDiscovery.discover(
+                    context, "execution-one", "security-first", "첫 수집");
+            ApplicationClassDiscovery.Discovery reused = ApplicationClassDiscovery.discover(
+                    context, "execution-one", "security-second", "둘째 수집");
+            ApplicationClassDiscovery.Discovery nextExecution = ApplicationClassDiscovery.discover(
+                    context, "execution-two", "security-third", "다음 수집");
+
+            assertEquals(first.targetClasses(), reused.targetClasses());
+            assertEquals(first.candidateClassNames(), reused.candidateClassNames());
+            assertEquals(0, reused.metrics().scanDurationMillis());
+            assertEquals(first.targetClasses(), nextExecution.targetClasses());
+            assertTrue(nextExecution.metrics().scanDurationMillis() >= 0);
+
+            AtomicInteger scanCalls = new AtomicInteger();
+            Object executionScope = new String("cache-execution-one");
+            var cached = ApplicationClassDiscovery.cachedScan(
+                    context, executionScope, "asm:class-key", scanCalls::incrementAndGet);
+            var cacheHit = ApplicationClassDiscovery.cachedScan(
+                    context, executionScope, "asm:class-key", scanCalls::incrementAndGet);
+            var distinctScope = ApplicationClassDiscovery.cachedScan(
+                    context, new String("cache-execution-one"), "asm:class-key", scanCalls::incrementAndGet);
+            var recomputed = ApplicationClassDiscovery.cachedScan(
+                    context, new Object(), "asm:class-key", scanCalls::incrementAndGet);
+
+            assertEquals(1, cached.value());
+            assertFalse(cached.hit());
+            assertEquals(1, cacheHit.value());
+            assertTrue(cacheHit.hit());
+            assertEquals(2, distinctScope.value());
+            assertFalse(distinctScope.hit());
+            assertEquals(3, recomputed.value());
+            assertFalse(recomputed.hit());
+            assertEquals(3, scanCalls.get());
+        }
+    }
+
+    @Test
+    void cachedDiscoveryAndAsmOutputsMatchUncachedExecution() {
+        try (AnnotationConfigApplicationContext cachedContext = context(FixtureConfiguration.class);
+             AnnotationConfigApplicationContext uncachedContext = new AnnotationConfigApplicationContext()) {
+            uncachedContext.register(FixtureConfiguration.class);
+            uncachedContext.refresh();
+            Object executionScope = new Object();
+
+            ApplicationClassDiscovery.Discovery cached = ApplicationClassDiscovery.discover(
+                    cachedContext, executionScope, "same-adapter", "fixture");
+            ApplicationClassDiscovery.Discovery reused = ApplicationClassDiscovery.discover(
+                    cachedContext, executionScope, "same-adapter", "fixture");
+            ApplicationClassDiscovery.Discovery uncached = ApplicationClassDiscovery.discover(
+                    uncachedContext, new Object(), "same-adapter", "fixture");
+
+            assertEquals(uncached.targetClasses(), cached.targetClasses());
+            assertEquals(uncached.candidateClassNames(), cached.candidateClassNames());
+            assertEquals(uncached.diagnostics(), cached.diagnostics());
+            assertEquals(uncached.partial(), cached.partial());
+            assertEquals(cached.targetClasses(), reused.targetClasses());
+            assertEquals(cached.candidateClassNames(), reused.candidateClassNames());
+            assertEquals(cached.diagnostics(), reused.diagnostics());
+
+            BytecodeUsageScanner.ScanResult expected = BytecodeUsageScanner.scan(HandlerFixture.class);
+            BytecodeUsageScanner.ScanResult first = BytecodeUsageScanner.scan(
+                    HandlerFixture.class, cachedContext, executionScope);
+            BytecodeUsageScanner.ScanResult second = BytecodeUsageScanner.scan(
+                    HandlerFixture.class, cachedContext, executionScope);
+
+            assertEquals(expected, first);
+            assertEquals(first, second);
+        }
+    }
+
+    @Test
+    void childContextDoesNotReuseParentDiscoveryCache() {
+        try (AnnotationConfigApplicationContext parent = context(FixtureConfiguration.class)) {
+            AnnotationConfigApplicationContext child = new AnnotationConfigApplicationContext();
+            child.setParent(parent);
+            child.refresh();
+            AtomicInteger scanCalls = new AtomicInteger();
+            try {
+                ApplicationClassDiscovery.cachedScan(
+                        child, "child-execution", "classgraph:child-key", scanCalls::incrementAndGet);
+                ApplicationClassDiscovery.cachedScan(
+                        child, "child-execution", "classgraph:child-key", scanCalls::incrementAndGet);
+
+                assertEquals(2, scanCalls.get());
+                assertTrue(parent.containsLocalBean("mapInBootDiscoveryScanCache"));
+                assertFalse(child.containsLocalBean("mapInBootDiscoveryScanCache"));
+            } finally {
+                child.close();
+            }
+        }
+    }
+
+    @Test
     void inspectsLazyBeanMetadataWithoutCreatingTheBean() {
         LazyFixture.created = false;
         try (AnnotationConfigApplicationContext context = context(LazyConfiguration.class)) {
             ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                    context, "security-class-discovery-test", "후보");
+                    context, "execution-proxy", "security-class-discovery-test", "후보");
 
             assertTrue(discovery.targetClasses().stream()
                     .anyMatch(type -> type.getName().equals(LazyFixture.class.getName())));
@@ -85,7 +183,7 @@ class ApplicationClassDiscoveryTest {
             assertNotNull(BytecodeUsageScanner.scan(proxyClass).diagnostic());
 
             ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                    context, "security-class-discovery-test", "후보");
+                    context, "execution-aop", "security-class-discovery-test", "후보");
 
             assertFalse(discovery.targetClasses().contains(proxyClass));
             assertFalse(discovery.candidateClassNames().contains(proxyClass.getName()),
@@ -111,7 +209,7 @@ class ApplicationClassDiscoveryTest {
     void resolvesSpringAopJdkAndCglibTargets() {
         try (AnnotationConfigApplicationContext context = context(AopProxyConfiguration.class)) {
             ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                    context, "security-class-discovery-test", "후보");
+                    context, "execution-lazy", "security-class-discovery-test", "후보");
             Set<String> classNames = discovery.targetClasses().stream()
                     .map(Class::getName)
                     .collect(Collectors.toSet());
@@ -126,6 +224,7 @@ class ApplicationClassDiscoveryTest {
 
     private AnnotationConfigApplicationContext context(Class<?> configuration) {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.getBeanFactory().registerSingleton("mapInBootDiscoveryScanCache", new HashMap<String, Object>());
         context.register(configuration);
         context.refresh();
         return context;

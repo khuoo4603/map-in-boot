@@ -65,7 +65,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
         ApplicationClassDiscovery.Discovery discovery;
         try {
             discovery = ApplicationClassDiscovery.discover(
-                    context.applicationContext(), id(), "객체 인가 후보");
+                    context.applicationContext(), context, id(), "객체 인가 후보");
         } catch (RuntimeException exception) {
             return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
                     List.of(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "객체 인가 후보 탐색 실패")));

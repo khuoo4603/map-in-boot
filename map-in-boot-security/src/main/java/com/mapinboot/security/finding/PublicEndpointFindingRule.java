@@ -184,7 +184,7 @@ final class PublicEndpointFindingRule {
         }
     }
 
-    private boolean ready(AnalysisReport report) {
+    boolean ready(AnalysisReport report) {
         return report != null && report.collectionReport() != null
                 && report.collectionReport().statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING) == AnalysisStatus.READY
                 && report.collectionReport().statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_CHAIN) == AnalysisStatus.READY

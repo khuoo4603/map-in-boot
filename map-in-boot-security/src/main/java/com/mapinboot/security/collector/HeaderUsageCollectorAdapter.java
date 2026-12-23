@@ -50,7 +50,7 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "Header 사용");
+                context.applicationContext(), context, id(), "Header 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         boolean partial = discovery.partial();
         Map<String, Usage> usageByKey = new TreeMap<>();
@@ -61,7 +61,8 @@ public class HeaderUsageCollectorAdapter extends AbstractCollectorAdapter {
             boolean externalHandler = ApplicationClassDiscovery.isExternalHandlerClass(targetClass);
             try {
                 partial |= collectDeclarations(targetClass, usageByKey, diagnostics);
-                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(targetClass);
+                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(
+                        targetClass, context.applicationContext(), context);
                 if (result.diagnostic() != null) {
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,

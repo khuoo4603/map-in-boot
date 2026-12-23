@@ -46,7 +46,7 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "Principal 사용");
+                context.applicationContext(), context, id(), "Principal 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         boolean partial = discovery.partial();
         Map<String, Usage> usageByKey = new TreeMap<>();
@@ -56,7 +56,8 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
             }
             try {
                 collectDeclarations(targetClass, usageByKey);
-                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(targetClass);
+                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(
+                        targetClass, context.applicationContext(), context);
                 if (result.diagnostic() != null) {
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,

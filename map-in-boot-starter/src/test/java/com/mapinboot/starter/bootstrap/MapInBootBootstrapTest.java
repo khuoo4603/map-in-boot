@@ -12,6 +12,7 @@ import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
+import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Evidence;
@@ -24,6 +25,10 @@ import com.mapinboot.starter.autoconfigure.MapInBootAutoConfiguration;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.snapshot.LocalSnapshotStore;
 import com.mapinboot.starter.snapshot.SnapshotJsonCodec;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.time.Duration;
 import java.time.Instant;
 import java.nio.file.Files;
@@ -35,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -50,6 +56,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.MapPropertySource;
+import org.slf4j.LoggerFactory;
+import org.springframework.mock.web.MockServletContext;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,6 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -155,16 +165,21 @@ class MapInBootBootstrapTest {
 
     @Test
     void executorShutsDownWhenApplicationContextCloses() {
-        AnnotationConfigApplicationContext context = context(Map.of());
-        ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
-        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
-        context.publishEvent(readyEvent(context));
-        await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(Map.of())) {
+            ExecutorService executor = context.getBean("mapInBootExecutor", ExecutorService.class);
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")) || bootstrap.failureCode() != null);
+            int eventCountBeforeClose = logs.events().size();
 
-        context.close();
+            context.close();
 
-        assertTrue(executor.isShutdown());
-        assertTrue(executor.isTerminated());
+            assertEquals(eventCountBeforeClose, logs.events().size());
+            assertTrue(executor.isShutdown());
+            assertTrue(executor.isTerminated());
+        }
     }
 
     @Test
@@ -178,6 +193,8 @@ class MapInBootBootstrapTest {
         ExecutorService hostExecutor = context.getBean("hostExecutor", ExecutorService.class);
         MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
         BlockingCollector collector = context.getBean(BlockingCollector.class);
+        ClassLoader hostClassLoader = hostExecutor.submit(
+                () -> Thread.currentThread().getContextClassLoader()).get(1, TimeUnit.SECONDS);
 
         try {
             context.publishEvent(readyEvent(context));
@@ -195,12 +212,54 @@ class MapInBootBootstrapTest {
             assertFalse(Files.exists(snapshots), "종료된 Context의 Snapshot 저장소가 생성되지 않아야 합니다.");
             assertFalse(hostExecutor.isShutdown());
             assertEquals("host-ready", hostExecutor.submit(() -> "host-ready").get(1, TimeUnit.SECONDS));
+            assertSame(hostClassLoader, hostExecutor.submit(
+                    () -> Thread.currentThread().getContextClassLoader()).get(1, TimeUnit.SECONDS));
         } finally {
             collector.release.countDown();
             if (context.isActive()) {
                 context.close();
             }
             hostExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void interruptingActiveAnalysisPublishesFailureAndKeepsPriorSnapshot() throws Exception {
+        Path snapshots = tempDirectory.resolve("interrupted-analysis");
+        String serviceId = "interrupted-analysis";
+        String previousSnapshotId;
+        try (AnnotationConfigApplicationContext previous = context(Map.of(
+                "spring.application.name", serviceId,
+                "mapinboot.snapshot.directory", snapshots.toString()), ReadyAdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = previous.getBean(MapInBootBootstrap.class);
+            previous.publishEvent(readyEvent(previous));
+            await(() -> bootstrap.persistedSnapshot() != null);
+            previousSnapshotId = bootstrap.persistedSnapshot().snapshotId();
+        }
+
+        AnnotationConfigApplicationContext context = context(Map.of(
+                "spring.application.name", serviceId,
+                "mapinboot.snapshot.directory", snapshots.toString()), BlockingAnalysisConfiguration.class);
+        BlockingCollector collector = context.getBean(BlockingCollector.class);
+        MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+        try {
+            context.publishEvent(readyEvent(context));
+            assertTrue(collector.started.await(2, TimeUnit.SECONDS));
+            assertEquals(previousSnapshotId, bootstrap.persistedSnapshot().snapshotId());
+
+            collector.interruptWorker();
+            assertTrue(collector.interrupted.await(1, TimeUnit.SECONDS));
+            await(() -> "FAILED".equals(bootstrap.executionPhase()));
+
+            assertTrue(collector.interruptPreserved());
+            assertEquals(ErrorCode.ADAPTER_FAILED.getCode(), bootstrap.failureCode());
+            assertEquals(previousSnapshotId, bootstrap.persistedSnapshot().snapshotId());
+            assertNull(bootstrap.snapshot());
+        } finally {
+            collector.release.countDown();
+            if (context.isActive()) {
+                context.close();
+            }
         }
     }
 
@@ -258,12 +317,71 @@ class MapInBootBootstrapTest {
 
             assertTrue(store.saveCompleted.await(2, TimeUnit.SECONDS));
             assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
-            assertNotNull(bootstrap.persistedSnapshot());
-            assertEquals(bootstrap.snapshot().snapshotId(), bootstrap.persistedSnapshot().snapshotId());
+            assertNull(bootstrap.persistedSnapshot(), "닫힌 Context는 늦은 저장 결과를 상태로 게시하지 않아야 합니다.");
+            assertEquals(bootstrap.snapshot().snapshotId(),
+                    store.loadLatest("close-during-save").orElseThrow().snapshotId());
             assertEquals(1, fileCount(snapshots));
         } finally {
             store.release.countDown();
             if (context.isActive()) context.close();
+        }
+    }
+
+    @Test
+    void olderContextSaveCannotReplaceNewerSameServiceSnapshot() throws Exception {
+        Path snapshots = tempDirectory.resolve("context-save-generation");
+        Map<String, Object> properties = Map.of(
+                "spring.application.name", "context-save-generation",
+                "mapinboot.snapshot.directory", snapshots.toString());
+        AnnotationConfigApplicationContext olderContext = context(
+                properties, BlockingSaveConfiguration.class, ReadyAdapterConfiguration.class);
+        BlockingSaveSnapshotStore blockingStore = olderContext.getBean(BlockingSaveSnapshotStore.class);
+        ExecutorService olderExecutor = olderContext.getBean("mapInBootExecutor", ExecutorService.class);
+        MapInBootBootstrap olderBootstrap = olderContext.getBean(MapInBootBootstrap.class);
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO)) {
+            try {
+                olderContext.publishEvent(readyEvent(olderContext));
+                assertTrue(blockingStore.saveStarted.await(2, TimeUnit.SECONDS));
+                Snapshot olderSnapshot = olderBootstrap.snapshot();
+                assertNotNull(olderSnapshot);
+
+                olderContext.close();
+                assertTrue(blockingStore.interrupted.await(1, TimeUnit.SECONDS));
+                assertFalse(olderExecutor.isTerminated());
+
+                try (AnnotationConfigApplicationContext newerContext = context(
+                        properties, ReadyAdapterConfiguration.class)) {
+                    MapInBootBootstrap newerBootstrap = newerContext.getBean(MapInBootBootstrap.class);
+                    newerContext.publishEvent(readyEvent(newerContext));
+                    await(() -> newerBootstrap.snapshot() != null
+                            && newerBootstrap.persistedSnapshot() != null
+                            && !"ANALYZING".equals(newerBootstrap.executionPhase()));
+                    Snapshot newerSnapshot = newerBootstrap.snapshot();
+                    assertEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
+                    assertEquals(olderSnapshot.runtimeArchitecture().architectureFingerprint(),
+                            newerSnapshot.runtimeArchitecture().architectureFingerprint());
+
+                    blockingStore.release.countDown();
+                    assertTrue(blockingStore.saveCompleted.await(2, TimeUnit.SECONDS));
+                    assertTrue(olderExecutor.awaitTermination(2, TimeUnit.SECONDS));
+
+                    Snapshot persisted = newerContext.getBean(LocalSnapshotStore.class)
+                            .loadLatest("context-save-generation").orElseThrow();
+                    assertEquals(newerSnapshot.instanceId(), persisted.instanceId());
+                    assertEquals(newerSnapshot.capturedAt(), persisted.capturedAt());
+                    MapInBootBootstrap.StatusView statusView = newerBootstrap.statusView();
+                    assertEquals("COMPLETED", statusView.executionPhase());
+                    assertEquals(newerSnapshot.snapshotId(), statusView.snapshot().snapshotId());
+                    assertEquals(newerSnapshot.snapshotId(), statusView.persistedSnapshot().snapshotId());
+                    assertNull(olderBootstrap.persistedSnapshot());
+                    assertEquals(1, logs.events().stream()
+                            .filter(event -> event.getFormattedMessage().contains("분석 완료"))
+                            .count(), "닫힌 Context의 늦은 작업은 완료 로그를 추가하지 않아야 합니다.");
+                }
+            } finally {
+                blockingStore.release.countDown();
+                if (olderContext.isActive()) olderContext.close();
+            }
         }
     }
 
@@ -343,15 +461,35 @@ class MapInBootBootstrapTest {
     }
 
     @Test
+    void completionUsesCollectorParticipationCapturedDuringExecution() {
+        try (AnnotationConfigApplicationContext context = context(
+                Map.of("spring.application.name", "single-enabled-check"), StatefulEnabledCollectorConfiguration.class)) {
+            StatefulEnabledCollector collector = context.getBean(StatefulEnabledCollector.class);
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+            context.publishEvent(readyEvent(context));
+            await(() -> "COMPLETED".equals(bootstrap.executionPhase())
+                    || "FAILED".equals(bootstrap.executionPhase()));
+
+            assertEquals(1, collector.enabledCalls());
+            assertEquals("COMPLETED", bootstrap.executionPhase());
+            context.close();
+            assertEquals("COMPLETED", bootstrap.executionPhase());
+            assertNull(bootstrap.failureCode());
+        }
+    }
+
+    @Test
     void bootstrapRunsOnceAfterReadyEventAndPreservesReportsWithoutAdapters() {
-        try (AnnotationConfigApplicationContext context = context(Map.of())) {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(Map.of())) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
             ApplicationReadyEvent event = readyEvent(context);
 
             context.publishEvent(event);
             context.publishEvent(event);
 
-            await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
+            await(() -> "PARTIAL".equals(bootstrap.executionPhase()) || bootstrap.failure() != null);
 
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
@@ -360,6 +498,9 @@ class MapInBootBootstrapTest {
             assertTrue(bootstrap.collectionReport().facts().isEmpty());
             assertTrue(bootstrap.analysisReport().relations().isEmpty());
             assertTrue(bootstrap.snapshot().findings().isEmpty());
+            assertEquals("PARTIAL", bootstrap.executionPhase());
+            assertTrue(logs.events().stream()
+                    .noneMatch(entry -> entry.getFormattedMessage().contains(ErrorCode.INVALID_CONFIG.getCode())));
         }
     }
 
@@ -496,6 +637,109 @@ class MapInBootBootstrapTest {
     }
 
     @Test
+    void foreignReadyEventDoesNotConsumeOwnedContextStart() {
+        try (AnnotationConfigApplicationContext context = context(Map.of(), AdapterConfiguration.class);
+             AnnotationConfigApplicationContext foreignContext = new AnnotationConfigApplicationContext()) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            TestCollector collector = context.getBean(TestCollector.class);
+            TestAnalyzer analyzer = context.getBean(TestAnalyzer.class);
+
+            context.publishEvent(readyEvent(foreignContext));
+            assertEquals("NOT_STARTED", bootstrap.executionPhase());
+            context.publishEvent(readyEvent(context));
+            context.publishEvent(readyEvent(context));
+            await(() -> bootstrap.snapshot() != null || bootstrap.failure() != null);
+
+            assertNull(bootstrap.failure());
+            assertEquals(1, collector.calls());
+            assertEquals(1, analyzer.calls());
+        }
+    }
+
+    @Test
+    void closedContextDoesNotAcceptLateReadyEvent() {
+        try (AnnotationConfigApplicationContext context = context(Map.of(), AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            TestCollector collector = context.getBean(TestCollector.class);
+
+            context.close();
+            bootstrap.onApplicationEvent(readyEvent(context));
+
+            assertEquals("NOT_STARTED", bootstrap.executionPhase());
+            assertEquals(0, collector.calls());
+        }
+    }
+
+    @Test
+    void acceptedReadyTaskQueuedAcrossCloseDoesNotStartAnalysis() throws Exception {
+        CountDownLatch executeEntered = new CountDownLatch(1);
+        CountDownLatch releaseSubmission = new CountDownLatch(1);
+        AtomicReference<Runnable> queuedTask = new AtomicReference<>();
+        Executor blockingSubmission = command -> {
+            queuedTask.set(command);
+            executeEntered.countDown();
+            try {
+                if (!releaseSubmission.await(2, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Executor 등록 장벽 대기 시간 초과");
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Executor 등록 장벽 대기 중단", exception);
+            }
+        };
+
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false"), blockingSubmission, AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            TestCollector collector = context.getBean(TestCollector.class);
+            AtomicReference<RuntimeException> eventFailure = new AtomicReference<>();
+            Thread readyThread = new Thread(() -> {
+                try {
+                    bootstrap.onApplicationEvent(readyEvent(context));
+                } catch (RuntimeException exception) {
+                    eventFailure.set(exception);
+                }
+            }, "ready-submission-race-test");
+
+            readyThread.start();
+            assertTrue(executeEntered.await(2, TimeUnit.SECONDS));
+            context.close();
+            releaseSubmission.countDown();
+            readyThread.join(1_000);
+
+            assertFalse(readyThread.isAlive());
+            assertNull(eventFailure.get());
+            assertNotNull(queuedTask.get());
+            queuedTask.get().run();
+            assertEquals(0, collector.calls());
+            assertNull(bootstrap.snapshot());
+            assertTrue(logs.events().stream().noneMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")));
+        } finally {
+            releaseSubmission.countDown();
+        }
+    }
+
+    @Test
+    void rejectedReadyEventSubmissionBecomesTerminalWithoutRunningAdapters() {
+        Executor rejectingExecutor = command -> {
+            throw new RejectedExecutionException();
+        };
+        try (AnnotationConfigApplicationContext context = context(
+                Map.of(), rejectingExecutor, AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+
+            context.publishEvent(readyEvent(context));
+
+            assertEquals("FAILED", bootstrap.executionPhase());
+            assertEquals(ErrorCode.ADAPTER_FAILED.getCode(), bootstrap.failureCode());
+            assertEquals(0, context.getBean(TestCollector.class).calls());
+            assertEquals(0, context.getBean(TestAnalyzer.class).calls());
+        }
+    }
+
+    @Test
     void bootstrapPreservesReportsWhenFindingEvaluationFails() {
         try (AnnotationConfigApplicationContext context = context(
                 Map.of("spring.application.name", "test-service"), FailingFindingConfiguration.class)) {
@@ -512,19 +756,302 @@ class MapInBootBootstrapTest {
     }
 
     @Test
-    void bootstrapExposesFindingRuleDiagnosticsWhenEvaluationFails() {
+    void bootstrapPublishesValidFindingsWithIncompleteRuleCoverage() {
         try (AnnotationConfigApplicationContext context = context(
                 Map.of("spring.application.name", "test-service"), DiagnosticFindingConfiguration.class)) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
 
             context.publishEvent(readyEvent(context));
-            await(() -> bootstrap.failure() != null);
+            await(() -> "PARTIAL".equals(bootstrap.executionPhase()) || bootstrap.failure() != null);
 
+            assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
-            assertNull(bootstrap.snapshot());
+            assertNotNull(bootstrap.snapshot());
+            assertEquals("PARTIAL", bootstrap.executionPhase());
+            assertEquals(List.of("test-finding"), bootstrap.snapshot().findings().stream()
+                    .map(Finding::id).toList());
+            assertEquals(AnalysisStatus.UNKNOWN,
+                    bootstrap.snapshot().analysisStatus().get("finding-rule:TEST_RULE"));
             assertEquals(1, bootstrap.findingDiagnostics().size());
             assertEquals("finding-rule:TEST_RULE", bootstrap.findingDiagnostics().get(0).adapterId());
+        }
+    }
+
+    @Test
+    void logsExactlyTwoInfoEventsWhenWebIsDisabled() {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service"),
+                     ReadyAdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")
+                            || event.getLevel() == Level.ERROR));
+
+            List<ILoggingEvent> info = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.INFO)
+                    .toList();
+            assertEquals(2, info.size(), logs.events().stream()
+                    .map(ILoggingEvent::getFormattedMessage).toList().toString());
+            assertTrue(info.get(0).getFormattedMessage().contains("분석을 시작합니다"));
+            assertTrue(info.get(1).getFormattedMessage().contains("분석 완료 | READY"));
+            assertTrue(info.get(1).getFormattedMessage().contains("Node "));
+            assertTrue(info.get(1).getFormattedMessage().contains("Edge "));
+            assertTrue(info.get(1).getFormattedMessage().contains("Finding "));
+            assertTrue(logs.events().stream().noneMatch(event -> event.getLevel() == Level.DEBUG));
+            assertTrue(logs.events().stream().noneMatch(event -> event.getThrowableProxy() != null));
+        }
+    }
+
+    @Test
+    void logsContextAwareWebAccessPath() {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Map.of(
+                    "spring.application.name", "test-service",
+                    "server.servlet.context-path", "/tenant",
+                    "mapinboot.web.enabled", "true",
+                    "mapinboot.snapshot.directory", tempDirectory.resolve("web-log-context").toString())));
+            context.register(ReadyAdapterConfiguration.class, MapInBootAutoConfiguration.class);
+            context.refresh();
+            assertInstanceOf(org.springframework.web.context.WebApplicationContext.class, context);
+            assertTrue(context.getEnvironment().getProperty("mapinboot.web.enabled", Boolean.class, true));
+            assertEquals("/tenant", context.getEnvironment().getProperty("server.servlet.context-path"));
+
+            SpringApplication application = new SpringApplication(TestApplication.class);
+            application.setMainApplicationClass(TestApplication.class);
+            context.publishEvent(new ApplicationReadyEvent(application, new String[0], context, Duration.ZERO));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 결과 조회")
+                            || event.getLevel() == Level.ERROR));
+
+            List<String> info = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.INFO)
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .toList();
+            assertEquals(3, info.size(), info.toString());
+            assertTrue(info.get(2).endsWith("/tenant/mapinboot/"));
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            assertTrue(bootstrap.collectionReport().statusByAdapter().keySet().stream()
+                    .noneMatch(id -> id.toLowerCase(java.util.Locale.ROOT).contains("security")));
+            assertTrue(bootstrap.analysisReport().statusByAdapter().keySet().stream()
+                    .noneMatch(id -> id.toLowerCase(java.util.Locale.ROOT).contains("security")));
+            assertTrue(logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .noneMatch(event -> event.getFormattedMessage()
+                            .toLowerCase(java.util.Locale.ROOT).contains("security")));
+        }
+    }
+
+    @Test
+    void aggregatesPartialDiagnosticsWithoutLoggingTheirSummary() {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service"),
+                     AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")
+                            || event.getLevel() == Level.ERROR));
+
+            List<ILoggingEvent> warnings = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .toList();
+            assertEquals(2, warnings.size(), logs.events().stream()
+                    .map(ILoggingEvent::getFormattedMessage).toList().toString());
+            assertTrue(warnings.stream().allMatch(event -> event.getFormattedMessage().startsWith("[Map in Boot]")));
+            assertTrue(warnings.stream().noneMatch(event -> event.getFormattedMessage().contains("부분 확인")));
+            assertTrue(logs.events().stream().filter(event -> event.getLevel() == Level.INFO).count() == 2);
+        }
+    }
+
+    @Test
+    void includesCoverageInFiveGroupWarningLimit() {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service"),
+                     ReadyAdapterConfiguration.class, ManyFailureCollectorConfiguration.class,
+                     ManyCoverageFindingConfiguration.class)) {
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")
+                            || event.getLevel() == Level.ERROR));
+
+            List<ILoggingEvent> warnings = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .toList();
+            assertEquals(6, warnings.size(), warnings.stream()
+                    .map(ILoggingEvent::getFormattedMessage).toList().toString());
+            assertEquals(5, warnings.stream()
+                    .filter(event -> !event.getFormattedMessage().contains("추가 진단")).count());
+            assertEquals(1, warnings.stream()
+                    .filter(event -> event.getFormattedMessage().contains("추가 진단")).count());
+            List<ILoggingEvent> coverageWarnings = warnings.stream()
+                    .filter(event -> event.getFormattedMessage().contains("Finding Rule 평가 범위 불완전"))
+                    .toList();
+            assertEquals(1, coverageWarnings.size());
+            assertTrue(coverageWarnings.get(0).getFormattedMessage().contains("CHAIN_MISSING"));
+            assertFalse(coverageWarnings.get(0).getFormattedMessage().contains("COVERAGE-SUMMARY-CANARY"));
+            assertTrue(warnings.stream().anyMatch(event -> event.getFormattedMessage().contains("Collector 부분 실패")));
+        }
+    }
+
+    @Test
+    void debugTraceOmitsExceptionMessagesAndSuppressedPayloads() {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.DEBUG);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service",
+                             "logging.level.com.mapinboot", "DEBUG"),
+                     ReadyAdapterConfiguration.class, SensitiveFindingConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event -> event.getLevel() == Level.ERROR)
+                    && logs.events().stream().anyMatch(event -> event.getLevel() == Level.DEBUG));
+
+            String output = logs.events().stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .reduce("", (left, right) -> left + "\n" + right);
+            assertEquals(ErrorCode.ADAPTER_FAILED.getCode(), bootstrap.failureCode());
+            assertTrue(output.contains("안전 진단 상세"), output);
+            assertFalse(output.contains("MESSAGE-CANARY"));
+            assertFalse(output.contains("CAUSE-CANARY"));
+            assertFalse(output.contains("SUPPRESSED-CANARY"));
+            assertFalse(output.contains("PASSWORD-CANARY"));
+            assertFalse(output.contains("TOKEN-CANARY"));
+            assertFalse(output.contains("SELECT-CANARY"));
+            assertFalse(output.contains("SESSION-CANARY"));
+            assertFalse(output.contains("PATH-CANARY"));
+            assertTrue(logs.events().stream().noneMatch(event -> event.getThrowableProxy() != null));
+            assertEquals(1, logs.events().stream().filter(event -> event.getLevel() == Level.ERROR).count());
+            assertEquals(1, logs.events().stream().filter(event -> event.getLevel() == Level.INFO).count());
+            String terminal = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.ERROR)
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .findFirst().orElseThrow();
+            assertTrue(terminal.startsWith("[Map in Boot] 분석 실패"));
+            assertTrue(terminal.contains(ErrorCode.ADAPTER_FAILED.getCode()));
+            assertFalse(output.contains("분석 완료"));
+            assertFalse(output.contains("분석 결과 조회"));
+            String trace = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.DEBUG)
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(trace.lines().count() <= 40);
+            assertTrue(trace.lines().filter(line -> line.startsWith("  at ")).count() <= 20);
+        }
+    }
+
+    @Test
+    void rootDebugDoesNotAuthorizeSdkTrace() {
+        for (Map<String, Object> loggingProperties : List.<Map<String, Object>>of(
+                Map.of(), Map.of("logging.level.root", "DEBUG"))) {
+            Map<String, Object> properties = new HashMap<>(loggingProperties);
+            properties.put("mapinboot.web.enabled", "false");
+            properties.put("spring.application.name", "test-service");
+            try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.DEBUG);
+                 AnnotationConfigApplicationContext context = context(
+                         properties, ReadyAdapterConfiguration.class, SensitiveFindingConfiguration.class)) {
+                MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+                context.publishEvent(readyEvent(context));
+                await(() -> logs.events().stream().anyMatch(event -> event.getLevel() == Level.ERROR));
+
+                assertEquals(ErrorCode.ADAPTER_FAILED.getCode(), bootstrap.failureCode());
+                assertTrue(logs.events().stream().noneMatch(event ->
+                        event.getFormattedMessage().contains("안전 진단 상세")));
+            }
+        }
+    }
+
+    @Test
+    void limitsDetailedWarningGroupsAndCountsRepeatedDiagnostics() {
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service"),
+                     ManyFailureCollectorConfiguration.class)) {
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")
+                            || event.getLevel() == Level.ERROR));
+
+            List<ILoggingEvent> warnings = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .toList();
+            assertEquals(6, warnings.size());
+            assertEquals(5, warnings.stream()
+                    .filter(event -> !event.getFormattedMessage().contains("추가 진단")).count());
+            assertEquals(1, warnings.stream()
+                    .filter(event -> event.getFormattedMessage().contains("추가 진단")).count());
+            assertTrue(warnings.stream().anyMatch(event -> event.getFormattedMessage().contains("추가 진단")));
+            assertTrue(warnings.stream().noneMatch(event -> event.getFormattedMessage().contains("\r")
+                    || event.getFormattedMessage().contains("\nTOKEN")));
+        }
+
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service"),
+                     RepeatedDiagnosticCollectorConfiguration.class)) {
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")
+                            || event.getLevel() == Level.ERROR));
+
+            assertTrue(logs.events().stream().anyMatch(event -> event.getLevel() == Level.WARN
+                    && event.getFormattedMessage().contains("100건")));
+        }
+    }
+
+    @Test
+    void includesSnapshotIssuesInTheRunWarningLimit() throws Exception {
+        Path directory = tempDirectory.resolve("combined-warning-limit");
+        Map<String, Object> properties = Map.of(
+                "mapinboot.web.enabled", "false",
+                "spring.application.name", "combined-warning-limit",
+                "mapinboot.snapshot.directory", directory.toString());
+        try (AnnotationConfigApplicationContext context = context(properties, ReadyAdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            context.publishEvent(readyEvent(context));
+            await(() -> bootstrap.persistedSnapshot() != null || bootstrap.failureCode() != null);
+            assertNull(bootstrap.failureCode());
+        }
+
+        Path validSnapshot;
+        try (var files = Files.list(directory)) {
+            validSnapshot = files.filter(path -> path.getFileName().toString().startsWith("snapshot-"))
+                    .findFirst().orElseThrow();
+        }
+        Path corruptedSnapshot = directory.resolve(
+                "snapshot-12345678-1234-1234-1234-123456789012.json");
+        Files.copy(validSnapshot, corruptedSnapshot);
+        Files.writeString(corruptedSnapshot, "{broken-json");
+
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     properties, ReadyAdapterConfiguration.class, ManyFailureCollectorConfiguration.class)) {
+            context.publishEvent(readyEvent(context));
+            await(() -> logs.events().stream().anyMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")
+                            || event.getLevel() == Level.ERROR));
+
+            List<ILoggingEvent> warnings = logs.events().stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .toList();
+            assertEquals(6, warnings.size(), warnings.stream()
+                    .map(ILoggingEvent::getFormattedMessage).toList().toString());
+            assertEquals(5, warnings.stream()
+                    .filter(event -> !event.getFormattedMessage().contains("추가 진단")).count());
+            assertEquals(1, warnings.stream()
+                    .filter(event -> event.getFormattedMessage().contains("추가 진단")).count());
+            List<ILoggingEvent> snapshotWarnings = warnings.stream()
+                    .filter(event -> event.getFormattedMessage().contains("snapshot-store"))
+                    .toList();
+            assertEquals(1, snapshotWarnings.size());
+            assertTrue(snapshotWarnings.get(0).getFormattedMessage().contains("2건"),
+                    snapshotWarnings.stream().map(ILoggingEvent::getFormattedMessage).toList().toString());
         }
     }
 
@@ -772,9 +1299,48 @@ class MapInBootBootstrapTest {
         }
     }
 
+    private static final class CapturedSdkLogs implements AutoCloseable {
+        private final Logger logger = (Logger) LoggerFactory.getLogger(MapInBootBootstrap.class);
+        private final Level previousLevel = logger.getLevel();
+        private final boolean previousAdditive = logger.isAdditive();
+        private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+        private CapturedSdkLogs(Level level) {
+            appender.setContext(logger.getLoggerContext());
+            appender.start();
+            logger.addAppender(appender);
+            logger.setLevel(level);
+            logger.setAdditive(false);
+        }
+
+        private List<ILoggingEvent> events() {
+            return List.copyOf(appender.list);
+        }
+
+        @Override
+        public void close() {
+            logger.detachAppender(appender);
+            appender.stop();
+            logger.setLevel(previousLevel);
+            logger.setAdditive(previousAdditive);
+        }
+    }
+
+    static class FailingCollector extends AbstractCollectorAdapter {
+        FailingCollector(String id) {
+            super(id, "로그 집계 오류 수집기", Set.of());
+        }
+
+        @Override
+        public CollectionResult collect(CollectionContext context) {
+            throw new IllegalStateException("COLLECTOR-EXCEPTION-CANARY");
+        }
+    }
+
     private long fileCount(Path directory) throws java.io.IOException {
         try (java.util.stream.Stream<Path> paths = Files.list(directory)) {
-            return paths.count();
+            return paths.filter(path -> path.getFileName().toString()
+                    .matches("snapshot-[0-9a-fA-F-]{36}\\.json")).count();
         }
     }
 
@@ -859,6 +1425,64 @@ class MapInBootBootstrapTest {
     }
 
     @Configuration(proxyBeanMethods = false)
+    static class StatefulEnabledCollectorConfiguration {
+        @Bean
+        StatefulEnabledCollector statefulEnabledCollector() {
+            return new StatefulEnabledCollector();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ManyFailureCollectorConfiguration {
+        @Bean
+        FailingCollector collectorOne() {
+            return new FailingCollector("bad\r\nTOKEN");
+        }
+
+        @Bean
+        FailingCollector collectorTwo() {
+            return new FailingCollector("collector-two");
+        }
+
+        @Bean
+        FailingCollector collectorThree() {
+            return new FailingCollector("collector-three");
+        }
+
+        @Bean
+        FailingCollector collectorFour() {
+            return new FailingCollector("collector-four");
+        }
+
+        @Bean
+        FailingCollector collectorFive() {
+            return new FailingCollector("collector-five");
+        }
+
+        @Bean
+        FailingCollector collectorSix() {
+            return new FailingCollector("collector-six");
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class RepeatedDiagnosticCollectorConfiguration {
+        @Bean
+        AbstractCollectorAdapter repeatedDiagnosticCollector() {
+            return new AbstractCollectorAdapter("repeated", "반복 진단 수집기", Set.of()) {
+                @Override
+                public CollectionResult collect(CollectionContext context) {
+                    List<AdapterDiagnostic> diagnostics = java.util.stream.IntStream.range(0, 100)
+                            .mapToObj(ignored -> new AdapterDiagnostic(
+                                    id(), ErrorCode.INVALID_STATE, "반복 진단"))
+                            .toList();
+                    return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.PARTIAL, diagnostics);
+                }
+            };
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
     static class BlockingAnalysisConfiguration {
         @Bean
         BlockingCollector blockingCollector() {
@@ -878,6 +1502,7 @@ class MapInBootBootstrapTest {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final CountDownLatch interrupted = new CountDownLatch(1);
+        private volatile Thread runningThread;
         private volatile boolean interruptPreserved;
 
         BlockingCollector() {
@@ -886,6 +1511,9 @@ class MapInBootBootstrapTest {
 
         @Override
         public CollectionResult collect(CollectionContext context) {
+            runningThread = Thread.currentThread();
+            Thread.currentThread().setContextClassLoader(
+                    new ClassLoader(Thread.currentThread().getContextClassLoader()) { });
             started.countDown();
             try {
                 release.await();
@@ -899,6 +1527,10 @@ class MapInBootBootstrapTest {
 
         boolean interruptPreserved() {
             return interruptPreserved;
+        }
+
+        void interruptWorker() {
+            runningThread.interrupt();
         }
     }
 
@@ -978,6 +1610,47 @@ class MapInBootBootstrapTest {
     }
 
     @Configuration(proxyBeanMethods = false)
+    static class SensitiveFindingConfiguration {
+        @Bean
+        FindingEvaluator findingEvaluator() {
+            return ignored -> {
+                IllegalStateException failure = new IllegalStateException(
+                        "MESSAGE-CANARY password=PASSWORD-CANARY token=TOKEN-CANARY");
+                failure.initCause(new IllegalArgumentException(
+                        "CAUSE-CANARY SELECT-CANARY session=SESSION-CANARY path=PATH-CANARY"));
+                failure.addSuppressed(new IllegalStateException(
+                        "SUPPRESSED-CANARY token=TOKEN-CANARY session=SESSION-CANARY"));
+                throw failure;
+            };
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ManyCoverageFindingConfiguration {
+        @Bean
+        FindingEvaluator findingEvaluator() {
+            List<AdapterDiagnostic> diagnostics = List.of(
+                    "CHAIN_MISSING", "CHAIN_ORDER", "PUBLIC_ENDPOINT", "METHOD_MISMATCH",
+                    "FILTER_ORDER", "OBJECT_BINDING", "STATE_BYPASS").stream()
+                    .map(ruleId -> new AdapterDiagnostic(
+                            "finding-coverage:" + ruleId, ErrorCode.INVALID_STATE, "COVERAGE-SUMMARY-CANARY"))
+                    .toList();
+            return new FindingEvaluator() {
+                @Override
+                public List<Finding> evaluate(com.mapinboot.core.analysis.model.AnalysisReport report) {
+                    return List.of();
+                }
+
+                @Override
+                public FindingEvaluation evaluateWithDiagnostics(
+                        com.mapinboot.core.analysis.model.AnalysisReport report) {
+                    return new FindingEvaluation(List.of(), diagnostics);
+                }
+            };
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
     static class DiagnosticFindingConfiguration {
         @Bean
         FindingEvaluator findingEvaluator() {
@@ -990,7 +1663,9 @@ class MapInBootBootstrapTest {
                 @Override
                 public FindingEvaluation evaluateWithDiagnostics(
                         com.mapinboot.core.analysis.model.AnalysisReport report) {
-                    return new FindingEvaluation(List.of(), List.of(
+                    Finding finding = new Finding("test-finding", "TEST_RULE", "테스트 Finding", "확인된 결과",
+                            Confidence.LIKELY, List.of(), List.of(), List.of(), "근거 확인");
+                    return new FindingEvaluation(List.of(finding), List.of(
                             new AdapterDiagnostic("finding-rule:TEST_RULE", ErrorCode.ADAPTER_FAILED,
                                     "규칙 진단")));
                 }
@@ -1088,15 +1763,18 @@ class MapInBootBootstrapTest {
         public java.util.Optional<com.mapinboot.core.snapshot.Snapshot> save(
                 com.mapinboot.core.snapshot.Snapshot snapshot, boolean complete) {
             saveStarted.countDown();
+            boolean wasInterrupted = false;
             while (true) {
                 try {
                     release.await();
                     break;
                 } catch (InterruptedException exception) {
+                    wasInterrupted = true;
                     interrupted.countDown();
                 }
             }
             try {
+                if (wasInterrupted) Thread.currentThread().interrupt();
                 return super.save(snapshot, complete);
             } finally {
                 saveCompleted.countDown();
@@ -1140,6 +1818,19 @@ class MapInBootBootstrapTest {
             CollectionResult result = super.collect(context);
             return new CollectionResult(result.adapterId(), result.facts(), result.evidence(), AnalysisStatus.READY,
                     result.diagnostics());
+        }
+    }
+
+    static class StatefulEnabledCollector extends TestCollector {
+        private final AtomicInteger enabledCalls = new AtomicInteger();
+
+        @Override
+        public boolean enabled() {
+            return enabledCalls.getAndIncrement() == 0;
+        }
+
+        int enabledCalls() {
+            return enabledCalls.get();
         }
     }
 

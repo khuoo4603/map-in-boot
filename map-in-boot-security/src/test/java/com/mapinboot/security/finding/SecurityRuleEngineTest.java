@@ -767,7 +767,8 @@ class SecurityRuleEngineTest {
 
         assertTrue(evaluation.findings().stream().anyMatch(finding -> "CHAIN_MISSING".equals(finding.ruleId())));
         assertTrue(evaluation.findings().stream().noneMatch(finding -> "OBJECT_BINDING".equals(finding.ruleId())));
-        assertTrue(evaluation.diagnostics().isEmpty());
+        assertEquals(List.of("finding-coverage:METHOD_MISMATCH"),
+                evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
     }
 
     @Test
@@ -792,6 +793,79 @@ class SecurityRuleEngineTest {
         assertEquals(1, evaluation.diagnostics().size());
         assertEquals("finding-rule:FIRST_FAILURE", evaluation.diagnostics().get(0).adapterId());
         assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
+    }
+
+    @Test
+    void linksSuccessfulFindingWhenAnotherRuleFails() {
+        String evidenceId = "partial-rule-evidence";
+        Fact requirement = objectRequirement("OrdersController#load(java.lang.String)",
+                "object-requirement|partial", evidenceId);
+        Fact path = objectPath(requirement, "OrdersController#load(java.lang.String):20",
+                "object-path|partial", evidenceId);
+        List<Evidence> evidence = List.of(
+                new Evidence(evidenceId, EvidenceSource.RUNTIME, "test", "shared evidence"));
+        AnalysisReport report = new AnalysisReport(
+                new CollectionReport(List.of(requirement, path), evidence, Map.of(), List.of()),
+                List.of(), evidence, Map.of(), List.of());
+        SecurityGraph graph = new GraphBuilder().build("orders", report);
+        Rule firstFailure = rule("FIRST_FAILURE", 1, facts -> {
+            throw new IllegalStateException("failure details must not be exposed");
+        });
+        Rule objectBinding = rule("OBJECT_BINDING", 2, facts -> facts.<List<Finding>>get("findings")
+                .addAll(new ObjectBindingFindingRule().evaluate(report)));
+        SecurityRuleEngine engine = new SecurityRuleEngine(List.of(firstFailure, objectBinding));
+
+        FindingEvaluation evaluation = engine.evaluateWithDiagnostics(report, graph);
+
+        assertEquals(List.of("finding-rule:FIRST_FAILURE"),
+                evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        Finding finding = evaluation.findings().get(0);
+        assertEquals(List.of(nodeId(graph, requirement.subjectKey()), nodeId(graph, path.subjectKey()))
+                .stream().sorted().toList(), finding.nodeIds());
+        assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
+    }
+
+    @Test
+    void reportsIncompleteRuleCoverageWithoutTreatingSkipsAsFailures() {
+        AnalysisReport partial = new AnalysisReport(
+                new CollectionReport(List.of(), List.of(), Map.of(
+                        "starter-endpoint-mapping", AnalysisStatus.PARTIAL,
+                        "security-chain", AnalysisStatus.UNKNOWN,
+                        "security-method-authorization", AnalysisStatus.PARTIAL,
+                        "security-object-authorization", AnalysisStatus.PARTIAL,
+                        "security-business-state", AnalysisStatus.UNKNOWN), List.of()),
+                List.of(), List.of(), Map.of(
+                        "security-endpoint-chain-matching", AnalysisStatus.PARTIAL,
+                        "security-method-authorization-analysis", AnalysisStatus.PARTIAL), List.of());
+
+        FindingEvaluation evaluation = new SecurityRuleEngine().evaluateWithDiagnostics(partial);
+
+        assertEquals(List.of(
+                        "finding-coverage:CHAIN_MISSING",
+                        "finding-coverage:CHAIN_ORDER",
+                        "finding-coverage:PUBLIC_ENDPOINT",
+                        "finding-coverage:METHOD_MISMATCH",
+                        "finding-coverage:FILTER_ORDER",
+                        "finding-coverage:OBJECT_BINDING",
+                        "finding-coverage:STATE_BYPASS"),
+                evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        assertTrue(evaluation.findings().isEmpty());
+        assertTrue(new SecurityRuleEngine().evaluate(partial).isEmpty());
+
+        AnalysisReport completeEmpty = new AnalysisReport(
+                new CollectionReport(List.of(), List.of(), Map.of(
+                        "starter-endpoint-mapping", AnalysisStatus.READY,
+                        "security-chain", AnalysisStatus.READY,
+                        "security-method-authorization", AnalysisStatus.READY,
+                        "security-object-authorization", AnalysisStatus.READY,
+                        "security-business-state", AnalysisStatus.READY), List.of()),
+                List.of(), List.of(), Map.of(
+                        "security-endpoint-chain-matching", AnalysisStatus.READY,
+                        "security-method-authorization-analysis", AnalysisStatus.READY), List.of());
+        FindingEvaluation emptyEvaluation = new SecurityRuleEngine().evaluateWithDiagnostics(completeEmpty);
+
+        assertTrue(emptyEvaluation.findings().isEmpty());
+        assertTrue(emptyEvaluation.diagnostics().isEmpty());
     }
 
     @Test
@@ -928,23 +1002,27 @@ class SecurityRuleEngineTest {
     }
 
     @Test
-    void diagnosesConflictingFindingIdsInsteadOfKeepingOneContent() {
+    void keepsIndependentFindingWhenConflictingIdsAreRejected() {
         Finding first = new Finding("collision", "TEST_RULE", "첫 번째", "첫 번째", Confidence.CONFIRMED,
                 List.of(), List.of(), List.of(), "첫 번째 근거");
         Finding second = new Finding("collision", "TEST_RULE", "두 번째", "두 번째", Confidence.LIKELY,
                 List.of(), List.of(), List.of(), "두 번째 근거");
+        Finding independent = new Finding("independent", "OTHER_RULE", "독립 결과", "독립 결과",
+                Confidence.CONFIRMED, List.of(), List.of(), List.of(), "독립 근거");
         SecurityRuleEngine engine = new SecurityRuleEngine(List.of(
                 rule("FIRST", 1, facts -> facts.<List<Finding>>get("findings").add(first)),
-                rule("SECOND", 2, facts -> facts.<List<Finding>>get("findings").add(second))));
+                rule("SECOND", 2, facts -> facts.<List<Finding>>get("findings").add(second)),
+                rule("INDEPENDENT", 3, facts -> facts.<List<Finding>>get("findings").add(independent))));
         AnalysisReport report = new AnalysisReport(
                 new CollectionReport(List.of(), List.of(), Map.of(), List.of()),
                 List.of(), List.of(), Map.of(), List.of());
 
         FindingEvaluation evaluation = engine.evaluateWithDiagnostics(report);
 
-        assertTrue(evaluation.findings().isEmpty());
+        assertEquals(List.of(independent), evaluation.findings());
         assertEquals(List.of("finding-engine"),
                 evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
     }
 
     private Rule rule(String name, int priority, Consumer<Facts> action) {

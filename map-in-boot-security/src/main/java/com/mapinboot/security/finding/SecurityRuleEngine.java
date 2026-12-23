@@ -5,7 +5,9 @@ import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.error.FindingEvaluationException;
+import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
@@ -17,9 +19,12 @@ import com.mapinboot.core.graph.model.GraphEdge;
 import com.mapinboot.core.graph.model.GraphNode;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -32,14 +37,20 @@ import org.jeasy.rules.core.DefaultRulesEngine;
 
 // 7개 Security Finding Rule의 단일 평가 진입점
 public class SecurityRuleEngine implements FindingEvaluator {
+    private static final Log log = LogFactory.getLog(SecurityRuleEngine.class);
     private static final String REPORT_FACT = "analysisReport";
     private static final String FINDINGS_FACT = "findings";
     private static final String DIAGNOSTICS_FACT = "diagnostics";
+    private static final String COVERAGE_DIAGNOSTIC_PREFIX = "finding-coverage:";
 
     private final DefaultRulesEngine rulesEngine;
     private final Rules rules;
 
     public SecurityRuleEngine() {
+        this(false);
+    }
+
+    public SecurityRuleEngine(boolean detailedDebugEnabled) {
         ChainMissingFindingRule chainMissingRule = new ChainMissingFindingRule();
         ChainOrderFindingRule chainOrderRule = new ChainOrderFindingRule();
         PublicEndpointFindingRule publicEndpointRule = new PublicEndpointFindingRule();
@@ -58,20 +69,27 @@ public class SecurityRuleEngine implements FindingEvaluator {
                 new FindingRule("STATE_BYPASS", 7, stateBypassRule::evaluate));
         this.rulesEngine = new DefaultRulesEngine(parameters());
         this.rules = rules(registeredRules);
-        this.rulesEngine.registerRuleListener(new FindingRuleListener());
+        this.rulesEngine.registerRuleListener(new FindingRuleListener(detailedDebugEnabled));
     }
 
     SecurityRuleEngine(List<Rule> registeredRules) {
+        this(registeredRules, false);
+    }
+
+    private SecurityRuleEngine(List<Rule> registeredRules, boolean detailedDebugEnabled) {
         this.rulesEngine = new DefaultRulesEngine(parameters());
         this.rules = rules(registeredRules);
-        this.rulesEngine.registerRuleListener(new FindingRuleListener());
+        this.rulesEngine.registerRuleListener(new FindingRuleListener(detailedDebugEnabled));
     }
 
     @Override
     public List<Finding> evaluate(AnalysisReport report) {
         FindingEvaluation evaluation = evaluateWithDiagnostics(report);
-        if (!evaluation.diagnostics().isEmpty()) {
-            throw new FindingEvaluationException(evaluation.diagnostics());
+        List<AdapterDiagnostic> failures = evaluation.diagnostics().stream()
+                .filter(diagnostic -> !isCoverageDiagnostic(diagnostic))
+                .toList();
+        if (!failures.isEmpty()) {
+            throw new FindingEvaluationException(failures);
         }
         return evaluation.findings();
     }
@@ -85,7 +103,7 @@ public class SecurityRuleEngine implements FindingEvaluator {
     public FindingEvaluation evaluateWithDiagnostics(AnalysisReport report, SecurityGraph graph) {
         // Finding 계산과 Graph 참조 검증을 분리해 근거가 불완전한 연결을 방지
         FindingEvaluation evaluation = evaluateWithoutGraph(report);
-        if (graph == null || !evaluation.diagnostics().isEmpty() || evaluation.findings().isEmpty()) {
+        if (graph == null || evaluation.findings().isEmpty()) {
             return evaluation;
         }
         return new FindingEvaluation(linkGraphNodes(evaluation.findings(), report, graph), evaluation.diagnostics());
@@ -99,13 +117,86 @@ public class SecurityRuleEngine implements FindingEvaluator {
         facts.put(FINDINGS_FACT, findings);
         facts.put(DIAGNOSTICS_FACT, diagnostics);
         rulesEngine.fire(rules, facts);
-        try {
-            return new FindingEvaluation(sortedFindings(findings), List.copyOf(diagnostics));
-        } catch (RuntimeException exception) {
-            diagnostics.add(new AdapterDiagnostic("finding-engine", ErrorCode.INVALID_STATE,
-                    "Finding 식별 충돌"));
-            return new FindingEvaluation(List.of(), List.copyOf(diagnostics));
+        diagnostics.addAll(ruleCoverageDiagnostics(report));
+        return new FindingEvaluation(sortedFindings(findings, diagnostics), List.copyOf(diagnostics));
+    }
+
+    private List<AdapterDiagnostic> ruleCoverageDiagnostics(AnalysisReport report) {
+        if (report == null || report.collectionReport() == null) {
+            return List.of();
         }
+        Map<String, AnalysisStatus> collection = report.collectionReport().statusByAdapter();
+        Map<String, AnalysisStatus> analysis = report.statusByAdapter();
+        AnalysisStatus endpointStatus = collection.get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING);
+        boolean endpointScope = endpointStatus == AnalysisStatus.PARTIAL || endpointStatus == AnalysisStatus.UNKNOWN
+                || !FindingData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING).isEmpty();
+        if (!endpointScope) {
+            return objectAndStateCoverageDiagnostics(report, collection);
+        }
+
+        List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        if (!FindingData.chainAnalysisReady(report)) {
+            diagnostics.add(coverage("CHAIN_MISSING", "Endpoint·SecurityChain·MATCHED_BY 입력의 완전성을 확인하지 못했습니다."));
+            diagnostics.add(coverage("CHAIN_ORDER", "Endpoint·SecurityChain·MATCHED_BY 입력의 완전성을 확인하지 못했습니다."));
+        }
+
+        PublicEndpointFindingRule publicEndpoint = new PublicEndpointFindingRule();
+        AnalysisStatus matchingStatus = analysis.get(SecurityConstants.AdapterId.SECURITY_ENDPOINT_CHAIN_MATCHING);
+        if (!publicEndpoint.ready(report) || matchingStatus != AnalysisStatus.READY) {
+            diagnostics.add(coverage("PUBLIC_ENDPOINT", "Endpoint·URL 정책·Chain 연결 입력의 전체 범위를 확인하지 못했습니다."));
+        }
+
+        MethodMismatchFindingRule methodMismatch = new MethodMismatchFindingRule();
+        AnalysisStatus methodCollectionStatus = collection.get(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION);
+        AnalysisStatus methodAnalysisStatus = analysis.get(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION_ANALYSIS);
+        if (!methodMismatch.ready(report) || methodCollectionStatus != AnalysisStatus.READY
+                || matchingStatus != AnalysisStatus.READY || methodAnalysisStatus != AnalysisStatus.READY) {
+            diagnostics.add(coverage("METHOD_MISMATCH", "URL 정책·Method Security 입력의 전체 범위를 확인하지 못했습니다."));
+        }
+
+        FilterOrderFindingRule filterOrder = new FilterOrderFindingRule();
+        AnalysisStatus chainStatus = collection.get(SecurityConstants.AdapterId.SECURITY_CHAIN);
+        if (!filterOrder.available(report) || chainStatus != AnalysisStatus.READY) {
+            diagnostics.add(coverage("FILTER_ORDER", "SecurityChain·Filter 등록 입력의 전체 범위를 확인하지 못했습니다."));
+        }
+        diagnostics.addAll(objectAndStateCoverageDiagnostics(report, collection));
+        return diagnostics;
+    }
+
+    private List<AdapterDiagnostic> objectAndStateCoverageDiagnostics(
+            AnalysisReport report,
+            Map<String, AnalysisStatus> collectionStatuses
+    ) {
+        List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        if (incompleteCollector(collectionStatuses.get("security-object-authorization"))
+                || hasIncompletePaths(report, MapInBootConstants.FactType.OBJECT_ACCESS_PATH)) {
+            diagnostics.add(coverage("OBJECT_BINDING", "일부 객체 접근 경로의 근거가 불완전합니다."));
+        }
+        if (incompleteCollector(collectionStatuses.get("security-business-state"))
+                || hasIncompletePaths(report, MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION)) {
+            diagnostics.add(coverage("STATE_BYPASS", "일부 업무 상태 경로의 근거가 불완전합니다."));
+        }
+        return diagnostics;
+    }
+
+    private boolean incompleteCollector(AnalysisStatus status) {
+        return status == AnalysisStatus.PARTIAL || status == AnalysisStatus.UNKNOWN;
+    }
+
+    private boolean hasIncompletePaths(AnalysisReport report, String factType) {
+        return FindingData.facts(report, factType).stream().anyMatch(fact ->
+                "INCOMPLETE".equals(fact.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))
+                        || "UNRESOLVED".equals(fact.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME)));
+    }
+
+    private AdapterDiagnostic coverage(String ruleId, String summary) {
+        return new AdapterDiagnostic(COVERAGE_DIAGNOSTIC_PREFIX + ruleId, ErrorCode.INVALID_STATE,
+                "Finding Rule [" + ruleId + "] 평가 범위 불완전: " + summary);
+    }
+
+    private boolean isCoverageDiagnostic(AdapterDiagnostic diagnostic) {
+        return diagnostic != null && diagnostic.errorCode() == ErrorCode.INVALID_STATE
+                && diagnostic.adapterId() != null && diagnostic.adapterId().startsWith(COVERAGE_DIAGNOSTIC_PREFIX);
     }
 
     // 실제 Graph Node가 유일하게 대응되는 신규 Finding에만 참조 ID 연결
@@ -351,18 +442,32 @@ public class SecurityRuleEngine implements FindingEvaluator {
                 .skipOnFirstNonTriggeredRule(false);
     }
 
-    private List<Finding> sortedFindings(List<Finding> findings) {
+    private List<Finding> sortedFindings(List<Finding> findings, List<AdapterDiagnostic> diagnostics) {
         Map<String, Finding> findingsById = new TreeMap<>();
+        Set<String> conflictingIds = new HashSet<>();
         for (Finding finding : findings) {
             if (finding == null || finding.id() == null || finding.id().isBlank()) {
-                throw new IllegalStateException("Finding 식별자가 누락되었습니다.");
+                addFindingEngineDiagnostic(diagnostics);
+                continue;
+            }
+            if (conflictingIds.contains(finding.id())) {
+                continue;
             }
             Finding existing = findingsById.putIfAbsent(finding.id(), finding);
             if (existing != null && !existing.equals(finding)) {
-                throw new IllegalStateException("Finding 식별 충돌");
+                findingsById.remove(finding.id());
+                conflictingIds.add(finding.id());
+                addFindingEngineDiagnostic(diagnostics);
             }
         }
         return List.copyOf(findingsById.values());
+    }
+
+    private void addFindingEngineDiagnostic(List<AdapterDiagnostic> diagnostics) {
+        if (diagnostics.stream().noneMatch(diagnostic -> "finding-engine".equals(diagnostic.adapterId()))) {
+            diagnostics.add(new AdapterDiagnostic("finding-engine", ErrorCode.INVALID_STATE,
+                    "Finding 식별 누락 또는 충돌"));
+        }
     }
 
     private record FindingRule(
@@ -403,14 +508,29 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private static final class FindingRuleListener implements RuleListener {
+        private final boolean detailedDebugEnabled;
+
+        private FindingRuleListener(boolean detailedDebugEnabled) {
+            this.detailedDebugEnabled = detailedDebugEnabled;
+        }
+
         @Override
         public void onEvaluationError(Rule rule, Facts facts, Exception exception) {
+            logSafeTrace(exception);
             addDiagnostic(rule, facts);
         }
 
         @Override
         public void onFailure(Rule rule, Facts facts, Exception exception) {
+            logSafeTrace(exception);
             addDiagnostic(rule, facts);
+        }
+
+        private void logSafeTrace(Exception exception) {
+            if (!detailedDebugEnabled || !log.isDebugEnabled()) {
+                return;
+            }
+            log.debug(SafeStackTraceFormatter.format("Finding Rule", exception));
         }
 
         private void addDiagnostic(Rule rule, Facts facts) {

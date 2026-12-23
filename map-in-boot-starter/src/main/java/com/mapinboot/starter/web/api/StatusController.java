@@ -73,10 +73,11 @@ public class StatusController {
             String persistedSnapshotInstanceId
     ) {
         static StatusResponse from(MapInBootBootstrap bootstrap) {
-            CollectionReport collection = bootstrap.collectionReport();
-            AnalysisReport analysis = bootstrap.analysisReport();
-            Snapshot current = bootstrap.snapshot();
-            Snapshot persisted = bootstrap.persistedSnapshot();
+            MapInBootBootstrap.StatusView state = bootstrap.statusView();
+            CollectionReport collection = state.collectionReport();
+            AnalysisReport analysis = state.analysisReport();
+            Snapshot current = state.snapshot();
+            Snapshot persisted = state.persistedSnapshot();
             List<DiagnosticResponse> diagnostics = new ArrayList<>();
             if (collection != null) {
                 diagnostics.addAll(toDiagnostics(collection.diagnostics()));
@@ -84,16 +85,17 @@ public class StatusController {
             if (analysis != null) {
                 diagnostics.addAll(toDiagnostics(analysis.diagnostics()));
             }
-            diagnostics.addAll(toDiagnostics(bootstrap.findingDiagnostics()));
+            diagnostics.addAll(toDiagnostics(state.findingDiagnostics()));
+            diagnostics.addAll(toDiagnostics(state.snapshotDiagnostics()));
             return new StatusResponse(
-                    bootstrap.executionPhase(),
+                    state.executionPhase(),
                     collection == null ? Map.of() : collection.statusByAdapter(),
                     analysis == null ? Map.of() : analysis.statusByAdapter(),
                     List.copyOf(diagnostics),
                     persisted != null,
                     persisted == null ? null : persisted.snapshotId(),
                     persisted == null ? null : persisted.capturedAt(),
-                    bootstrap.failureCode(),
+                    state.failureCode(),
                     current == null ? null : current.snapshotId(),
                     current == null ? null : current.capturedAt(),
                     current == null ? null : current.sdkVersion(),

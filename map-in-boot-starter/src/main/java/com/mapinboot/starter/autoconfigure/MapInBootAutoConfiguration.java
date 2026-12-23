@@ -4,6 +4,7 @@ import com.mapinboot.core.analysis.AnalysisAdapter;
 import com.mapinboot.core.analysis.AnalysisProvider;
 import com.mapinboot.core.collection.CollectionProvider;
 import com.mapinboot.core.collection.CollectorAdapter;
+import com.mapinboot.core.common.SdkLoggingPolicy;
 import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
@@ -73,14 +74,14 @@ public class MapInBootAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        CollectionProvider collectionProvider() {
-            return new CollectionProvider();
+        CollectionProvider collectionProvider(Environment environment) {
+            return new CollectionProvider(SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean
         @ConditionalOnMissingBean
-        AnalysisProvider analysisProvider() {
-            return new AnalysisProvider();
+        AnalysisProvider analysisProvider(Environment environment) {
+            return new AnalysisProvider(SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean
@@ -105,8 +106,9 @@ public class MapInBootAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        SnapshotAssembler snapshotAssembler(List<FindingEvaluator> findingEvaluators) {
-            return new SnapshotAssembler(findingEvaluators);
+        SnapshotAssembler snapshotAssembler(List<FindingEvaluator> findingEvaluators, Environment environment) {
+            return new SnapshotAssembler(
+                    findingEvaluators, SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean
@@ -117,11 +119,13 @@ public class MapInBootAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        LocalSnapshotStore localSnapshotStore(MapInBootProperties properties, SnapshotJsonCodec snapshotJsonCodec) {
+        LocalSnapshotStore localSnapshotStore(
+                MapInBootProperties properties, SnapshotJsonCodec snapshotJsonCodec, Environment environment) {
             return new LocalSnapshotStore(
                     resolveSnapshotDirectory(properties.getSnapshot(), Path.of(".")),
                     properties.getSnapshot().getRetentionDays(),
-                    snapshotJsonCodec);
+                    snapshotJsonCodec,
+                    SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean(name = "mapInBootExecutor", destroyMethod = "shutdown", defaultCandidate = false)

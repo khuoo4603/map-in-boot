@@ -7,6 +7,7 @@ import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
@@ -19,9 +20,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
 // 등록 순서에 따라 분석을 실행하고 실패 상태를 Adapter 단위로 격리 집계
 public class AnalysisProvider {
+    private static final Log log = LogFactory.getLog(AnalysisProvider.class);
+    private final boolean detailedDebugEnabled;
+
+    public AnalysisProvider() {
+        this(false);
+    }
+
+    public AnalysisProvider(boolean detailedDebugEnabled) {
+        this.detailedDebugEnabled = detailedDebugEnabled;
+    }
 
     // 필수 Fact와 수집 상태를 확인한 뒤 각 Analyzer 결과를 기존 보고서에 합산
     public AnalysisReport execute(AnalysisContext context, Collection<AnalysisAdapter> adapters) {
@@ -37,6 +50,8 @@ public class AnalysisProvider {
         List<Evidence> evidence = new ArrayList<>(collectionReport.evidence());
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Set<String> factTypes = new LinkedHashSet<>();
+        AnalysisStatus collectionStatus = null;
+        boolean collectionStatusCalculated = false;
 
         // Analyzer 필수 Fact.type 존재 여부 판단용 수집 유형 집합
         for (Fact fact : collectionReport.facts()) {
@@ -57,7 +72,10 @@ public class AnalysisProvider {
                     continue;
                 }
                 // Fact별 수집 출처 부재에 따른 보수적 전체 수집 상태 판단
-                AnalysisStatus collectionStatus = collectionStatus(collectionReport);
+                if (!collectionStatusCalculated) {
+                    collectionStatus = collectionStatus(collectionReport);
+                    collectionStatusCalculated = true;
+                }
                 // PARTIAL·UNKNOWN 수집 결과의 필수 Fact 기반 분석 제한
                 if (!requiredFactTypes.isEmpty() && collectionStatus != null) {
                     statusByAdapter.put(adapterId, collectionStatus);
@@ -75,6 +93,7 @@ public class AnalysisProvider {
                 }
                 analyze(context, adapter, adapterId, relations, evidence, statusByAdapter, diagnostics);
             } catch (Exception exception) {
+                logSafeTrace("Analyzer 구성 확인", exception);
                 fail(adapterId, ErrorCode.ADAPTER_FAILED, "Analyzer 실행 실패", statusByAdapter, diagnostics);
             }
         }
@@ -84,13 +103,16 @@ public class AnalysisProvider {
 
     // Collector 상태 중 가장 보수적인 분석 가능 상태 반환
     private AnalysisStatus collectionStatus(CollectionReport collectionReport) {
-        if (collectionReport.statusByAdapter().containsValue(AnalysisStatus.UNKNOWN)) {
-            return AnalysisStatus.UNKNOWN;
+        boolean partial = false;
+        for (AnalysisStatus status : collectionReport.statusByAdapter().values()) {
+            if (status == AnalysisStatus.UNKNOWN) {
+                return AnalysisStatus.UNKNOWN;
+            }
+            if (status == AnalysisStatus.PARTIAL) {
+                partial = true;
+            }
         }
-        if (collectionReport.statusByAdapter().containsValue(AnalysisStatus.PARTIAL)) {
-            return AnalysisStatus.PARTIAL;
-        }
-        return null;
+        return partial ? AnalysisStatus.PARTIAL : null;
     }
 
     // Adapter ID 기반 등록 및 공개 계약 검증
@@ -129,13 +151,23 @@ public class AnalysisProvider {
                 return;
             }
             // Collection Evidence와 additionalEvidence 통합 및 ID 충돌 상태 하향
-            boolean hasConflict = addRelations(adapterId, relations, result.relations(), diagnostics, new LinkedHashSet<>());
+            Set<String> conflictingEvidenceIds = conflictingEvidenceIds(evidence, result.additionalEvidence());
+            boolean hasConflict = addRelations(
+                    adapterId, relations, result.relations(), diagnostics, new LinkedHashSet<>(), conflictingEvidenceIds);
             hasConflict |= addEvidence(adapterId, evidence, result.additionalEvidence(), diagnostics, new LinkedHashSet<>());
             diagnostics.addAll(result.diagnostics());
             statusByAdapter.put(adapterId, conflictedStatus(result.status(), hasConflict));
         } catch (Exception exception) {
+            logSafeTrace("Analyzer 실행", exception);
             fail(adapterId, ErrorCode.ADAPTER_FAILED, "Analyzer 실행 실패", statusByAdapter, diagnostics);
         }
+    }
+
+    private void logSafeTrace(String phase, Exception exception) {
+        if (!detailedDebugEnabled || !log.isDebugEnabled()) {
+            return;
+        }
+        log.debug(SafeStackTraceFormatter.format(phase, exception));
     }
 
     // 실패 Analyzer의 UNKNOWN 상태 및 Diagnostic 기록
@@ -161,11 +193,23 @@ public class AnalysisProvider {
             List<Relation> target,
             List<Relation> values,
             List<AdapterDiagnostic> diagnostics,
-            Set<String> conflictIds
+            Set<String> conflictIds,
+            Set<String> conflictingEvidenceIds
     ) {
         boolean hasConflict = false;
         for (Relation value : values) {
             if (!target.contains(value)) {
+                List<String> invalidEvidenceIds = value.evidenceIds().stream()
+                        .filter(conflictingEvidenceIds::contains)
+                        .toList();
+                if (!invalidEvidenceIds.isEmpty()) {
+                    hasConflict = true;
+                    diagnostics.add(new AdapterDiagnostic(
+                            adapterId, ErrorCode.INVALID_STATE,
+                            "Adapter [" + adapterId + "] Relation [" + value.id()
+                                    + "] 제외: 충돌 Evidence 참조 " + invalidEvidenceIds));
+                    continue;
+                }
                 if (target.stream().anyMatch(existing -> existing.id().equals(value.id()))) {
                     hasConflict = true;
                     if (conflictIds.add(value.id())) {
@@ -179,6 +223,23 @@ public class AnalysisProvider {
             }
         }
         return hasConflict;
+    }
+
+    // 기존 또는 동일 결과 내에서 서로 다른 내용으로 중복된 Evidence ID 추출
+    private Set<String> conflictingEvidenceIds(List<Evidence> target, List<Evidence> values) {
+        Map<String, Evidence> knownById = new LinkedHashMap<>();
+        for (Evidence value : target) {
+            knownById.putIfAbsent(value.id(), value);
+        }
+
+        Set<String> conflictingIds = new LinkedHashSet<>();
+        for (Evidence value : values) {
+            Evidence existing = knownById.putIfAbsent(value.id(), value);
+            if (existing != null && !existing.equals(value)) {
+                conflictingIds.add(value.id());
+            }
+        }
+        return conflictingIds;
     }
 
     // 동일 Evidence 제외 및 상이한 동일 ID 충돌 격리
