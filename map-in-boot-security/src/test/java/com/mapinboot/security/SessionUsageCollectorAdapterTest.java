@@ -133,6 +133,25 @@ class SessionUsageCollectorAdapterTest {
     }
 
     @Test
+    void preservesSessionAttributeNameBesideComputedValue() {
+        try (AnnotationConfigApplicationContext context = context(ComputedSessionConfiguration.class)) {
+            var result = new SessionUsageCollectorAdapter().collect(
+                    new CollectionContext(context, "identity", "instance"));
+            Fact write = result.facts().stream()
+                    .filter(fact -> "WRITE".equals(fact.attributes().get("operation")))
+                    .filter(fact -> "computed-key".equals(fact.attributes().get("attributeName")))
+                    .findFirst().orElse(null);
+
+            assertTrue(write != null, () -> "Session Facts=" + result.facts());
+            assertEquals("SESSION_ATTRIBUTE", write.attributes().get("observationKind"));
+            assertEquals(1, write.evidenceIds().size());
+            assertTrue(result.evidence().stream().anyMatch(evidence ->
+                    write.evidenceIds().contains(evidence.id())
+                            && evidence.source() == EvidenceSource.CODE_PATTERN));
+        }
+    }
+
+    @Test
     void preservesSuccessfulFactsAndReportsUnavailableClassResource() {
         try (AnnotationConfigApplicationContext context = context(ResourceFailureConfiguration.class)) {
             var result = new SessionUsageCollectorAdapter().collect(
@@ -209,6 +228,15 @@ class SessionUsageCollectorAdapterTest {
     }
 
     @Configuration(proxyBeanMethods = false)
+    static class ComputedSessionConfiguration {
+
+        @Bean
+        ComputedSessionFixture computedSessionFixture() {
+            return new ComputedSessionFixture();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
     static class ResourceFailureConfiguration {
 
         @Bean
@@ -257,6 +285,13 @@ class SessionUsageCollectorAdapterTest {
             SecurityContextHolder.getContext();
             new OtherSessionLike().getAttribute("session-key");
             new OtherAuthentication().isAuthenticated();
+        }
+    }
+
+    static class ComputedSessionFixture {
+
+        void update(HttpSession session, int count) {
+            session.setAttribute("computed-key", count + 1);
         }
     }
 
