@@ -14,6 +14,7 @@ import org.objectweb.asm.Opcodes;
 class BytecodeUsageScannerTest {
     private static final String CLASS_NAME = "com/mapinboot/security/collector/ScannerFixture";
     private static final String STACK_CLASS_NAME = "com/mapinboot/security/collector/StackEffectFixture";
+    private static final String CONTROL_FLOW_CLASS_NAME = "com/mapinboot/security/collector/ControlFlowFixture";
 
     @Test
     void clearsStringLiteralWhenInstanceOfProducesBoolean() {
@@ -143,6 +144,56 @@ class BytecodeUsageScannerTest {
         assertNull(consumeCalls.get(1).argumentLiteral(1));
     }
 
+    @Test
+    void invalidatesLinearValuesAtBranchSwitchLoopAndHandlerTargets() throws Exception {
+        Class<?> fixture = controlFlowFixture();
+        assertInvocation(fixture, "branchJoin", new Class<?>[] {boolean.class}, new Object[] {true}, "branch-left");
+        assertInvocation(fixture, "branchJoin", new Class<?>[] {boolean.class}, new Object[] {false}, "branch-right");
+        assertInvocation(fixture, "sameBranchJoin", new Class<?>[] {boolean.class}, new Object[] {true}, "same-key");
+        assertInvocation(fixture, "sameBranchJoin", new Class<?>[] {boolean.class}, new Object[] {false}, "same-key");
+        assertInvocation(fixture, "lookupSwitch", new Class<?>[] {int.class}, new Object[] {1}, "lookup-one");
+        assertInvocation(fixture, "lookupSwitch", new Class<?>[] {int.class}, new Object[] {2}, "lookup-default");
+        assertInvocation(fixture, "tableSwitch", new Class<?>[] {int.class}, new Object[] {0}, "table-zero");
+        assertInvocation(fixture, "tableSwitch", new Class<?>[] {int.class}, new Object[] {1}, "table-one");
+        assertInvocation(fixture, "tableSwitch", new Class<?>[] {int.class}, new Object[] {2}, "table-default");
+        assertInvocation(fixture, "unreachableGoto", new Class<?>[] {String.class}, new Object[] {"live-key"}, "live-key");
+        assertInvocation(fixture, "loopExit", new Class<?>[] {String.class, boolean.class},
+                new Object[] {"live-key", false}, "live-key");
+        assertInvocation(fixture, "loopExit", new Class<?>[] {String.class, boolean.class},
+                new Object[] {"live-key", true}, "loop-key");
+        assertInvocation(fixture, "handlerJoin", new Class<?>[0], new Object[0], "handler-key");
+        assertInvocation(fixture, "localReassignment", new Class<?>[0], new Object[0], "replacement-key");
+        assertInvocation(fixture, "wideLocalOverlap", new Class<?>[0], new Object[0], "replacement-wide-key");
+        assertInvocation(fixture, "iincPreservesOtherLocal", new Class<?>[0], new Object[0], "surviving-key");
+        assertInvocation(fixture, "dynamicResult", new Class<?>[0], new Object[0], "prefix-dynamic-input");
+        fixture.getDeclaredMethod("interfaceInvocation", Runnable.class).invoke(null, (Runnable) () -> { });
+        fixture.getDeclaredMethod("virtualInvocation", String.class).invoke(null, "value");
+
+        BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(fixture);
+        assertNull(result.diagnostic(), result::diagnostic);
+        for (String caller : List.of(
+                "branchJoin(Z)V", "sameBranchJoin(Z)V", "lookupSwitch(I)V", "tableSwitch(I)V",
+                "unreachableGoto(Ljava/lang/String;)V", "loopExit(Ljava/lang/String;Z)V", "handlerJoin()V")) {
+            BytecodeUsageScanner.MethodCall call = result.calls().stream()
+                    .filter(item -> CONTROL_FLOW_CLASS_NAME.equals(item.owner()) && "target".equals(item.name()))
+                    .filter(item -> item.codeLocation().endsWith("#" + caller))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("Missing target call from " + caller));
+            assertNull(call.argumentLiteral(0), caller);
+        }
+        assertNull(result.calls().stream()
+                .filter(item -> item.codeLocation().endsWith("#dynamicResult()V") && "target".equals(item.name()))
+                .findFirst().orElseThrow().argumentLiteral(0));
+        assertEquals(1L, result.calls().stream()
+                .filter(item -> item.codeLocation().endsWith("#interfaceInvocation(Ljava/lang/Runnable;)V"))
+                .filter(item -> "java/lang/Runnable".equals(item.owner()) && "run".equals(item.name()))
+                .count());
+        assertEquals(1L, result.calls().stream()
+                .filter(item -> item.codeLocation().endsWith("#virtualInvocation(Ljava/lang/String;)V"))
+                .filter(item -> "java/lang/String".equals(item.owner()) && "length".equals(item.name()))
+                .count());
+    }
+
     private Class<?> fixture() {
         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, CLASS_NAME, null, "java/lang/Object", null);
@@ -202,6 +253,215 @@ class BytecodeUsageScannerTest {
         byte[] bytes = writer.toByteArray();
         ResourceClassLoader loader = new ResourceClassLoader(CLASS_NAME + ".class", bytes);
         return loader.define(CLASS_NAME.replace('/', '.'), bytes);
+    }
+
+    private Class<?> controlFlowFixture() {
+        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, CONTROL_FLOW_CLASS_NAME, null, "java/lang/Object", null);
+        writer.visitField(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "observed", "Ljava/lang/String;", null, null)
+                .visitEnd();
+
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "branchJoin", "(Z)V", visitor -> {
+            org.objectweb.asm.Label alternate = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label join = new org.objectweb.asm.Label();
+            visitor.visitVarInsn(Opcodes.ILOAD, 0);
+            visitor.visitJumpInsn(Opcodes.IFEQ, alternate);
+            visitor.visitLdcInsn("branch-left");
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLabel(alternate);
+            visitor.visitLdcInsn("branch-right");
+            visitor.visitLabel(join);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "sameBranchJoin", "(Z)V", visitor -> {
+            org.objectweb.asm.Label alternate = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label join = new org.objectweb.asm.Label();
+            visitor.visitVarInsn(Opcodes.ILOAD, 0);
+            visitor.visitJumpInsn(Opcodes.IFEQ, alternate);
+            visitor.visitLdcInsn("same-key");
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLabel(alternate);
+            visitor.visitLdcInsn("same-key");
+            visitor.visitLabel(join);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "lookupSwitch", "(I)V", visitor -> {
+            org.objectweb.asm.Label defaultCase = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label matchingCase = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label join = new org.objectweb.asm.Label();
+            visitor.visitVarInsn(Opcodes.ILOAD, 0);
+            visitor.visitLookupSwitchInsn(defaultCase, new int[] {1}, new org.objectweb.asm.Label[] {matchingCase});
+            visitor.visitLabel(matchingCase);
+            visitor.visitLdcInsn("lookup-one");
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLabel(defaultCase);
+            visitor.visitLdcInsn("lookup-default");
+            visitor.visitLabel(join);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "tableSwitch", "(I)V", visitor -> {
+            org.objectweb.asm.Label defaultCase = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label firstCase = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label secondCase = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label join = new org.objectweb.asm.Label();
+            visitor.visitVarInsn(Opcodes.ILOAD, 0);
+            visitor.visitTableSwitchInsn(0, 1, defaultCase, firstCase, secondCase);
+            visitor.visitLabel(firstCase);
+            visitor.visitLdcInsn("table-zero");
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLabel(secondCase);
+            visitor.visitLdcInsn("table-one");
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLabel(defaultCase);
+            visitor.visitLdcInsn("table-default");
+            visitor.visitLabel(join);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "unreachableGoto", "(Ljava/lang/String;)V", visitor -> {
+            org.objectweb.asm.Label join = new org.objectweb.asm.Label();
+            visitor.visitVarInsn(Opcodes.ALOAD, 0);
+            visitor.visitVarInsn(Opcodes.ASTORE, 1);
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLdcInsn("unreachable-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 1);
+            visitor.visitLabel(join);
+            visitor.visitVarInsn(Opcodes.ALOAD, 1);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "loopExit", "(Ljava/lang/String;Z)V", visitor -> {
+            org.objectweb.asm.Label loop = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label exit = new org.objectweb.asm.Label();
+            visitor.visitVarInsn(Opcodes.ALOAD, 0);
+            visitor.visitVarInsn(Opcodes.ASTORE, 2);
+            visitor.visitLabel(loop);
+            visitor.visitVarInsn(Opcodes.ILOAD, 1);
+            visitor.visitJumpInsn(Opcodes.IFEQ, exit);
+            visitor.visitLdcInsn("loop-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 2);
+            visitor.visitInsn(Opcodes.ICONST_0);
+            visitor.visitVarInsn(Opcodes.ISTORE, 1);
+            visitor.visitJumpInsn(Opcodes.GOTO, loop);
+            visitor.visitLabel(exit);
+            visitor.visitVarInsn(Opcodes.ALOAD, 2);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "localReassignment", "()V", visitor -> {
+            visitor.visitLdcInsn("original-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 0);
+            visitor.visitLdcInsn("replacement-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 0);
+            visitor.visitVarInsn(Opcodes.ALOAD, 0);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "wideLocalOverlap", "()V", visitor -> {
+            visitor.visitLdcInsn("original-wide-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 2);
+            visitor.visitInsn(Opcodes.LCONST_0);
+            visitor.visitVarInsn(Opcodes.LSTORE, 1);
+            visitor.visitLdcInsn("replacement-wide-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 2);
+            visitor.visitVarInsn(Opcodes.ALOAD, 2);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "iincPreservesOtherLocal", "()V", visitor -> {
+            visitor.visitLdcInsn("surviving-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 0);
+            visitor.visitInsn(Opcodes.ICONST_0);
+            visitor.visitVarInsn(Opcodes.ISTORE, 1);
+            visitor.visitIincInsn(1, 1);
+            visitor.visitVarInsn(Opcodes.ALOAD, 0);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "dynamicResult", "()V", visitor -> {
+            org.objectweb.asm.Handle bootstrap = new org.objectweb.asm.Handle(Opcodes.H_INVOKESTATIC,
+                    "java/lang/invoke/StringConcatFactory", "makeConcatWithConstants",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                            + "Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;", false);
+            visitor.visitLdcInsn("dynamic-input");
+            visitor.visitInvokeDynamicInsn("makeConcatWithConstants", "(Ljava/lang/String;)Ljava/lang/String;",
+                    bootstrap, "prefix-\u0001");
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "interfaceInvocation", "(Ljava/lang/Runnable;)V",
+                visitor -> {
+                    visitor.visitVarInsn(Opcodes.ALOAD, 0);
+                    visitor.visitMethodInsn(Opcodes.INVOKEINTERFACE, "java/lang/Runnable", "run", "()V", true);
+                    visitor.visitInsn(Opcodes.RETURN);
+                });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "virtualInvocation", "(Ljava/lang/String;)V",
+                visitor -> {
+                    visitor.visitVarInsn(Opcodes.ALOAD, 0);
+                    visitor.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/String", "length", "()I", false);
+                    visitor.visitInsn(Opcodes.POP);
+                    visitor.visitInsn(Opcodes.RETURN);
+                });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "handlerJoin", "()V", visitor -> {
+            org.objectweb.asm.Label start = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label end = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label handler = new org.objectweb.asm.Label();
+            org.objectweb.asm.Label join = new org.objectweb.asm.Label();
+            visitor.visitTryCatchBlock(start, end, handler, "java/lang/RuntimeException");
+            visitor.visitLabel(start);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "maybeThrow", "()V", false);
+            visitor.visitLdcInsn("normal-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 0);
+            visitor.visitLabel(end);
+            visitor.visitJumpInsn(Opcodes.GOTO, join);
+            visitor.visitLabel(handler);
+            visitor.visitInsn(Opcodes.POP);
+            visitor.visitLdcInsn("handler-key");
+            visitor.visitVarInsn(Opcodes.ASTORE, 0);
+            visitor.visitLabel(join);
+            visitor.visitVarInsn(Opcodes.ALOAD, 0);
+            visitor.visitMethodInsn(Opcodes.INVOKESTATIC, CONTROL_FLOW_CLASS_NAME, "target",
+                    "(Ljava/lang/String;)V", false);
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "target", "(Ljava/lang/String;)V", visitor -> {
+            visitor.visitVarInsn(Opcodes.ALOAD, 0);
+            visitor.visitFieldInsn(Opcodes.PUTSTATIC, CONTROL_FLOW_CLASS_NAME, "observed", "Ljava/lang/String;");
+            visitor.visitInsn(Opcodes.RETURN);
+        });
+        method(writer, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "maybeThrow", "()V", visitor -> {
+            visitor.visitTypeInsn(Opcodes.NEW, "java/lang/RuntimeException");
+            visitor.visitInsn(Opcodes.DUP);
+            visitor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/RuntimeException", "<init>", "()V", false);
+            visitor.visitInsn(Opcodes.ATHROW);
+        });
+        writer.visitEnd();
+
+        byte[] bytes = writer.toByteArray();
+        ResourceClassLoader loader = new ResourceClassLoader(CONTROL_FLOW_CLASS_NAME + ".class", bytes);
+        return loader.define(CONTROL_FLOW_CLASS_NAME.replace('/', '.'), bytes);
+    }
+
+    private void assertInvocation(
+            Class<?> fixture, String methodName, Class<?>[] parameterTypes, Object[] arguments, String expected)
+            throws Exception {
+        fixture.getDeclaredMethod(methodName, parameterTypes).invoke(null, arguments);
+        java.lang.reflect.Field observed = fixture.getDeclaredField("observed");
+        observed.setAccessible(true);
+        assertEquals(expected, observed.get(null), methodName);
     }
 
     private Class<?> stackFixture() {

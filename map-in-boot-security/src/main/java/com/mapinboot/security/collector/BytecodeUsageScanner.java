@@ -118,6 +118,7 @@ final class BytecodeUsageScanner {
         private final String codeLocation;
         private final Deque<StackValue> stack = new LinkedList<>();
         private final Map<Integer, StackValue> locals = new HashMap<>();
+        private final Set<org.objectweb.asm.Label> branchTargets = new HashSet<>();
         private final Set<org.objectweb.asm.Label> exceptionHandlers = new HashSet<>();
         private final List<MethodCall> calls;
         private int occurrence;
@@ -258,6 +259,10 @@ final class BytecodeUsageScanner {
 
         @Override
         public void visitLabel(org.objectweb.asm.Label label) {
+            if (branchTargets.remove(label)) {
+                stack.clear();
+                locals.clear();
+            }
             if (exceptionHandlers.contains(label)) {
                 stack.clear();
                 locals.clear();
@@ -267,7 +272,8 @@ final class BytecodeUsageScanner {
 
         @Override
         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
-            // 분기 경로를 합성하지 않고 이후 추적 근거를 미확정 상태로 전환
+            branchTargets.add(label);
+            // 분기 경로를 합성하지 않고 스택·지역 변수 추적을 초기화
             stack.clear();
             locals.clear();
         }
@@ -275,6 +281,10 @@ final class BytecodeUsageScanner {
         @Override
         public void visitLookupSwitchInsn(
                 org.objectweb.asm.Label defaultHandler, int[] keys, org.objectweb.asm.Label[] labels) {
+            branchTargets.add(defaultHandler);
+            for (org.objectweb.asm.Label label : labels) {
+                branchTargets.add(label);
+            }
             stack.clear();
             locals.clear();
         }
@@ -282,6 +292,10 @@ final class BytecodeUsageScanner {
         @Override
         public void visitTableSwitchInsn(
                 int min, int max, org.objectweb.asm.Label defaultHandler, org.objectweb.asm.Label... labels) {
+            branchTargets.add(defaultHandler);
+            for (org.objectweb.asm.Label label : labels) {
+                branchTargets.add(label);
+            }
             stack.clear();
             locals.clear();
         }
