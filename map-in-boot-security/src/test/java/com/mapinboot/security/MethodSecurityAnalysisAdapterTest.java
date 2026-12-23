@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -128,6 +129,104 @@ class MethodSecurityAnalysisAdapterTest {
         assertEquals(Confidence.UNKNOWN, methodRelation.confidence());
         assertEquals("UNKNOWN", methodRelation.attributes().get("proxyApplicability"));
         assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void connectsQualifiedReceiverWhenFieldNameDiffersFromBeanName() {
+        Fact endpoint = endpoint("qualified-receiver", QualifiedController.class, "load", "GET", "/qualified-receiver");
+        Fact method = method("qualified-receiver-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        Relation methodRelation = report.relations().stream()
+                .filter(relation -> relation.targetKey().equals(method.subjectKey()))
+                .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("EXTERNAL_BEAN", methodRelation.attributes().get("invocationKind"));
+        assertEquals(Confidence.UNKNOWN, methodRelation.confidence());
+        assertEquals("UNKNOWN", methodRelation.attributes().get("proxyApplicability"));
+    }
+
+    @Test
+    void doesNotInferDifferentBeanFromReceiverTypeWithoutQualifier() {
+        Fact endpoint = endpoint("unqualified-receiver", UnqualifiedController.class, "load", "GET", "/unqualified");
+        Fact method = method("unqualified-receiver-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.summary().contains("Spring 관리 Proxy Bean")));
+    }
+
+    @Test
+    void selectsOnlyBeanNamedByQualifierWhenCandidatesShareType() {
+        Fact endpoint = endpoint("qualified-candidates", QualifiedController.class, "load", "GET", "/qualified-candidates");
+        Fact selected = method("qualified-candidate", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        Fact other = method("other-candidate", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "anotherGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, selected, other), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertEquals(List.of(selected.subjectKey()), report.relations().stream()
+                .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
+                .map(Relation::targetKey)
+                .toList());
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void followsInterfaceReceiverToImplementationMethod() {
+        Fact endpoint = endpoint("interface-receiver", InterfaceController.class, "load", "GET", "/interface-receiver");
+        Fact method = method("interface-receiver-method", InterfaceGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "interfaceGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        Relation methodRelation = report.relations().stream()
+                .filter(relation -> relation.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("EXTERNAL_BEAN", methodRelation.attributes().get("invocationKind"));
+        assertEquals(Confidence.UNKNOWN, methodRelation.confidence());
+    }
+
+    @Test
+    void followsSupportedIntermediateServiceCallsWithinDepthLimit() {
+        Fact endpoint = endpoint("intermediate", IntermediateController.class, "load", "GET", "/intermediate");
+        Fact method = method("intermediate-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        Relation methodRelation = report.relations().stream()
+                .filter(relation -> relation.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(report.evidence().stream().anyMatch(evidence ->
+                methodRelation.evidenceIds().contains(evidence.id())
+                        && evidence.source() == EvidenceSource.CODE_PATTERN
+                        && evidence.location().contains("IntermediateSecond#load")));
+    }
+
+    @Test
+    void keepsCallDepthLimitUncertainInsteadOfTreatingItAsNoPath() {
+        Fact endpoint = endpoint("depth-limit", DepthController.class, "load", "GET", "/depth-limit");
+        Fact method = method("depth-limit-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        Fact chain = chain("depth-limit");
+        Fact policy = policy("PERMIT_ALL", chain);
+
+        AnalysisReport report = executeWithUrl(List.of(endpoint, method, chain, policy));
+
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+        assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.summary().contains(method.subjectKey())));
     }
 
     @Test
@@ -649,6 +748,121 @@ class MethodSecurityAnalysisAdapterTest {
         OrdinaryController(SpringGuardedService springGuardedService) {
             this.springGuardedService = springGuardedService;
         }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+    }
+
+    static class QualifiedController {
+        private final SpringGuardedService protectedService;
+
+        QualifiedController(@Qualifier("springGuardedService") SpringGuardedService protectedService) {
+            this.protectedService = protectedService;
+        }
+
+        public String load(String value) {
+            return protectedService.find(value);
+        }
+    }
+
+    static class UnqualifiedController {
+        private final SpringGuardedService service;
+
+        UnqualifiedController(SpringGuardedService service) {
+            this.service = service;
+        }
+
+        public String load(String value) {
+            return service.find(value);
+        }
+    }
+
+    interface InterfaceGuardedContract {
+        String find(String value);
+    }
+
+    static class InterfaceGuardedService implements InterfaceGuardedContract {
+        @Override
+        public String find(String value) {
+            return value;
+        }
+    }
+
+    static class InterfaceController {
+        private final InterfaceGuardedContract interfaceGuardedService;
+
+        InterfaceController(InterfaceGuardedContract interfaceGuardedService) {
+            this.interfaceGuardedService = interfaceGuardedService;
+        }
+
+        public String load(String value) {
+            return interfaceGuardedService.find(value);
+        }
+    }
+
+    static class IntermediateController {
+        private final IntermediateFirst first;
+
+        IntermediateController(IntermediateFirst first) {
+            this.first = first;
+        }
+
+        public String load(String value) {
+            return first.load(value);
+        }
+    }
+
+    static class IntermediateFirst {
+        private final IntermediateSecond second;
+
+        IntermediateFirst(IntermediateSecond second) {
+            this.second = second;
+        }
+
+        public String load(String value) {
+            return second.load(value);
+        }
+    }
+
+    static class IntermediateSecond {
+        private final SpringGuardedService springGuardedService;
+
+        IntermediateSecond(SpringGuardedService springGuardedService) {
+            this.springGuardedService = springGuardedService;
+        }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+    }
+
+    static class DepthController {
+        private final DepthFirst first = new DepthFirst();
+
+        public String load(String value) {
+            return first.load(value);
+        }
+    }
+
+    static class DepthFirst {
+        private final DepthSecond second = new DepthSecond();
+
+        public String load(String value) {
+            return second.load(value);
+        }
+    }
+
+    static class DepthSecond {
+        private final DepthThird third = new DepthThird();
+
+        public String load(String value) {
+            return third.load(value);
+        }
+    }
+
+    static class DepthThird {
+        private final SpringGuardedService springGuardedService = new SpringGuardedService();
 
         public String load(String value) {
             return springGuardedService.find(value);

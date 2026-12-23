@@ -51,6 +51,7 @@ class MethodSecurityCollectorAdapterTest {
             assertEquals("ROLE_STAFF", preAuthorize.attributes().get("requiredAuthority"));
             assertEquals("HAS_AUTHORITY", preAuthorize.attributes().get("expressionKind"));
             assertEquals("true", preAuthorize.attributes().get("proxyDetected"));
+            assertEquals("CGLIB", preAuthorize.attributes().get("proxyKind"));
             assertTrue(preAuthorize.attributes().get("handler").endsWith("#find(java.lang.String)"));
             assertFalse(preAuthorize.attributes().get("methodSecurityInfrastructure").isBlank());
             assertEquals(List.of(EvidenceSource.RUNTIME, EvidenceSource.SPRING_METADATA, EvidenceSource.DECLARATION),
@@ -89,6 +90,7 @@ class MethodSecurityCollectorAdapterTest {
 
             assertEquals(1, interfaceFacts.size());
             assertEquals("PRE_AUTHORIZE", interfaceFacts.get(0).attributes().get("annotationType"));
+            assertEquals("JDK", interfaceFacts.get(0).attributes().get("proxyKind"));
             assertEquals(first.facts(), second.facts());
             assertEquals(first.evidence(), second.evidence());
         }
