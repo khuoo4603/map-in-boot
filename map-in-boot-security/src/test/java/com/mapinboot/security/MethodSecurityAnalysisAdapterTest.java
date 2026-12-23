@@ -2,6 +2,8 @@ package com.mapinboot.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mapinboot.core.analysis.AnalysisProvider;
@@ -27,12 +29,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 class MethodSecurityAnalysisAdapterTest {
 
@@ -96,6 +103,24 @@ class MethodSecurityAnalysisAdapterTest {
                     .orElseThrow();
             Fact endpoint = endpoint("spring-service", SpringController.class, "load", "GET", "/spring-service");
 
+            SpringController controller = context.getBean(SpringController.class);
+            SpringGuardedService guardedService = context.getBean(SpringGuardedService.class);
+            DirectProtectedHandler directHandler = context.getBean(DirectProtectedHandler.class);
+            SecurityContextHolder.clearContext();
+            try {
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "customer", "n/a", List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))));
+                assertThrows(AccessDeniedException.class, () -> controller.load("blocked"));
+                assertThrows(AccessDeniedException.class, () -> directHandler.handle("blocked"));
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "staff", "n/a", List.of(new SimpleGrantedAuthority("ROLE_STAFF"))));
+                assertEquals("allowed", controller.load("allowed"));
+                assertEquals("allowed", directHandler.handle("allowed"));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+            assertEquals("self", guardedService.viaSelf("self"));
+
             AnalysisReport report = executeCollected(endpoint, method, collected);
 
             Relation methodRelation = report.relations().stream()
@@ -109,6 +134,18 @@ class MethodSecurityAnalysisAdapterTest {
                     .anyMatch(id -> collected.evidence().stream().anyMatch(evidence -> evidence.id().equals(id))));
             SecurityGraph graph = new GraphBuilder().build("account", report);
             assertTrue(graph.edges().stream().anyMatch(edge -> edge.type() == EdgeType.SECURED_BY));
+
+            Fact directMethod = collected.facts().stream()
+                    .filter(fact -> fact.attributes().get("handler")
+                            .endsWith("DirectProtectedHandler#handle(java.lang.String)"))
+                    .findFirst()
+                    .orElseThrow();
+            Fact directEndpoint = endpoint("direct-protected", DirectProtectedHandler.class,
+                    "handle", "GET", "/direct-protected");
+            AnalysisReport directReport = executeCollected(directEndpoint, directMethod, collected);
+            assertEquals("DIRECT_HANDLER", directReport.relations().stream()
+                    .filter(relation -> directMethod.subjectKey().equals(relation.targetKey()))
+                    .findFirst().orElseThrow().attributes().get("invocationKind"));
         }
     }
 
@@ -177,6 +214,197 @@ class MethodSecurityAnalysisAdapterTest {
                 .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
                 .map(Relation::targetKey)
                 .toList());
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotLetMatchingFieldNameOverrideExplicitQualifier() {
+        Fact endpoint = endpoint("conflicting-qualifier", ConflictingQualifierController.class,
+                "load", "GET", "/conflicting-qualifier");
+        Fact fieldNamedBean = method("field-named-bean", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        Fact qualifiedBean = method("qualified-bean", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "otherSpringGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, fieldNamedBean, qualifiedBean),
+                AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertEquals(List.of(qualifiedBean.subjectKey()), report.relations().stream()
+                .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
+                .map(Relation::targetKey)
+                .toList());
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotUseFieldNameFallbackForUnsupportedMetaQualifier() {
+        Fact endpoint = endpoint("meta-qualifier", MetaQualifierController.class, "load", "GET", "/meta-qualifier");
+        Fact fieldNamedBean = method("meta-field-named-bean", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        Fact qualifiedBean = method("meta-qualified-bean", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "otherSpringGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, fieldNamedBean, qualifiedBean),
+                AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotAttributeNestedFieldFromAnotherHandlerInstance() {
+        Fact endpoint = endpoint("peer-field", PeerReceiverController.class, "load", "GET", "/peer-field");
+        Fact method = method("peer-field-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void ignoresAssignmentInConstructorSpringDoesNotSelect() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(UnusedConstructorController.class);
+            context.refresh();
+            assertFalse(context.getBean(UnusedConstructorController.class).hasService());
+        }
+
+        Fact endpoint = endpoint("unused-constructor", UnusedConstructorController.class,
+                "load", "GET", "/unused-constructor");
+        Fact method = method("unused-constructor-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void ignoresMatchingAssignmentToAnotherFieldOwner() {
+        Fact endpoint = endpoint("other-field-owner", OtherFieldOwnerController.class,
+                "load", "GET", "/other-field-owner");
+        Fact method = method("other-field-owner-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void resolvesQualifiedConstructorParameterAfterWideSlots() {
+        Fact endpoint = endpoint("wide-constructor", WideConstructorController.class,
+                "load", "GET", "/wide-constructor");
+        Fact method = method("wide-constructor-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        List<Relation> relations = report.relations().stream()
+                .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
+                .toList();
+        assertEquals(List.of(method.subjectKey()), relations.stream().map(Relation::targetKey).toList());
+        assertEquals(Confidence.UNKNOWN, relations.get(0).confidence());
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotTreatConditionalConstructorAssignmentAsStableReceiver() {
+        Fact endpoint = endpoint("conditional-constructor", ConditionalConstructorController.class,
+                "load", "GET", "/conditional-constructor");
+        Fact method = method("conditional-constructor-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotTreatSetterReassignedConstructorFieldAsStableReceiver() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean("springGuardedService", SpringGuardedService.class);
+            context.registerBean("otherSpringGuardedService", SpringGuardedService.class);
+            context.registerBean(SetterReassignedController.class);
+            context.refresh();
+            SetterReassignedController controller = context.getBean(SetterReassignedController.class);
+            assertSame(context.getBean("otherSpringGuardedService"), controller.service());
+        }
+
+        Fact endpoint = endpoint("setter-reassigned", SetterReassignedController.class,
+                "load", "GET", "/setter-reassigned");
+        Fact method = method("setter-reassigned-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void resolvesShadowedFieldByItsBytecodeOwner() {
+        Fact endpoint = endpoint("shadowed-field", ShadowedFieldController.class,
+                "load", "GET", "/shadowed-field");
+        Fact base = method("base-shadowed-field", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "baseSpringGuardedService");
+        Fact shadow = method("derived-shadowed-field", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, base, shadow), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertEquals(List.of(shadow.subjectKey()), report.relations().stream()
+                .filter(relation -> "METHOD".equals(relation.attributes().get("policySource")))
+                .map(Relation::targetKey)
+                .toList());
+    }
+
+    @Test
+    void leavesInheritedFieldHandoffUnconfirmed() {
+        Fact endpoint = endpoint("inherited-field", InheritedFieldController.class,
+                "load", "GET", "/inherited-field");
+        Fact method = method("inherited-field-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotAttributeConditionalReceiverToOneBeanCandidate() {
+        Fact endpoint = endpoint("conditional-receiver", ConditionalReceiverController.class,
+                "load", "GET", "/conditional-receiver");
+        Fact selected = method("conditional-selected", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        Fact other = method("conditional-other", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "otherSpringGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, selected, other),
+                AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+    }
+
+    @Test
+    void doesNotAttributeSwitchReceiverToOneBeanCandidate() {
+        Fact endpoint = endpoint("switch-receiver", SwitchReceiverController.class,
+                "load", "GET", "/switch-receiver");
+        Fact selected = method("switch-selected", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        Fact other = method("switch-other", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "otherSpringGuardedService");
+        AnalysisReport report = execute(List.of(endpoint, selected, other),
+                AnalysisStatus.READY, AnalysisStatus.READY);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                "METHOD".equals(relation.attributes().get("policySource"))));
         assertEquals(AnalysisStatus.PARTIAL, status(report));
     }
 
@@ -720,11 +948,27 @@ class MethodSecurityAnalysisAdapterTest {
         SpringController springController(SpringGuardedService service) {
             return new SpringController(service);
         }
+
+        @Bean
+        DirectProtectedHandler directProtectedHandler() {
+            return new DirectProtectedHandler();
+        }
     }
 
     static class SpringGuardedService {
         @PreAuthorize("hasAuthority('ROLE_STAFF')")
         public String find(String value) {
+            return value;
+        }
+
+        public String viaSelf(String value) {
+            return this.find(value);
+        }
+    }
+
+    static class DirectProtectedHandler {
+        @PreAuthorize("hasAuthority('ROLE_STAFF')")
+        public String handle(String value) {
             return value;
         }
     }
@@ -763,6 +1007,214 @@ class MethodSecurityAnalysisAdapterTest {
 
         public String load(String value) {
             return protectedService.find(value);
+        }
+    }
+
+    static class ConflictingQualifierController {
+        private final SpringGuardedService springGuardedService;
+
+        ConflictingQualifierController(
+                @Qualifier("otherSpringGuardedService") SpringGuardedService springGuardedService) {
+            this.springGuardedService = springGuardedService;
+        }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+    }
+
+    static class MetaQualifierController {
+        private final SpringGuardedService springGuardedService;
+
+        MetaQualifierController(@OtherServiceQualifier SpringGuardedService springGuardedService) {
+            this.springGuardedService = springGuardedService;
+        }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+    }
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @java.lang.annotation.Target(java.lang.annotation.ElementType.PARAMETER)
+    @Qualifier("otherSpringGuardedService")
+    @interface OtherServiceQualifier {
+    }
+
+    static class PeerReceiverController {
+        private final SpringGuardedService springGuardedService;
+        private final PeerReceiverController peer;
+
+        PeerReceiverController(
+                @Qualifier("springGuardedService") SpringGuardedService springGuardedService,
+                PeerReceiverController peer) {
+            this.springGuardedService = springGuardedService;
+            this.peer = peer;
+        }
+
+        public String load(String value) {
+            return peer.springGuardedService.find(value);
+        }
+    }
+
+    static class UnusedConstructorController {
+        private SpringGuardedService springGuardedService;
+
+        @Autowired
+        UnusedConstructorController() {
+        }
+
+        UnusedConstructorController(
+                @Qualifier("springGuardedService") SpringGuardedService springGuardedService) {
+            this.springGuardedService = springGuardedService;
+        }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+
+        boolean hasService() {
+            return springGuardedService != null;
+        }
+    }
+
+    static class OtherFieldOwner {
+        private SpringGuardedService springGuardedService;
+    }
+
+    static class OtherFieldOwnerController {
+        private SpringGuardedService springGuardedService;
+        private final OtherFieldOwner other;
+
+        OtherFieldOwnerController(
+                @Qualifier("springGuardedService") SpringGuardedService springGuardedService,
+                OtherFieldOwner other) {
+            this.other = other;
+            other.springGuardedService = springGuardedService;
+        }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+    }
+
+    static class WideConstructorController {
+        private final SpringGuardedService service;
+
+        WideConstructorController(long sequence, double amount,
+                                  @Qualifier("springGuardedService") SpringGuardedService service) {
+            this.service = service;
+        }
+
+        public String load(String value) {
+            return service.find(value);
+        }
+    }
+
+    static class ConditionalConstructorController {
+        private SpringGuardedService springGuardedService;
+
+        ConditionalConstructorController(boolean assign,
+                                         @Qualifier("springGuardedService") SpringGuardedService service) {
+            if (assign) {
+                this.springGuardedService = service;
+            }
+        }
+
+        public String load(String value) {
+            return springGuardedService.find(value);
+        }
+    }
+
+    static class SetterReassignedController {
+        private SpringGuardedService service;
+
+        SetterReassignedController(@Qualifier("springGuardedService") SpringGuardedService service) {
+            this.service = service;
+        }
+
+        @Autowired
+        void setService(@Qualifier("otherSpringGuardedService") SpringGuardedService service) {
+            this.service = service;
+        }
+
+        public String load(String value) {
+            return service.find(value);
+        }
+
+        SpringGuardedService service() {
+            return service;
+        }
+    }
+
+    static class BaseFieldController {
+        protected final SpringGuardedService springGuardedService;
+
+        BaseFieldController(@Qualifier("baseSpringGuardedService") SpringGuardedService service) {
+            this.springGuardedService = service;
+        }
+    }
+
+    static class ShadowedFieldController extends BaseFieldController {
+        private final SpringGuardedService springGuardedService;
+
+        ShadowedFieldController(
+                @Qualifier("baseSpringGuardedService") SpringGuardedService base,
+                @Qualifier("springGuardedService") SpringGuardedService shadow) {
+            super(base);
+            this.springGuardedService = shadow;
+        }
+
+        public String load(String value) {
+            return this.springGuardedService.find(value);
+        }
+    }
+
+    static class InheritedFieldController extends BaseFieldController {
+        InheritedFieldController(@Qualifier("springGuardedService") SpringGuardedService service) {
+            super(service);
+        }
+
+        public String load(String value) {
+            return super.springGuardedService.find(value);
+        }
+    }
+
+    static class ConditionalReceiverController {
+        private final SpringGuardedService springGuardedService;
+        private final SpringGuardedService otherSpringGuardedService;
+
+        ConditionalReceiverController(
+                @Qualifier("springGuardedService") SpringGuardedService springGuardedService,
+                @Qualifier("otherSpringGuardedService") SpringGuardedService otherSpringGuardedService) {
+            this.springGuardedService = springGuardedService;
+            this.otherSpringGuardedService = otherSpringGuardedService;
+        }
+
+        public String load(boolean useOther, String value) {
+            SpringGuardedService receiver = useOther ? otherSpringGuardedService : springGuardedService;
+            return receiver.find(value);
+        }
+    }
+
+    static class SwitchReceiverController {
+        private final SpringGuardedService springGuardedService;
+        private final SpringGuardedService otherSpringGuardedService;
+
+        SwitchReceiverController(
+                @Qualifier("springGuardedService") SpringGuardedService springGuardedService,
+                @Qualifier("otherSpringGuardedService") SpringGuardedService otherSpringGuardedService) {
+            this.springGuardedService = springGuardedService;
+            this.otherSpringGuardedService = otherSpringGuardedService;
+        }
+
+        public String load(int choice, String value) {
+            SpringGuardedService receiver;
+            switch (choice) {
+                case 0 -> receiver = springGuardedService;
+                default -> receiver = otherSpringGuardedService;
+            }
+            return receiver.find(value);
         }
     }
 

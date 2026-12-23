@@ -22,6 +22,7 @@ import com.mapinboot.core.graph.StableIdGenerator;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.annotation.Annotation;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -40,6 +41,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 
 // Endpoint Handler와 Method Security 선언의 실제 적용 가능 경로 분석
@@ -442,7 +444,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     boolean beanReference = hasBeanReference(
                             current.className(),
                             targetClass, target.attributes().get(SecurityConstants.FactAttribute.BEAN_NAME),
-                            call.receiver().fieldName(), call.receiver().fieldOwner());
+                            call.receiver().fieldName(), call.receiver().fieldOwner(),
+                            call.receiver().fieldDescriptor());
                     if (beanReference) {
                         confirmedCall = true;
                     } else {
@@ -502,6 +505,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     return new MethodVisitor(Opcodes.ASM9) {
                         private final Deque<ReceiverValue> stack = new ArrayDeque<>();
                         private final Map<Integer, ReceiverValue> locals = new LinkedHashMap<>();
+                        private final Set<org.objectweb.asm.Label> branchLabels = new LinkedHashSet<>();
 
                         {
                             locals.put(0, ReceiverValue.thisValue());
@@ -524,8 +528,14 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                         public void visitFieldInsn(int opcode, String owner, String name,
                                                    String descriptor) {
                             if (opcode == Opcodes.GETFIELD) {
-                                pop();
-                                stack.push(ReceiverValue.field(owner, name));
+                                ReceiverValue source = pop();
+                                if (source.kind() == ReceiverKind.THIS) {
+                                    stack.push(ReceiverValue.field(owner, name, descriptor));
+                                } else if (source.kind() == ReceiverKind.UNKNOWN) {
+                                    stack.push(ReceiverValue.unknown());
+                                } else {
+                                    stack.push(ReceiverValue.other());
+                                }
                             } else if (opcode == Opcodes.GETSTATIC) {
                                 stack.push(ReceiverValue.other());
                             } else if (opcode == Opcodes.PUTFIELD) {
@@ -604,7 +614,44 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
 
                         @Override
                         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+                            branchLabels.add(label);
                             stack.clear();
+                            locals.clear();
+                        }
+
+                        @Override
+                        public void visitLookupSwitchInsn(
+                                org.objectweb.asm.Label defaultHandler, int[] keys,
+                                org.objectweb.asm.Label[] labels) {
+                            branchLabels.add(defaultHandler);
+                            branchLabels.addAll(java.util.Arrays.asList(labels));
+                            stack.clear();
+                            locals.clear();
+                        }
+
+                        @Override
+                        public void visitTableSwitchInsn(
+                                int min, int max, org.objectweb.asm.Label defaultHandler,
+                                org.objectweb.asm.Label... labels) {
+                            branchLabels.add(defaultHandler);
+                            branchLabels.addAll(java.util.Arrays.asList(labels));
+                            stack.clear();
+                            locals.clear();
+                        }
+
+                        @Override
+                        public void visitLabel(org.objectweb.asm.Label label) {
+                            if (branchLabels.remove(label)) {
+                                stack.clear();
+                                locals.clear();
+                            }
+                        }
+
+                        @Override
+                        public void visitTryCatchBlock(
+                                org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                                org.objectweb.asm.Label handler, String type) {
+                            branchLabels.add(handler);
                         }
 
                         @Override
@@ -645,9 +692,11 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             String targetClass,
             String beanName,
             String receiverFieldName,
-            String receiverFieldOwner
+            String receiverFieldOwner,
+            String receiverFieldDescriptor
     ) {
-        if (isBlank(beanName) || isBlank(receiverFieldName) || isBlank(receiverFieldOwner)) {
+        if (isBlank(beanName) || isBlank(receiverFieldName) || isBlank(receiverFieldOwner)
+                || isBlank(receiverFieldDescriptor)) {
             return false;
         }
         boolean beanNameMatchesField = beanName.equals(receiverFieldName);
@@ -658,12 +707,14 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             if (!fieldOwner.isAssignableFrom(source)) {
                 return false;
             }
-            java.lang.reflect.Field field = findField(source, receiverFieldName);
-            if (field == null || !relatedTypes(field.getType(), target)) {
+            java.lang.reflect.Field field = findField(fieldOwner, receiverFieldName);
+            if (field == null || !relatedTypes(field.getType(), target)
+                    || !Type.getDescriptor(field.getType()).equals(receiverFieldDescriptor)
+                    || !field.getDeclaringClass().isAssignableFrom(fieldOwner)) {
                 return false;
             }
-            return constructorAssignsParameter(source, receiverFieldName, field.getType(),
-                    beanNameMatchesField ? null : beanName);
+            return constructorAssignsParameter(source, field,
+                    beanName, beanNameMatchesField);
         } catch (ClassNotFoundException | LinkageError | SecurityException exception) {
             return false;
         }
@@ -683,43 +734,52 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
 
     // 제한된 생성자 주입 패턴만 Bean Receiver 근거로 인정
     private boolean constructorAssignsParameter(
-            Class<?> source, String fieldName, Class<?> fieldType, String requiredBeanName) {
+            Class<?> source, java.lang.reflect.Field field,
+            String beanName, boolean fieldNameMatchesBeanName) {
+        Constructor<?> constructor = injectionConstructor(source);
+        if (constructor == null) {
+            return false;
+        }
         String resource = source.getName().replace('.', '/') + ".class";
         ClassLoader loader = classLoader();
         try (InputStream input = loader.getResourceAsStream(resource)) {
             if (input == null) {
                 return false;
             }
-            String fieldDescriptor = Type.getDescriptor(fieldType);
+            String fieldDescriptor = Type.getDescriptor(field.getType());
+            String fieldOwner = field.getDeclaringClass().getName().replace('.', '/');
+            String sourceOwner = source.getName().replace('.', '/');
+            String constructorDescriptor = Type.getConstructorDescriptor(constructor);
+            Annotation[][] qualifiersByParameter = constructor.getParameterAnnotations();
             boolean[] assigned = {false};
+            boolean[] branchSeen = {false};
             new ClassReader(input).accept(new ClassVisitor(Opcodes.ASM9) {
                 @Override
                 public MethodVisitor visitMethod(int access, String name, String descriptor,
                                                   String signature, String[] exceptions) {
-                    if (!"<init>".equals(name)) {
+                    if (!"<init>".equals(name) || !constructorDescriptor.equals(descriptor)) {
                         return null;
                     }
                     Type[] arguments = Type.getArgumentTypes(descriptor);
-                    Annotation[][] parameterAnnotations = null;
-                    if (requiredBeanName != null) {
-                        for (java.lang.reflect.Constructor<?> constructor : source.getDeclaredConstructors()) {
-                            if (Type.getConstructorDescriptor(constructor).equals(descriptor)) {
-                                parameterAnnotations = constructor.getParameterAnnotations();
-                                break;
-                            }
-                        }
-                        if (parameterAnnotations == null) {
-                            return null;
-                        }
-                    }
-                    Annotation[][] qualifiersByParameter = parameterAnnotations;
                     return new MethodVisitor(Opcodes.ASM9) {
                         private int lastParameter = -1;
+                        private boolean thisReceiver;
 
                         @Override
                         public void visitVarInsn(int opcode, int variable) {
-                            lastParameter = opcode == Opcodes.ALOAD
-                                    && parameterIndex(arguments, variable, fieldDescriptor) >= 0 ? variable : -1;
+                            if (opcode != Opcodes.ALOAD) {
+                                thisReceiver = false;
+                                lastParameter = -1;
+                            } else if (variable == 0) {
+                                thisReceiver = true;
+                                lastParameter = -1;
+                            } else {
+                                lastParameter = parameterIndex(arguments, variable, fieldDescriptor) >= 0
+                                        ? variable : -1;
+                                if (lastParameter < 0) {
+                                    thisReceiver = false;
+                                }
+                            }
                         }
 
                         @Override
@@ -736,35 +796,141 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                         @Override
                         public void visitFieldInsn(int opcode, String owner, String name,
                                                    String descriptor) {
-                            if (opcode == Opcodes.PUTFIELD && fieldName.equals(name)
-                                    && fieldDescriptor.equals(descriptor) && lastParameter >= 0) {
+                            if (opcode == Opcodes.PUTFIELD && field.getName().equals(name)
+                                    && (fieldOwner.equals(owner) || sourceOwner.equals(owner))
+                                    && fieldDescriptor.equals(descriptor) && thisReceiver && lastParameter >= 0) {
                                 int parameterIndex = parameterIndex(arguments, lastParameter, fieldDescriptor);
-                                if (parameterIndex >= 0 && (requiredBeanName == null
-                                        || hasBeanQualifier(qualifiersByParameter[parameterIndex], requiredBeanName))) {
+                                if (parameterIndex >= 0
+                                        && (hasBeanQualifier(qualifiersByParameter[parameterIndex], beanName)
+                                        || (fieldNameMatchesBeanName
+                                        && !hasQualifierAnnotation(qualifiersByParameter[parameterIndex])))) {
                                     assigned[0] = true;
                                 }
                             }
+                            thisReceiver = false;
                             lastParameter = -1;
                         }
 
                         @Override
                         public void visitInsn(int opcode) {
                             if (opcode != Opcodes.NOP) {
+                                thisReceiver = false;
                                 lastParameter = -1;
                             }
+                        }
+
+                        @Override
+                        public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+                            branchSeen[0] = true;
+                            thisReceiver = false;
+                            lastParameter = -1;
+                        }
+
+                        @Override
+                        public void visitLookupSwitchInsn(
+                                org.objectweb.asm.Label defaultHandler, int[] keys,
+                                org.objectweb.asm.Label[] labels) {
+                            branchSeen[0] = true;
+                            thisReceiver = false;
+                            lastParameter = -1;
+                        }
+
+                        @Override
+                        public void visitTableSwitchInsn(
+                                int min, int max, org.objectweb.asm.Label defaultHandler,
+                                org.objectweb.asm.Label... labels) {
+                            branchSeen[0] = true;
+                            thisReceiver = false;
+                            lastParameter = -1;
+                        }
+
+                        @Override
+                        public void visitTryCatchBlock(
+                                org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                                org.objectweb.asm.Label handler, String type) {
+                            branchSeen[0] = true;
                         }
                     };
                 }
             }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            return assigned[0];
+            return assigned[0] && !branchSeen[0] && !hasNonConstructorFieldWrite(source, field);
         } catch (IOException | RuntimeException exception) {
             return false;
         }
     }
 
+    private boolean hasNonConstructorFieldWrite(Class<?> source, java.lang.reflect.Field field) {
+        String fieldDescriptor = Type.getDescriptor(field.getType());
+        ClassLoader loader = classLoader();
+        for (Class<?> current = source; current != null && current != Object.class;
+             current = current.getSuperclass()) {
+            String resource = current.getName().replace('.', '/') + ".class";
+            try (InputStream input = loader.getResourceAsStream(resource)) {
+                if (input == null) {
+                    return true;
+                }
+                boolean[] written = {false};
+                new ClassReader(input).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                     String signature, String[] exceptions) {
+                        if ("<init>".equals(name) || "<clinit>".equals(name)) {
+                            return null;
+                        }
+                        return new MethodVisitor(Opcodes.ASM9) {
+                            @Override
+                            public void visitFieldInsn(int opcode, String owner, String name,
+                                                       String descriptor) {
+                                if (opcode != Opcodes.PUTFIELD || !field.getName().equals(name)
+                                        || !fieldDescriptor.equals(descriptor)) {
+                                    return;
+                                }
+                                try {
+                                    Class<?> referenceOwner = Class.forName(
+                                            owner.replace('/', '.'), false, loader);
+                                    if (field.equals(findField(referenceOwner, name))) {
+                                        written[0] = true;
+                                    }
+                                } catch (ClassNotFoundException | LinkageError | SecurityException exception) {
+                                    written[0] = true;
+                                }
+                            }
+                        };
+                    }
+                }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                if (written[0]) {
+                    return true;
+                }
+            } catch (IOException | RuntimeException exception) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Constructor<?> injectionConstructor(Class<?> source) {
+        Constructor<?>[] constructors = source.getDeclaredConstructors();
+        List<Constructor<?>> autowired = java.util.Arrays.stream(constructors)
+                .filter(candidate -> candidate.isAnnotationPresent(Autowired.class))
+                .toList();
+        if (autowired.size() == 1 && autowired.get(0).getAnnotation(Autowired.class).required()) {
+            return autowired.get(0);
+        }
+        return autowired.isEmpty() && constructors.length == 1 ? constructors[0] : null;
+    }
+
     private boolean hasBeanQualifier(Annotation[] annotations, String beanName) {
         for (Annotation annotation : annotations) {
             if (annotation instanceof Qualifier qualifier && beanName.equals(qualifier.value())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasQualifierAnnotation(Annotation[] annotations) {
+        for (Annotation annotation : annotations) {
+            if (annotation instanceof Qualifier || annotation.annotationType().isAnnotationPresent(Qualifier.class)) {
                 return true;
             }
         }
@@ -986,21 +1152,21 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     ) {
     }
 
-    private record ReceiverValue(ReceiverKind kind, String fieldOwner, String fieldName) {
+    private record ReceiverValue(ReceiverKind kind, String fieldOwner, String fieldName, String fieldDescriptor) {
         private static ReceiverValue thisValue() {
-            return new ReceiverValue(ReceiverKind.THIS, null, null);
+            return new ReceiverValue(ReceiverKind.THIS, null, null, null);
         }
 
-        private static ReceiverValue field(String owner, String name) {
-            return new ReceiverValue(ReceiverKind.FIELD, owner, name);
+        private static ReceiverValue field(String owner, String name, String descriptor) {
+            return new ReceiverValue(ReceiverKind.FIELD, owner, name, descriptor);
         }
 
         private static ReceiverValue other() {
-            return new ReceiverValue(ReceiverKind.OTHER, null, null);
+            return new ReceiverValue(ReceiverKind.OTHER, null, null, null);
         }
 
         private static ReceiverValue unknown() {
-            return new ReceiverValue(ReceiverKind.UNKNOWN, null, null);
+            return new ReceiverValue(ReceiverKind.UNKNOWN, null, null, null);
         }
     }
 
