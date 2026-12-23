@@ -28,7 +28,9 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public ServletRegistrationCollectorAdapter() {
-        super(MapInBootConstants.AdapterId.STARTER_SERVLET_REGISTRATION, "Servlet Container 등록 정보 수집", Set.of(MapInBootConstants.FactType.SERVLET_REGISTRATION));
+        super(MapInBootConstants.AdapterId.STARTER_SERVLET_REGISTRATION, "Servlet Container 등록 정보 수집",
+                Set.of(MapInBootConstants.FactType.SERVLET_REGISTRATION,
+                        MapInBootConstants.FactType.FRAMEWORK_OBJECT));
     }
 
     @Override
@@ -45,38 +47,119 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        String ownerContextId = RuntimeData.contextScope(context.applicationContext());
+        String contextPath = "UNKNOWN";
+        try {
+            contextPath = servletContext.getContextPath();
+            if (contextPath == null) contextPath = "UNKNOWN";
+        } catch (RuntimeException exception) {
+            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "ServletContext 경로 조회 실패"));
+        }
+        String contextSubjectKey = idGenerator.structuralKey("servlet-context", ownerContextId);
         Map<String, ? extends ServletRegistration> registrations;
         try {
             registrations = new TreeMap<>(servletContext.getServletRegistrations());
         } catch (RuntimeException exception) {
-            return new CollectionResult(id(), facts, evidence, AnalysisStatus.UNKNOWN,
-                    List.of(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "Servlet 등록 목록 조회 실패")));
+            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "Servlet 등록 목록 조회 실패"));
+            return new CollectionResult(id(), facts, evidence, AnalysisStatus.UNKNOWN, diagnostics);
         }
 
-        boolean partial = false;
+        addFrameworkFact(context.serviceId(), contextSubjectKey,
+                MapInBootConstants.FrameworkObjectKind.SERVLET_CONTEXT,
+                Map.of(MapInBootConstants.FrameworkObjectAttribute.CONTEXT_PATH, contextPath,
+                        MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID, ownerContextId,
+                        MapInBootConstants.FrameworkObjectAttribute.OWNER_KEY, ownerContextId,
+                        MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY, contextSubjectKey,
+                        MapInBootConstants.FactAttribute.OWNER_CONFIDENCE, "CONFIRMED"),
+                EvidenceSource.RUNTIME, "servlet-context:" + ownerContextId, "실제 ServletContext", facts, evidence);
+
+        boolean partial = !diagnostics.isEmpty();
         for (Map.Entry<String, ? extends ServletRegistration> entry : registrations.entrySet()) {
             try {
                 String servletName = entry.getKey();
                 ServletRegistration registration = entry.getValue();
-                List<String> mappings = registration.getMappings().stream().filter(pattern -> !isBlank(pattern)).sorted().toList();
+                if (registration == null || isBlank(servletName)) {
+                    partial = true;
+                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, "Servlet 등록 식별 정보 미확인"));
+                    continue;
+                }
+
+                String className;
+                try {
+                    className = registration.getClassName();
+                    if (isBlank(className)) className = "UNKNOWN";
+                } catch (RuntimeException exception) {
+                    className = "UNKNOWN";
+                    partial = true;
+                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "Servlet 클래스 메타데이터 조회 실패"));
+                }
+                List<String> allMappings;
+                boolean mappingsKnown = true;
+                try {
+                    java.util.Collection<String> values = registration.getMappings();
+                    if (values == null) mappingsKnown = false;
+                    allMappings = values == null ? List.of() : values.stream().filter(java.util.Objects::nonNull)
+                            .sorted().toList();
+                } catch (RuntimeException exception) {
+                    allMappings = List.of();
+                    mappingsKnown = false;
+                    partial = true;
+                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "Servlet Mapping 메타데이터 조회 실패"));
+                }
+
+                String subjectKey = idGenerator.structuralKey("servlet-registration", context.serviceId(),
+                        ownerContextId, servletName);
+                Map<String, String> frameworkAttributes = new TreeMap<>();
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID, ownerContextId);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_KEY, ownerContextId);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY,
+                        contextSubjectKey);
+                frameworkAttributes.put(MapInBootConstants.FactAttribute.OWNER_CONFIDENCE, "CONFIRMED");
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME, servletName);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.ACTUAL_REGISTRATION_NAME, servletName);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_ROLE, "SERVLET");
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE, className);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.EXPOSED_TYPE, className);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE, className);
+                frameworkAttributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, className);
+                frameworkAttributes.put("servletKind", DISPATCHER_SERVLET_CLASS.equals(className)
+                        ? "DISPATCHER" : "SERVLET");
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP, "UNKNOWN");
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.ASYNC_SUPPORTED, "UNKNOWN");
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.MAPPING_COUNT,
+                        mappingsKnown ? Integer.toString(allMappings.size()) : "UNKNOWN");
+                for (int index = 0; index < allMappings.size(); index++) {
+                    String pattern = allMappings.get(index);
+                    frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.MAPPING_PREFIX + index,
+                            pattern);
+                    frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.MAPPING_KIND_PREFIX + index,
+                            mappingKind(pattern));
+                }
+                addFrameworkFact(context.serviceId(), subjectKey,
+                        MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION, frameworkAttributes,
+                        EvidenceSource.RUNTIME, "servlet:" + servletName, "실제 Servlet 등록", facts, evidence);
+
+                List<String> mappings = allMappings.stream().filter(pattern -> !isBlank(pattern)).toList();
                 if (mappings.isEmpty()) {
                     partial = true;
-                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, "Servlet URL Pattern 미확인"));
+                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, "Legacy Servlet Mapping Fact 미확인"));
                     continue;
                 }
                 for (String pattern : mappings) {
-                    String subjectKey = "servlet|" + servletName + "|" + pattern;
-                    String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SERVLET, "evidence|" + subjectKey);
+                    String legacySubjectKey = "servlet|" + servletName + "|" + pattern;
+                    String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SERVLET,
+                            "evidence|" + legacySubjectKey);
                     Map<String, String> attributes = new TreeMap<>();
                     attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAME, servletName);
                     attributes.put(MapInBootConstants.FactAttribute.URL_PATTERN, pattern);
-                    String className = registration.getClassName();
                     if (!isBlank(className)) {
                         attributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, className);
                         attributes.put("servletKind", DISPATCHER_SERVLET_CLASS.equals(className) ? "DISPATCHER" : "SERVLET");
                     }
-                    facts.add(new Fact(idGenerator.generate(context.serviceId(), NodeType.SERVLET, "fact|" + subjectKey),
-                            MapInBootConstants.FactType.SERVLET_REGISTRATION, subjectKey, attributes, List.of(evidenceId)));
+                    facts.add(new Fact(idGenerator.generate(context.serviceId(), NodeType.SERVLET,
+                                    "fact|" + legacySubjectKey),
+                            MapInBootConstants.FactType.SERVLET_REGISTRATION, legacySubjectKey, attributes,
+                            List.of(evidenceId)));
                     evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME, "servlet:" + servletName,
                             "Servlet 등록: " + servletName));
                 }
@@ -85,8 +168,41 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
                 diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "Servlet 등록 항목 처리 실패"));
             }
         }
+        ServletWebApiUsageCollector.Result webUsage = new ServletWebApiUsageCollector()
+                .collect(context.serviceId(), context.applicationContext(), facts);
+        facts.addAll(webUsage.facts());
+        evidence.addAll(webUsage.evidence());
+        diagnostics.addAll(webUsage.diagnostics());
+        partial |= webUsage.partial();
         return new CollectionResult(id(), facts, evidence,
                 partial ? AnalysisStatus.PARTIAL : AnalysisStatus.READY, diagnostics);
+    }
+
+    private String mappingKind(String pattern) {
+        if (pattern.isEmpty()) return "EMPTY";
+        if ("/".equals(pattern)) return "DEFAULT";
+        if (pattern.startsWith("*.") && pattern.indexOf('/') < 0) return "EXTENSION";
+        if (pattern.endsWith("/*")) return "PATH";
+        if (pattern.startsWith("/") && pattern.indexOf('*') < 0) return "EXACT";
+        return "UNKNOWN";
+    }
+
+    private void addFrameworkFact(
+            String serviceId,
+            String subjectKey,
+            String objectKind,
+            Map<String, String> attributes,
+            EvidenceSource source,
+            String location,
+            String summary,
+            List<Fact> facts,
+            List<Evidence> evidence) {
+        Map<String, String> factAttributes = new TreeMap<>(attributes);
+        factAttributes.put(MapInBootConstants.FactAttribute.OBJECT_KIND, objectKind);
+        String evidenceId = idGenerator.generate(serviceId, NodeType.FRAMEWORK_OBJECT, "evidence|" + subjectKey);
+        facts.add(new Fact(idGenerator.generate(serviceId, NodeType.FRAMEWORK_OBJECT, subjectKey),
+                MapInBootConstants.FactType.FRAMEWORK_OBJECT, subjectKey, factAttributes, List.of(evidenceId)));
+        evidence.add(new Evidence(evidenceId, source, location, summary));
     }
 
 

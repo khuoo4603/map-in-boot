@@ -72,12 +72,19 @@ WEB_RUNTIME_OPTIONAL_STATUSES = {
     "security-credential-usage-analysis": {"PARTIAL"},
     "security-filter-registration-analysis": {"PARTIAL"},
     "starter-servlet-registration": {"PARTIAL"},
+    "starter-servlet-listener": {"PARTIAL", "UNKNOWN"},
+    "starter-servlet-structure": {"PARTIAL"},
 }
 WEB_RUNTIME_ALLOWED_REASONS = {
     **SECURITY_ANALYSIS_ALLOWED_REASONS,
     "security-filter-registration-analysis": {"Servlet Filter 또는 Servlet 등록 수집 결과 불완전"},
     "starter-servlet-registration": {
-        "Servlet URL Pattern 미확인", "Servlet 등록 항목 처리 실패",
+        "Servlet URL Pattern 미확인", "Servlet 등록 항목 처리 실패", "Legacy Servlet Mapping Fact 미확인",
+    },
+    "starter-servlet-listener": {"Servlet Container Listener 목록 미제공"},
+    "starter-servlet-structure": {
+        "Servlet 구조 입력 일부 미확인: starter-servlet-registration",
+        "Servlet 구조 입력 일부 미확인: starter-servlet-listener",
     },
 }
 
@@ -1203,6 +1210,7 @@ class Run:
             "starter-endpoint-mapping": {"READY"},
             "starter-servlet-registration": {"READY"},
             "starter-servlet-filter": {"READY"},
+            "starter-servlet-listener": {"READY"},
         }
         allowed_statuses = WEB_RUNTIME_OPTIONAL_STATUSES
         allowed_reasons = WEB_RUNTIME_ALLOWED_REASONS
@@ -1233,6 +1241,7 @@ class Run:
                     status = self.read_analysis_status(
                         port, context_path, username=username, password=password,
                         required_statuses=required_statuses,
+                        required_analysis_statuses={"starter-servlet-structure": {"READY"}},
                         optional_statuses=allowed_statuses, allowed_reasons=allowed_reasons)
                     anonymous_status, _, _ = self.http_request(status_url)
                     wrong_role_status, _, _ = self.http_request(
@@ -1291,6 +1300,7 @@ class Run:
                                       username=username, password=password)
                 required_statuses = dict(ready_collectors)
                 required_statuses["starter-servlet-registration"] = {"READY", "PARTIAL"}
+                required_statuses.pop("starter-servlet-listener")
                 if sdk_security:
                     required_statuses["security-principal-usage"] = {"READY"}
                 status = self.read_analysis_status(

@@ -141,6 +141,13 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
 
+        ServletWebApiUsageCollector.Result webUsage = new ServletWebApiUsageCollector()
+                .collect(context.serviceId(), context.applicationContext(), facts);
+        facts.addAll(webUsage.facts());
+        evidence.addAll(webUsage.evidence());
+        diagnostics.addAll(webUsage.diagnostics());
+        partial |= webUsage.partial();
+
         return new CollectionResult(id(), facts, evidence,
                 partial ? AnalysisStatus.PARTIAL : AnalysisStatus.READY, diagnostics);
     }

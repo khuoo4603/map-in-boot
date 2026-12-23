@@ -3,10 +3,15 @@ package com.mapinboot.starter.education;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -320,6 +325,11 @@ final class EducationFixtureConfiguration {
         @Bean
         ViewFixtureController viewFixtureController() {
             return new ViewFixtureController();
+        }
+
+        @Bean
+        WebApiUsageFixture webApiUsageFixture() {
+            return new WebApiUsageFixture();
         }
 
         @Bean
@@ -775,6 +785,53 @@ final class EducationFixtureConfiguration {
         @Override
         public void contextInitialized(jakarta.servlet.ServletContextEvent event) {
             Counters.unregisteredListenerCallbacks.incrementAndGet();
+        }
+    }
+
+    static final class WebApiUsageFixture {
+        void attributes(ServletRequest request, HttpSession session, ServletContext context,
+                        String dynamicName, Object value) {
+            request.getAttribute("fixture.shared");
+            request.setAttribute("fixture.shared", "never-export-me");
+            request.removeAttribute("fixture.shared");
+            request.getAttribute(dynamicName);
+            session.getAttribute("fixture.shared");
+            session.setAttribute("fixture.shared", value);
+            session.removeAttribute("fixture.shared");
+            context.getAttribute("fixture.shared");
+            context.setAttribute("fixture.shared", value);
+            context.removeAttribute("fixture.shared");
+        }
+
+        void sessions(HttpServletRequest request) {
+            request.getSession();
+            request.getSession(true);
+            request.getSession(false);
+        }
+
+        void dispatch(HttpServletRequest request, HttpServletResponse response, String dynamicPath,
+                      boolean chooseLiteral) throws IOException, ServletException {
+            request.getRequestDispatcher("/fixture/dispatch/target").forward(request, response);
+            request.getRequestDispatcher("/fixture/dispatch/include").include(request, response);
+            request.getRequestDispatcher(dynamicPath).forward(request, response);
+            RequestDispatcher dispatcher;
+            if (chooseLiteral) {
+                dispatcher = request.getRequestDispatcher("/fixture/branch/literal");
+            } else {
+                dispatcher = request.getRequestDispatcher(dynamicPath);
+            }
+            dispatcher.forward(request, response);
+            response.sendRedirect("/fixture/method");
+            response.sendError(409);
+        }
+
+        void unrelatedCall(String name, Object value) {
+            new UnrelatedAttributeOwner().setAttribute(name, value);
+        }
+    }
+
+    static final class UnrelatedAttributeOwner {
+        void setAttribute(String name, Object value) {
         }
     }
 

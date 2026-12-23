@@ -33,6 +33,32 @@ class ClassBytecodeScannerTest {
     }
 
     @Test
+    void detailedScanPreservesPrimitiveConstantsAndStraightLineReceiverOrigin() {
+        ClassBytecodeScanner.DetailedScanResult result = ClassBytecodeScanner.scanDetailed(DetailedFixture.class);
+
+        assertNull(result.diagnostic());
+        ClassBytecodeScanner.CallSite forward = result.calls().stream()
+                .filter(call -> call.name().equals("forward"))
+                .findFirst().orElseThrow();
+        assertEquals("dispatch", forward.receiverOrigin().name());
+        assertEquals("/literal-target", forward.receiverOrigin().argumentLiterals().get(0));
+        assertEquals("1", result.calls().stream()
+                .filter(call -> call.name().equals("session"))
+                .findFirst().orElseThrow().primitiveArgumentConstant(0));
+    }
+
+    @Test
+    void detailedScanClearsReceiverOriginAtBranchJoin() {
+        ClassBytecodeScanner.DetailedScanResult result = ClassBytecodeScanner.scanDetailed(DetailedFixture.class);
+
+        ClassBytecodeScanner.CallSite forward = result.calls().stream()
+                .filter(call -> call.codeLocation().contains("#branchDispatch("))
+                .filter(call -> call.name().equals("forward"))
+                .findFirst().orElseThrow();
+        assertNull(forward.receiverOrigin());
+    }
+
+    @Test
     void unsupportedClassResourceReturnsDiagnosticWithoutLeakingParserFailure() {
         String name = "com/mapinboot/core/analysis/bytecode/UnsupportedResourceFixture";
         ClassWriter writer = new ClassWriter(0);
@@ -81,5 +107,33 @@ class ClassBytecodeScannerTest {
 
     private static String dynamicView(String suffix) {
         return "orders/" + suffix;
+    }
+
+    private static final class DetailedFixture {
+        void straightLine(DispatchProvider provider) {
+            Dispatcher dispatcher = provider.dispatch("/literal-target");
+            dispatcher.forward();
+            provider.session(true);
+        }
+
+        void branchDispatch(DispatchProvider provider, boolean selected) {
+            Dispatcher dispatcher;
+            if (selected) {
+                dispatcher = provider.dispatch("/first");
+            } else {
+                dispatcher = provider.dispatch("/second");
+            }
+            dispatcher.forward();
+        }
+    }
+
+    private interface DispatchProvider {
+        Dispatcher dispatch(String target);
+
+        Object session(boolean create);
+    }
+
+    private interface Dispatcher {
+        void forward();
     }
 }

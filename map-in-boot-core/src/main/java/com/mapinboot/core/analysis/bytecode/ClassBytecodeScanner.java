@@ -29,6 +29,28 @@ public final class ClassBytecodeScanner {
      * @throws NullPointerException targetClass 누락
      */
     public static ScanResult scan(Class<?> targetClass) {
+        ClassScan scan = scanClassResource(targetClass);
+        if (scan.visitor() == null) {
+            return new ScanResult(List.of(), List.of(), scan.diagnostic());
+        }
+        return new ScanResult(scan.visitor().calls(), scan.visitor().literalReturns(), null);
+    }
+
+    /**
+     * 메서드 호출의 직접 상수와 직선형 반환값 출처 수집
+     * @param targetClass 수집할 Class
+     * @return 호출 근거 및 접근 실패 진단
+     * @throws NullPointerException targetClass 누락
+     */
+    public static DetailedScanResult scanDetailed(Class<?> targetClass) {
+        ClassScan scan = scanClassResource(targetClass);
+        if (scan.visitor() == null) {
+            return new DetailedScanResult(List.of(), scan.diagnostic());
+        }
+        return new DetailedScanResult(scan.visitor().callSites(), null);
+    }
+
+    private static ClassScan scanClassResource(Class<?> targetClass) {
         String resourceName = targetClass.getName().replace('.', '/') + ".class";
         ClassLoader classLoader = targetClass.getClassLoader();
         InputStream input = classLoader == null
@@ -36,17 +58,20 @@ public final class ClassBytecodeScanner {
                 : classLoader.getResourceAsStream(resourceName);
         // Class Resource 접근 실패를 빈 결과와 진단으로 반환해 호출부의 불확실성 처리 유지
         if (input == null) {
-            return new ScanResult(List.of(), List.of(), "Class 바이트코드 조회 불가: " + targetClass.getName());
+            return new ClassScan(null, "Class 바이트코드 조회 불가: " + targetClass.getName());
         }
         try (input) {
             UsageClassVisitor visitor = new UsageClassVisitor(targetClass.getName());
             new ClassReader(input).accept(visitor, ClassReader.SKIP_FRAMES);
-            return new ScanResult(visitor.calls(), visitor.literalReturns(), null);
+            return new ClassScan(visitor, null);
         } catch (IOException exception) {
-            return new ScanResult(List.of(), List.of(), "Class 바이트코드 읽기 실패: " + targetClass.getName());
+            return new ClassScan(null, "Class 바이트코드 읽기 실패: " + targetClass.getName());
         } catch (IllegalArgumentException exception) {
-            return new ScanResult(List.of(), List.of(), "지원하지 않는 Class 바이트코드 형식: " + targetClass.getName());
+            return new ClassScan(null, "지원하지 않는 Class 바이트코드 형식: " + targetClass.getName());
         }
+    }
+
+    private record ClassScan(UsageClassVisitor visitor, String diagnostic) {
     }
 
     public record ScanResult(List<MethodCall> calls, List<LiteralReturn> literalReturns, String diagnostic) {
@@ -76,15 +101,68 @@ public final class ClassBytecodeScanner {
         }
     }
 
-    private record StackValue(String literal, int slots) {
+    public record DetailedScanResult(List<CallSite> calls, String diagnostic) {
+        public DetailedScanResult {
+            calls = List.copyOf(calls);
+        }
+    }
+
+    public record CallSite(
+            String codeLocation,
+            String owner,
+            String name,
+            String descriptor,
+            List<String> argumentLiterals,
+            List<String> primitiveArgumentConstants,
+            String receiverType,
+            InvocationOrigin receiverOrigin,
+            int occurrence
+    ) {
+        public CallSite {
+            argumentLiterals = Collections.unmodifiableList(new ArrayList<>(argumentLiterals));
+            primitiveArgumentConstants = Collections.unmodifiableList(new ArrayList<>(primitiveArgumentConstants));
+        }
+
+        public String argumentLiteral(int index) {
+            return index >= 0 && index < argumentLiterals.size() ? argumentLiterals.get(index) : null;
+        }
+
+        public String primitiveArgumentConstant(int index) {
+            return index >= 0 && index < primitiveArgumentConstants.size()
+                    ? primitiveArgumentConstants.get(index) : null;
+        }
+    }
+
+    public record InvocationOrigin(
+            String owner,
+            String name,
+            String descriptor,
+            List<String> argumentLiterals,
+            List<String> primitiveArgumentConstants,
+            int occurrence
+    ) {
+        public InvocationOrigin {
+            argumentLiterals = Collections.unmodifiableList(new ArrayList<>(argumentLiterals));
+            primitiveArgumentConstants = Collections.unmodifiableList(new ArrayList<>(primitiveArgumentConstants));
+        }
+    }
+
+    private record StackValue(
+            String literal,
+            String primitiveConstant,
+            int slots,
+            String declaredType,
+            InvocationOrigin origin
+    ) {
         private static StackValue unknown(int slots) {
-            return new StackValue(null, slots);
+            return new StackValue(null, null, slots, null, null);
         }
     }
 
     private static final class UsageClassVisitor extends ClassVisitor {
         private final String className;
         private final List<MethodCall> calls = new ArrayList<>();
+        private final List<CallSite> callSites = new ArrayList<>();
         private final List<LiteralReturn> literalReturns = new ArrayList<>();
 
         private UsageClassVisitor(String className) {
@@ -95,11 +173,15 @@ public final class ClassBytecodeScanner {
         @Override
         public MethodVisitor visitMethod(int access, String name, String descriptor,
                                          String signature, String[] exceptions) {
-            return new UsageMethodVisitor(className, name, descriptor, calls, literalReturns);
+            return new UsageMethodVisitor(className, name, descriptor, calls, callSites, literalReturns);
         }
 
         private List<MethodCall> calls() {
             return List.copyOf(calls);
+        }
+
+        private List<CallSite> callSites() {
+            return List.copyOf(callSites);
         }
 
         private List<LiteralReturn> literalReturns() {
@@ -114,16 +196,18 @@ public final class ClassBytecodeScanner {
         private final Set<org.objectweb.asm.Label> branchTargets = new HashSet<>();
         private final Set<org.objectweb.asm.Label> exceptionHandlers = new HashSet<>();
         private final List<MethodCall> calls;
+        private final List<CallSite> callSites;
         private final List<LiteralReturn> literalReturns;
         private int occurrence;
         private int returnOccurrence;
 
         private UsageMethodVisitor(
                 String className, String methodName, String methodDescriptor, List<MethodCall> calls,
-                List<LiteralReturn> literalReturns) {
+                List<CallSite> callSites, List<LiteralReturn> literalReturns) {
             super(Opcodes.ASM9);
             this.codeLocation = className + "#" + methodName + methodDescriptor;
             this.calls = calls;
+            this.callSites = callSites;
             this.literalReturns = literalReturns;
         }
 
@@ -132,7 +216,13 @@ public final class ClassBytecodeScanner {
             int slots = value instanceof Long || value instanceof Double ? 2
                     : value instanceof org.objectweb.asm.ConstantDynamic dynamic
                             ? Type.getType(dynamic.getDescriptor()).getSize() : 1;
-            pushValue(new StackValue(value instanceof String string ? string : null, slots), slots);
+            String literal = value instanceof String string ? string : null;
+            String primitive = value instanceof Integer || value instanceof Long || value instanceof Float
+                    || value instanceof Double ? value.toString() : null;
+            String descriptor = value instanceof String ? Type.getDescriptor(String.class)
+                    : value instanceof Integer ? "I" : value instanceof Long ? "J"
+                    : value instanceof Float ? "F" : value instanceof Double ? "D" : null;
+            pushValue(new StackValue(literal, primitive, slots, descriptor, null), slots);
         }
 
         @Override
@@ -187,11 +277,21 @@ public final class ClassBytecodeScanner {
             switch (opcode) {
                 case Opcodes.NOP -> {
                 }
-                case Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1,
-                        Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5,
-                        Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2 -> stack.push(StackValue.unknown(1));
-                case Opcodes.LCONST_0, Opcodes.LCONST_1, Opcodes.DCONST_0, Opcodes.DCONST_1 ->
-                        pushValue(StackValue.unknown(2), 2);
+                case Opcodes.ACONST_NULL -> stack.push(StackValue.unknown(1));
+                case Opcodes.ICONST_M1 -> pushPrimitiveConstant(-1, 1, "I");
+                case Opcodes.ICONST_0 -> pushPrimitiveConstant(0, 1, "I");
+                case Opcodes.ICONST_1 -> pushPrimitiveConstant(1, 1, "I");
+                case Opcodes.ICONST_2 -> pushPrimitiveConstant(2, 1, "I");
+                case Opcodes.ICONST_3 -> pushPrimitiveConstant(3, 1, "I");
+                case Opcodes.ICONST_4 -> pushPrimitiveConstant(4, 1, "I");
+                case Opcodes.ICONST_5 -> pushPrimitiveConstant(5, 1, "I");
+                case Opcodes.FCONST_0 -> pushPrimitiveConstant(0, 1, "F");
+                case Opcodes.FCONST_1 -> pushPrimitiveConstant(1, 1, "F");
+                case Opcodes.FCONST_2 -> pushPrimitiveConstant(2, 1, "F");
+                case Opcodes.LCONST_0 -> pushPrimitiveConstant(0, 2, "J");
+                case Opcodes.LCONST_1 -> pushPrimitiveConstant(1, 2, "J");
+                case Opcodes.DCONST_0 -> pushPrimitiveConstant(0, 2, "D");
+                case Opcodes.DCONST_1 -> pushPrimitiveConstant(1, 2, "D");
                 case Opcodes.IALOAD, Opcodes.FALOAD, Opcodes.AALOAD, Opcodes.BALOAD,
                         Opcodes.CALOAD, Opcodes.SALOAD -> arrayLoad(1);
                 case Opcodes.LALOAD, Opcodes.DALOAD -> arrayLoad(2);
@@ -255,7 +355,7 @@ public final class ClassBytecodeScanner {
                 pop(1);
                 stack.push(StackValue.unknown(1));
             } else if (opcode == Opcodes.BIPUSH || opcode == Opcodes.SIPUSH) {
-                stack.push(StackValue.unknown(1));
+                pushPrimitiveConstant(operand, 1, "I");
             } else {
                 stack.clear();
             }
@@ -311,7 +411,7 @@ public final class ClassBytecodeScanner {
                     pop(1);
                 }
                 int slots = Type.getType(descriptor).getSize();
-                pushValue(StackValue.unknown(slots), slots);
+                pushValue(new StackValue(null, null, slots, descriptor, null), slots);
             } else if (opcode == Opcodes.PUTFIELD) {
                 pop(Type.getType(descriptor).getSize());
                 pop(1);
@@ -327,16 +427,22 @@ public final class ClassBytecodeScanner {
             // 호출 시점의 인자 리터럴만 기록하고 반환값의 내용은 추정하지 않음
             List<StackValue> arguments = arguments(descriptor);
             List<String> argumentLiterals = new ArrayList<>();
+            List<String> primitiveConstants = new ArrayList<>();
             for (StackValue argument : arguments) {
                 argumentLiterals.add(argument.literal());
+                primitiveConstants.add(argument.primitiveConstant());
             }
-            calls.add(new MethodCall(codeLocation, owner, name, descriptor, argumentLiterals, occurrence++));
-            if (opcode != Opcodes.INVOKESTATIC) {
-                pop(1);
-            }
+            StackValue receiver = opcode == Opcodes.INVOKESTATIC ? StackValue.unknown(1) : popValue(1);
+            int callOccurrence = occurrence++;
+            calls.add(new MethodCall(codeLocation, owner, name, descriptor, argumentLiterals, callOccurrence));
+            callSites.add(new CallSite(codeLocation, owner, name, descriptor, argumentLiterals,
+                    primitiveConstants, receiver.declaredType(), receiver.origin(), callOccurrence));
             Type returnType = Type.getReturnType(descriptor);
             if (!returnType.equals(Type.VOID_TYPE)) {
-                pushValue(StackValue.unknown(returnType.getSize()), returnType.getSize());
+                InvocationOrigin origin = new InvocationOrigin(owner, name, descriptor,
+                        argumentLiterals, primitiveConstants, callOccurrence);
+                pushValue(new StackValue(null, null, returnType.getSize(), returnType.getDescriptor(), origin),
+                        returnType.getSize());
             }
         }
 
@@ -383,7 +489,12 @@ public final class ClassBytecodeScanner {
         }
 
         private void pushValue(StackValue value, int slots) {
-            stack.push(new StackValue(value.literal(), slots));
+            stack.push(new StackValue(value.literal(), value.primitiveConstant(), slots,
+                    value.declaredType(), value.origin()));
+        }
+
+        private void pushPrimitiveConstant(int value, int slots, String descriptor) {
+            pushValue(new StackValue(null, Integer.toString(value), slots, descriptor, null), slots);
         }
 
         private void pop(int slots) {

@@ -22,16 +22,36 @@ import com.mapinboot.starter.education.EducationFixtureConfiguration.SetterConsu
 import com.mapinboot.starter.education.EducationFixtureConfiguration.StereotypeBean;
 import com.mapinboot.starter.education.EducationFixtureConfiguration.ViewFixtureController;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
+import com.mapinboot.core.analysis.AnalysisProvider;
+import com.mapinboot.core.analysis.model.AnalysisContext;
+import com.mapinboot.core.analysis.model.AnalysisReport;
+import com.mapinboot.core.collection.CollectionProvider;
+import com.mapinboot.core.collection.model.CollectionContext;
+import com.mapinboot.core.collection.model.CollectionResult;
+import com.mapinboot.core.collection.model.CollectionReport;
+import com.mapinboot.core.common.MapInBootConstants;
+import com.mapinboot.core.common.status.AnalysisStatus;
+import com.mapinboot.core.evidence.Fact;
+import com.mapinboot.starter.analyzer.ServletStructureAnalysisAdapter;
+import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
+import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
+import com.mapinboot.starter.collector.ServletListenerCollectorAdapter;
+import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
 import jakarta.servlet.FilterRegistration;
+import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletRegistration;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.aop.support.AopUtils;
@@ -226,6 +246,297 @@ class EducationFixtureIntegrationTest {
             assertEquals(0, Counters.factoryProducts.get());
         }
         assertEquals(1, LifecycleBean.destroyed.get());
+    }
+
+    @Test
+    void servletStructureFactsPreserveContainerAndStaticWebBoundaries() {
+        Counters.reset();
+        try (ConfigurableApplicationContext context = start()) {
+            CollectionContext collectionContext = new CollectionContext(context, "servlet-structure-host", "instance");
+            List<com.mapinboot.core.collection.CollectorAdapter> collectors = List.of(
+                    new BeanRegistrationCollectorAdapter(), new ServletRegistrationCollectorAdapter(),
+                    new ServletFilterCollectorAdapter(), new ServletListenerCollectorAdapter());
+            CollectionReport report = new CollectionProvider().execute(collectionContext, collectors);
+            List<Fact> frameworkFacts = report.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())).toList();
+
+            Fact servletContextFact = frameworkFact(frameworkFacts,
+                    MapInBootConstants.FrameworkObjectKind.SERVLET_CONTEXT, null);
+            assertEquals("/fixture-app", servletContextFact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.CONTEXT_PATH));
+
+            Fact firstServlet = frameworkFact(frameworkFacts,
+                    MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION, "fixtureServletOne");
+            Fact secondServlet = frameworkFact(frameworkFacts,
+                    MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION, "fixtureServletTwo");
+            Fact dispatcher = frameworkFact(frameworkFacts,
+                    MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION, "dispatcherServlet");
+            assertEquals(EducationFixtureConfiguration.FixtureServlet.class.getName(), firstServlet.attributes()
+                    .get(MapInBootConstants.FactAttribute.SERVLET_CLASS));
+            assertEquals(firstServlet.attributes().get(MapInBootConstants.FactAttribute.SERVLET_CLASS),
+                    secondServlet.attributes().get(MapInBootConstants.FactAttribute.SERVLET_CLASS));
+            assertFalse(firstServlet.subjectKey().equals(secondServlet.subjectKey()));
+            assertEquals(Set.of("/fixture/raw/*", "/fixture/raw-alt/*"), new HashSet<>(mappings(firstServlet)));
+            assertEquals("PATH", mappingKind(firstServlet, "/fixture/raw/*"));
+            assertEquals("DISPATCHER", dispatcher.attributes().get("servletKind"));
+            assertEquals("UNKNOWN", dispatcher.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP));
+            assertEquals("UNKNOWN", dispatcher.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.ASYNC_SUPPORTED));
+            assertEquals(2, report.facts().stream().filter(fact ->
+                    MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())
+                            && "fixtureServletOne".equals(fact.attributes()
+                                    .get(MapInBootConstants.FactAttribute.SERVLET_NAME))).count());
+
+            Fact urlFilter = frameworkFact(frameworkFacts,
+                    MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION, "fixtureUrlFilter");
+            Fact servletNameFilter = frameworkFact(frameworkFacts,
+                    MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION, "fixtureServletNameFilter");
+            assertEquals(List.of("URL_PATTERN"), mappingKinds(urlFilter));
+            assertEquals(List.of("/fixture/*"), mappingsList(urlFilter));
+            assertEquals(List.of("SERVLET_NAME"), mappingKinds(servletNameFilter));
+            assertEquals(List.of("dispatcherServlet"), mappingsList(servletNameFilter));
+            Set<String> dispatchers = new HashSet<>(List.of(urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DISPATCHER_TYPES).split(",")));
+            assertEquals(Set.of("REQUEST", "FORWARD", "INCLUDE", "ERROR"), dispatchers);
+            int urlOrder = Integer.parseInt(urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER));
+            int servletFilterOrder = Integer.parseInt(servletNameFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER));
+            assertTrue(urlOrder < servletFilterOrder);
+            assertEquals("TOMCAT_FILTER_MAP", urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER_SOURCE));
+            assertEquals("FILTER_MAPPING_REGISTRATION", urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER_KIND));
+
+            List<Fact> listenerRegistrations = frameworkFacts.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.LISTENER_REGISTRATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            assertTrue(listenerRegistrations.stream().anyMatch(fact -> fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)
+                    .equals(EducationFixtureConfiguration.FixtureContextListener.class.getName())
+                    && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.EVENT_DOMAIN_PREFIX + "0")
+                            .equals("SERVLET_CONTEXT")),
+                    () -> "listener status=" + report.statusByAdapter() + " diagnostics=" + report.diagnostics()
+                            + " facts=" + listenerRegistrations);
+            assertTrue(listenerRegistrations.stream().anyMatch(fact -> fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)
+                    .equals(EducationFixtureConfiguration.FixtureRequestListener.class.getName())
+                    && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.EVENT_DOMAIN_PREFIX + "0")
+                            .equals("REQUEST")));
+            assertTrue(listenerRegistrations.stream().anyMatch(fact -> fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)
+                    .equals(EducationFixtureConfiguration.FixtureSessionListener.class.getName())
+                    && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.EVENT_DOMAIN_PREFIX + "0")
+                            .equals("SESSION")));
+            assertFalse(listenerRegistrations.stream().anyMatch(fact -> fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)
+                    .equals(EducationFixtureConfiguration.UnregisteredFixtureListener.class.getName())));
+
+            List<Fact> usageFacts = frameworkFacts.stream().filter(fact ->
+                    Set.of(MapInBootConstants.FrameworkObjectKind.WEB_API_USAGE,
+                            MapInBootConstants.FrameworkObjectKind.REQUEST_TYPE,
+                            MapInBootConstants.FrameworkObjectKind.RESPONSE_TYPE,
+                            MapInBootConstants.FrameworkObjectKind.SESSION_TYPE).contains(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            assertTrue(usageFacts.stream().anyMatch(fact -> MapInBootConstants.FrameworkObjectKind.REQUEST_TYPE.equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.OBJECT_KIND))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> MapInBootConstants.FrameworkObjectKind.RESPONSE_TYPE.equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.OBJECT_KIND))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> MapInBootConstants.FrameworkObjectKind.SESSION_TYPE.equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.OBJECT_KIND))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "DECLARE_SERVLET_CONTEXT_PARAMETER".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))));
+            assertUsage(usageFacts, "ATTRIBUTE_READ", "REQUEST", "fixture.shared", "LITERAL");
+            assertUsage(usageFacts, "ATTRIBUTE_WRITE", "REQUEST", "fixture.shared", "LITERAL");
+            assertUsage(usageFacts, "ATTRIBUTE_REMOVE", "REQUEST", "fixture.shared", "LITERAL");
+            assertUsage(usageFacts, "ATTRIBUTE_READ", "SESSION", "fixture.shared", "LITERAL");
+            assertUsage(usageFacts, "ATTRIBUTE_READ", "APPLICATION", "fixture.shared", "LITERAL");
+            assertTrue(usageFacts.stream().anyMatch(fact -> "ATTRIBUTE_READ".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "DYNAMIC_OR_UNRESOLVED".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_STATUS))
+                    && !fact.attributes().containsKey(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME)));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "SESSION_ACQUIRE_CREATE_CAPABLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "SESSION_ACQUIRE_NO_CREATE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "SESSION_INVALIDATE_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "FORWARD_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "/fixture/dispatch/target".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_PATH))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "INCLUDE_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "/fixture/dispatch/include".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_PATH))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "FORWARD_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "DYNAMIC_OR_UNRESOLVED".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_STATUS))));
+            assertEquals(1, usageFacts.stream().filter(fact -> "FORWARD_POSSIBLE".equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "DYNAMIC_OR_UNRESOLVED".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_STATUS))
+                    && fact.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION)
+                            .contains("$WebApiUsageFixture#dispatch"))
+                    .count());
+            assertTrue(usageFacts.stream().anyMatch(fact -> "FORWARD_POSSIBLE".equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "UNRESOLVED_RECEIVER".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_STATUS))
+                    && fact.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION)
+                            .contains("$WebApiUsageFixture#dispatch")));
+            assertFalse(usageFacts.stream().anyMatch(fact -> "FORWARD_POSSIBLE".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "/fixture/branch/literal".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_PATH))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "REDIRECT_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && "/fixture/method".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_PATH))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "ERROR_DISPATCH_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "FILTER_CHAIN_CONTINUE_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DECLARING_CLASS)
+                            .equals(EducationFixtureConfiguration.TraceFilter.class.getName())
+                    && "POSSIBLE".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.CONTINUATION))));
+            assertTrue(usageFacts.stream().anyMatch(fact -> "FILTER_CHAIN_CONTINUE_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DECLARING_CLASS)
+                            .equals(EducationFixtureConfiguration.ConditionalFilter.class.getName())));
+            assertFalse(usageFacts.stream().anyMatch(fact -> fact.attributes().get(
+                    MapInBootConstants.FactAttribute.API_OWNER) != null
+                    && EducationFixtureConfiguration.UnrelatedAttributeOwner.class.getName().equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.API_OWNER))));
+            assertFalse(usageFacts.stream().anyMatch(fact -> fact.attributes().values().stream()
+                    .anyMatch(value -> value.contains("TERMINATE"))));
+            assertFalse(usageFacts.stream().anyMatch(fact -> fact.attributes().values().stream()
+                    .anyMatch(value -> value.contains("never-export-me"))));
+
+            AnalysisReport analysis = new AnalysisProvider().execute(
+                    new AnalysisContext(report, "servlet-structure-host"),
+                    List.of(new ServletStructureAnalysisAdapter()));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    MapInBootConstants.FrameworkRelationKind.FILTERS.equals(relation.attributes()
+                            .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "dispatcherServlet".equals(relation.attributes().get("mapping"))
+                            && relation.attributes().containsKey(
+                                    MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER)));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    MapInBootConstants.FrameworkRelationKind.USES_ATTRIBUTE.equals(relation.attributes()
+                            .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "SESSION".equals(relation.attributes()
+                                    .get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_SCOPE))));
+
+            Set<String> firstFactIds = new TreeSet<>(report.facts().stream().map(Fact::id).toList());
+            CollectionReport repeated = new CollectionProvider().execute(collectionContext,
+                    List.of(new BeanRegistrationCollectorAdapter(), new ServletRegistrationCollectorAdapter(),
+                            new ServletFilterCollectorAdapter(), new ServletListenerCollectorAdapter()));
+            assertEquals(firstFactIds, new TreeSet<>(repeated.facts().stream().map(Fact::id).toList()));
+            assertEquals(0, Counters.sessionsCreated.get());
+            assertEquals(0, Counters.sessionsDestroyed.get());
+            assertEquals(0, Counters.requestInitialized.get());
+            assertEquals(0, Counters.unregisteredListenerCallbacks.get());
+        }
+    }
+
+    @Test
+    void servletRegistrationPreservesEveryMappingKindIncludingEmpty() {
+        ServletRegistration registration = (ServletRegistration) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {ServletRegistration.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("getClassName")) return EducationFixtureConfiguration.FixtureServlet.class.getName();
+                    if (method.getName().equals("getMappings")) {
+                        return Set.of("", "*.do", "/", "/exact", "/path/*");
+                    }
+                    return null;
+                });
+        ServletContext servletContext = (ServletContext) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {ServletContext.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("getContextPath")) return "/fixture-app";
+                    if (method.getName().equals("getServletRegistrations")) return Map.of("fixtureMappingKinds", registration);
+                    return null;
+                });
+        try (ConfigurableApplicationContext context = start()) {
+            WebApplicationContext applicationContext = (WebApplicationContext) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {WebApplicationContext.class}, (proxy, method, arguments) -> {
+                        return switch (method.getName()) {
+                            case "getServletContext" -> servletContext;
+                            case "getClassLoader" -> context.getClassLoader();
+                            case "getId" -> context.getId();
+                            case "getParent" -> null;
+                            default -> null;
+                        };
+                    });
+            CollectionResult result = new ServletRegistrationCollectorAdapter().collect(
+                    new CollectionContext(applicationContext, "servlet-mapping-kinds", "instance"));
+            Fact registrationFact = frameworkFact(result.facts(),
+                    MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION, "fixtureMappingKinds");
+
+            assertEquals("/fixture-app", frameworkFact(result.facts(),
+                    MapInBootConstants.FrameworkObjectKind.SERVLET_CONTEXT, null).attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.CONTEXT_PATH));
+            assertEquals(5, mappings(registrationFact).size());
+            assertEquals("EMPTY", mappingKind(registrationFact, ""));
+            assertEquals("EXTENSION", mappingKind(registrationFact, "*.do"));
+            assertEquals("DEFAULT", mappingKind(registrationFact, "/"));
+            assertEquals("EXACT", mappingKind(registrationFact, "/exact"));
+            assertEquals("PATH", mappingKind(registrationFact, "/path/*"));
+            assertEquals(AnalysisStatus.READY, result.status());
+            assertEquals(4, result.facts().stream().filter(fact ->
+                    MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())).count());
+        }
+    }
+
+    private Fact frameworkFact(List<Fact> facts, String kind, String registrationName) {
+        return facts.stream().filter(fact -> kind.equals(fact.attributes()
+                        .get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                .filter(fact -> registrationName == null || registrationName.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                .findFirst().orElseThrow();
+    }
+
+    private List<String> mappings(Fact fact) {
+        return mappingValues(fact, MapInBootConstants.FrameworkObjectAttribute.MAPPING_PREFIX);
+    }
+
+    private List<String> mappingsList(Fact fact) {
+        return mappings(fact);
+    }
+
+    private List<String> mappingKinds(Fact fact) {
+        return mappingValues(fact, MapInBootConstants.FrameworkObjectAttribute.MAPPING_KIND_PREFIX);
+    }
+
+    private List<String> mappingValues(Fact fact, String prefix) {
+        int count = Integer.parseInt(fact.attributes().get(
+                MapInBootConstants.FrameworkObjectAttribute.MAPPING_COUNT));
+        return java.util.stream.IntStream.range(0, count)
+                .mapToObj(index -> fact.attributes().get(prefix + index)).toList();
+    }
+
+    private String mappingKind(Fact fact, String mapping) {
+        int count = Integer.parseInt(fact.attributes().get(
+                MapInBootConstants.FrameworkObjectAttribute.MAPPING_COUNT));
+        for (int index = 0; index < count; index++) {
+            if (mapping.equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.MAPPING_PREFIX + index))) {
+                return fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.MAPPING_KIND_PREFIX + index);
+            }
+        }
+        return null;
+    }
+
+    private void assertUsage(List<Fact> facts, String operation, String scope,
+                             String name, String status) {
+        assertTrue(facts.stream().anyMatch(fact -> operation.equals(fact.attributes()
+                        .get(MapInBootConstants.FactAttribute.OPERATION))
+                && scope.equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_SCOPE))
+                && name.equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME))
+                && status.equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.TARGET_STATUS))));
     }
 
     @Test

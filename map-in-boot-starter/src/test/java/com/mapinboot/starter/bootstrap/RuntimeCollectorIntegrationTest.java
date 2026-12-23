@@ -24,6 +24,7 @@ import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
 import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
+import com.mapinboot.starter.collector.ServletListenerCollectorAdapter;
 import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
@@ -150,22 +151,26 @@ class RuntimeCollectorIntegrationTest {
             assertTrue(endpoints.facts().stream().allMatch(fact -> endpoints.evidence().stream()
                     .anyMatch(evidence -> fact.evidenceIds().contains(evidence.id()))));
 
-            assertTrue(servlets.facts().stream().anyMatch(fact -> fact.attributes().get("servletName").equals("dispatcherServlet")
+            List<com.mapinboot.core.evidence.Fact> legacyServlets = servlets.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())).toList();
+            List<com.mapinboot.core.evidence.Fact> legacyFilters = filters.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())).toList();
+            assertTrue(legacyServlets.stream().anyMatch(fact -> fact.attributes().get("servletName").equals("dispatcherServlet")
                     && fact.attributes().get("servletKind").equals("DISPATCHER")));
-            assertTrue(servlets.facts().stream().anyMatch(fact -> fact.attributes().get("servletName").equals("extraServlet")
+            assertTrue(legacyServlets.stream().anyMatch(fact -> fact.attributes().get("servletName").equals("extraServlet")
                     && fact.attributes().get("urlPattern").equals("/extra/*")));
-            assertTrue(servlets.facts().stream().anyMatch(fact -> fact.attributes().get("servletName").equals("extraServlet")
+            assertTrue(legacyServlets.stream().anyMatch(fact -> fact.attributes().get("servletName").equals("extraServlet")
                     && fact.attributes().get("urlPattern").equals("/alternate/*")));
 
-            assertEquals(3, filters.facts().stream()
+            assertEquals(3, legacyFilters.stream()
                     .filter(fact -> fact.attributes().get("filterClass").equals(SharedFilter.class.getName()))
                     .count());
-            assertTrue(filters.facts().stream().allMatch(fact -> fact.attributes().get("registrationKind").equals("SERVLET")));
-            assertTrue(filters.facts().stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("firstFilter")
+            assertTrue(legacyFilters.stream().allMatch(fact -> fact.attributes().get("registrationKind").equals("SERVLET")));
+            assertTrue(legacyFilters.stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("firstFilter")
                     && fact.attributes().get("urlPatterns").contains("/runtime/*")));
-            assertTrue(filters.facts().stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("secondFilter")
+            assertTrue(legacyFilters.stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("secondFilter")
                     && fact.attributes().get("servletNames").contains("dispatcherServlet")));
-            assertTrue(filters.facts().stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("springSecurityFilterChain")
+            assertTrue(legacyFilters.stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("springSecurityFilterChain")
                     && fact.attributes().get("registrationKind").equals("SERVLET")));
 
             CollectionReport collectionReport = new CollectionProvider().execute(
@@ -479,13 +484,31 @@ class RuntimeCollectorIntegrationTest {
 
             CollectionResult servlets = servletCollector.collect(failedServletContext);
             CollectionResult filters = filterCollector.collect(failedFilterContext);
+            CollectionResult listeners = context.getBean(ServletListenerCollectorAdapter.class)
+                    .collect(failedServletContext);
 
             assertEquals(AnalysisStatus.PARTIAL, servlets.status());
             assertTrue(servlets.diagnostics().stream().anyMatch(diagnostic -> diagnostic.errorCode() == ErrorCode.ADAPTER_FAILED));
-            assertTrue(servlets.facts().stream().anyMatch(fact -> fact.attributes().get("servletName").equals("extraServlet")));
+            assertTrue(servlets.facts().stream().anyMatch(fact -> MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())
+                    && fact.attributes().get("servletName").equals("extraServlet")));
             assertEquals(AnalysisStatus.PARTIAL, filters.status());
             assertTrue(filters.diagnostics().stream().anyMatch(diagnostic -> diagnostic.errorCode() == ErrorCode.ADAPTER_FAILED));
-            assertTrue(filters.facts().stream().anyMatch(fact -> fact.attributes().get("registrationName").equals("secondFilter")));
+            assertTrue(filters.facts().stream().anyMatch(fact -> MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
+                    && fact.attributes().get("registrationName").equals("secondFilter")));
+            com.mapinboot.core.evidence.Fact secondFilter = filters.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type()))
+                    .filter(fact -> MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION.equals(
+                            fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                    .filter(fact -> "secondFilter".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                    .findFirst().orElseThrow();
+            assertEquals("UNKNOWN", secondFilter.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER));
+            assertEquals("UNKNOWN", secondFilter.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.DISPATCHER_TYPES));
+            assertEquals(AnalysisStatus.UNKNOWN, listeners.status());
+            assertTrue(listeners.diagnostics().stream().anyMatch(diagnostic ->
+                    diagnostic.summary().contains("목록 미제공")));
         }
     }
 
@@ -559,7 +582,8 @@ class RuntimeCollectorIntegrationTest {
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
-            assertEquals(Map.of(MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY, AnalysisStatus.READY),
+            assertEquals(Map.of(MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY, AnalysisStatus.READY,
+                            MapInBootConstants.AdapterId.STARTER_SERVLET_STRUCTURE, AnalysisStatus.READY),
                     bootstrap.analysisReport().statusByAdapter());
             assertNotNull(bootstrap.snapshot());
             assertNotNull(bootstrap.persistedSnapshot());

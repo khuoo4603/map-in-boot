@@ -112,12 +112,13 @@ public final class MapInBootConstants {
         public static final String JSP_PAGE = "JSP_PAGE";
         public static final String SCOPE_DECLARATION = "SCOPE_DECLARATION";
         public static final String LIFECYCLE_DECLARATION = "LIFECYCLE_DECLARATION";
+        public static final String WEB_API_USAGE = "WEB_API_USAGE";
 
         public static boolean supports(String value) {
             return value != null && java.util.Set.of(BEAN_REGISTRATION, INJECTION_SITE, PROXY_EXPOSURE,
                     SERVLET_CONTEXT, SERVLET_REGISTRATION, FILTER_REGISTRATION, LISTENER_REGISTRATION,
                     REQUEST_TYPE, RESPONSE_TYPE, SESSION_TYPE, MODEL_ATTRIBUTE, LOGICAL_VIEW, JSP_PAGE,
-                    SCOPE_DECLARATION, LIFECYCLE_DECLARATION).contains(value);
+                    SCOPE_DECLARATION, LIFECYCLE_DECLARATION, WEB_API_USAGE).contains(value);
         }
     }
 
@@ -157,6 +158,7 @@ public final class MapInBootConstants {
 
         public static final String OWNER_CONTEXT_ID = "ownerContextId";
         public static final String OWNER_KEY = "ownerKey";
+        public static final String OWNER_SUBJECT_KEY = "ownerSubjectKey";
         public static final String REGISTRATION_NAME = "registrationName";
         public static final String ACTUAL_REGISTRATION_NAME = "actualRegistrationName";
         public static final String REGISTRATION_ROLE = "registrationRole";
@@ -202,6 +204,24 @@ public final class MapInBootConstants {
         public static final String PROXY_TARGET_TYPE = "proxyTargetType";
         public static final String PROXY_TARGET_BEAN_NAME = "proxyTargetBeanName";
         public static final String ADVICE_EXECUTION = "adviceExecution";
+        public static final String CONTEXT_PATH = "contextPath";
+        public static final String MAPPING_COUNT = "mappingCount";
+        public static final String MAPPING_PREFIX = "mapping.";
+        public static final String MAPPING_KIND_PREFIX = "mappingKind.";
+        public static final String LOAD_ON_STARTUP = "loadOnStartup";
+        public static final String ASYNC_SUPPORTED = "asyncSupported";
+        public static final String DISPATCHER_TYPES = "dispatcherTypes";
+        public static final String FILTER_ORDER = "filterOrder";
+        public static final String FILTER_ORDER_SOURCE = "filterOrderSource";
+        public static final String FILTER_ORDER_KIND = "filterOrderKind";
+        public static final String EVENT_DOMAIN_COUNT = "eventDomainCount";
+        public static final String EVENT_DOMAIN_PREFIX = "eventDomain.";
+        public static final String ATTRIBUTE_SCOPE = "attributeScope";
+        public static final String ATTRIBUTE_NAME = "attributeName";
+        public static final String TARGET_PATH = "targetPath";
+        public static final String TARGET_STATUS = "targetStatus";
+        public static final String CALL_CONFIDENCE = "callConfidence";
+        public static final String CONTINUATION = "continuation";
     }
 
     public static final class AdapterId {
@@ -213,6 +233,8 @@ public final class MapInBootConstants {
         public static final String STARTER_SERVLET_REGISTRATION = "starter-servlet-registration";
         public static final String STARTER_BEAN_REGISTRATION = "starter-bean-registration";
         public static final String STARTER_BEAN_DEPENDENCY = "starter-bean-dependency";
+        public static final String STARTER_SERVLET_LISTENER = "starter-servlet-listener";
+        public static final String STARTER_SERVLET_STRUCTURE = "starter-servlet-structure";
     }
 
     public static final class GraphAttribute {
