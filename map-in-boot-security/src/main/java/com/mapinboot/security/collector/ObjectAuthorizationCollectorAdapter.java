@@ -217,7 +217,7 @@ public class ObjectAuthorizationCollectorAdapter extends AbstractCollectorAdapte
         if (!outcome.accesses().contains(resourceType)) {
             return null;
         }
-        String location = outcome.accessLocations().stream().findFirst().orElse("unknown");
+        String location = outcome.accessLocations().stream().min(String::compareTo).orElse("unknown");
         if (!outcome.protectedAccesses().contains(resourceType)) {
             return outcome.uncertain()
                     ? new PathOutcome("UNRESOLVED", location, requirement.principalSource())
