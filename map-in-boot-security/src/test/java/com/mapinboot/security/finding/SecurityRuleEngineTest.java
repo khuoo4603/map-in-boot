@@ -538,6 +538,10 @@ class SecurityRuleEngineTest {
                 "methodSecurityInfrastructure", "preAuthorizeAdvisor",
                 "expressionKind", "HAS_AUTHORITY",
                 "requiredAuthority", "ROLE_STAFF"));
+        Fact objectRequirement = objectRequirement("CustomersController#search()",
+                "object-requirement|customer-search", "object-requirement-evidence");
+        Fact objectPath = objectPath(objectRequirement, "CustomersController#search():42",
+                "object-path|customer-search", "object-path-evidence");
         List<Fact> facts = List.of(
                 publicEndpoint,
                 protectedPeer,
@@ -546,7 +550,9 @@ class SecurityRuleEngineTest {
                         "METHOD_PATH", 1),
                 policy("detail-staff", chain, "AUTHORITY_REQUIRED", "GET /api/staff/customers/*/orders",
                         "ROLE_STAFF", "METHOD_PATH", 2),
-                method);
+                method,
+                objectRequirement,
+                objectPath);
         CollectionReport collection = new CollectionReport(facts, evidenceFor(facts), Map.of(
                 "starter-endpoint-mapping", AnalysisStatus.READY,
                 "security-chain", AnalysisStatus.READY,
@@ -560,8 +566,65 @@ class SecurityRuleEngineTest {
                         && "CustomersController#search()".equals(relation.sourceKey())
                         && "method|customer-search".equals(relation.targetKey())
                         && relation.confidence() == Confidence.CONFIRMED));
-        assertTrue(new SecurityRuleEngine().evaluate(report).stream()
-                .noneMatch(finding -> "PUBLIC_ENDPOINT".equals(finding.ruleId())));
+        List<Finding> findings = new SecurityRuleEngine().evaluate(report);
+        assertTrue(findings.stream().noneMatch(finding -> "PUBLIC_ENDPOINT".equals(finding.ruleId())));
+        assertEquals(List.of("OBJECT_BINDING"), findings.stream().map(Finding::ruleId).toList());
+        assertTrue(findings.get(0).evidenceIds().contains("object-path-evidence"));
+    }
+
+    @Test
+    void keepsObjectAuthorizationFindingWhenMethodFactHasIncompleteSecurityMetadata() {
+        Fact endpoint = endpoint("customers", "/api/customers/search");
+        Fact chain = chain("customers", 1, "/api/customers/**");
+        Fact objectAuthorization = objectAuthorization("customers", endpoint);
+        Fact method = fact("method", "customers", "METHOD_AUTHORIZATION", "method|customers", Map.of(
+                "handler", endpoint.attributes().get("handler"),
+                "declarationKind", "PRE_AUTHORIZE",
+                "expressionKind", "HAS_AUTHORITY",
+                "requiredAuthority", "ROLE_STAFF",
+                "proxyDetected", "true",
+                "methodSecurityInfrastructure", "preAuthorizeAdvisor"));
+        Fact methodWithoutExpression = fact("method", "customers-without-expression", "METHOD_AUTHORIZATION",
+                "method|customers-without-expression", Map.of(
+                        "handler", endpoint.attributes().get("handler"),
+                        "declarationKind", "PRE_AUTHORIZE",
+                        "annotationType", "PRE_AUTHORIZE",
+                        "requiredAuthority", "ROLE_STAFF",
+                        "proxyDetected", "true",
+                        "methodSecurityInfrastructure", "preAuthorizeAdvisor"));
+        Relation directMethod = new Relation(
+                "method-direct-missing-annotation",
+                endpoint.attributes().get("handler"),
+                method.subjectKey(),
+                EdgeType.SECURED_BY,
+                Map.of("securityKind", "AUTHORIZATION", "policySource", "METHOD",
+                        "invocationKind", "DIRECT_HANDLER", "proxyApplicability", "CONFIRMED"),
+                Confidence.CONFIRMED,
+                List.of(endpoint.evidenceIds().get(0), method.evidenceIds().get(0)));
+        Relation directMethodWithoutExpression = new Relation(
+                "method-direct-missing-expression",
+                endpoint.attributes().get("handler"),
+                methodWithoutExpression.subjectKey(),
+                EdgeType.SECURED_BY,
+                Map.of("securityKind", "AUTHORIZATION", "policySource", "METHOD",
+                        "invocationKind", "DIRECT_HANDLER", "proxyApplicability", "CONFIRMED"),
+                Confidence.CONFIRMED,
+                List.of(endpoint.evidenceIds().get(0), methodWithoutExpression.evidenceIds().get(0)));
+
+        List<Finding> findings = evaluate(List.of(
+                endpoint,
+                chain,
+                policy("customers-policy", chain, "PERMIT_ALL", "/api/customers/search", null),
+                objectAuthorization,
+                method,
+                methodWithoutExpression), readyStatuses(), List.of(
+                objectAuthorizationRelation(endpoint, objectAuthorization),
+                directMethod,
+                directMethodWithoutExpression));
+
+        assertEquals(1, findings.size());
+        assertEquals("PUBLIC_ENDPOINT", findings.get(0).ruleId());
+        assertTrue(findings.get(0).evidenceIds().contains("object-evidence-customers"));
     }
 
     @Test

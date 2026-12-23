@@ -110,13 +110,13 @@ final class PublicEndpointFindingRule {
                 continue;
             }
             Fact method = methods.get(0);
+            String annotationType = method.attributes().get(MapInBootConstants.FactAttribute.ANNOTATION_TYPE);
+            String expressionKind = method.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND);
             if (!handler.equals(method.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
                     || !"true".equalsIgnoreCase(method.attributes().get(SecurityConstants.FactAttribute.PROXY_DETECTED))
                     || !hasText(method.attributes().get(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE))
-                    || !EFFECTIVE_METHOD_ANNOTATIONS.contains(
-                            method.attributes().get(MapInBootConstants.FactAttribute.ANNOTATION_TYPE))
-                    || !EFFECTIVE_METHOD_EXPRESSIONS.contains(
-                            method.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND))
+                    || !hasText(annotationType) || !EFFECTIVE_METHOD_ANNOTATIONS.contains(annotationType)
+                    || !hasText(expressionKind) || !EFFECTIVE_METHOD_EXPRESSIONS.contains(expressionKind)
                     || !hasText(method.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY))
                     || endpoint.evidenceIds().isEmpty() || method.evidenceIds().isEmpty()
                     || relation.evidenceIds().isEmpty()
