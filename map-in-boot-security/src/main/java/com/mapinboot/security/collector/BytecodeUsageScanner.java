@@ -88,9 +88,9 @@ final class BytecodeUsageScanner {
         }
     }
 
-    private record StackValue(String literal) {
-        private static StackValue unknown() {
-            return new StackValue(null);
+    private record StackValue(String literal, int slots) {
+        private static StackValue unknown(int slots) {
+            return new StackValue(null, slots);
         }
     }
 
@@ -118,6 +118,7 @@ final class BytecodeUsageScanner {
         private final String codeLocation;
         private final Deque<StackValue> stack = new LinkedList<>();
         private final Map<Integer, StackValue> locals = new HashMap<>();
+        private final Set<org.objectweb.asm.Label> branchTargets = new HashSet<>();
         private final Set<org.objectweb.asm.Label> exceptionHandlers = new HashSet<>();
         private final List<MethodCall> calls;
         private int occurrence;
@@ -131,56 +132,116 @@ final class BytecodeUsageScanner {
 
         @Override
         public void visitLdcInsn(Object value) {
-            pushValue(value instanceof String string ? new StackValue(string) : StackValue.unknown(),
-                    value instanceof Long || value instanceof Double ? 2 : 1);
+            int slots = value instanceof Long || value instanceof Double ? 2
+                    : value instanceof org.objectweb.asm.ConstantDynamic dynamic
+                            ? Type.getType(dynamic.getDescriptor()).getSize() : 1;
+            pushValue(new StackValue(value instanceof String string ? string : null, slots), slots);
         }
 
         @Override
         public void visitVarInsn(int opcode, int varIndex) {
             if (opcode == Opcodes.ASTORE) {
-                locals.put(varIndex, popValue());
+                storeLocal(varIndex, popValue(1));
                 return;
             }
             if (opcode == Opcodes.ALOAD) {
-                pushValue(locals.getOrDefault(varIndex, StackValue.unknown()), 1);
+                pushValue(locals.getOrDefault(varIndex, StackValue.unknown(1)), 1);
                 return;
             }
             if (opcode >= Opcodes.ISTORE && opcode <= Opcodes.DSTORE) {
-                locals.remove(varIndex);
-                pop(opcode == Opcodes.LSTORE || opcode == Opcodes.DSTORE ? 2 : 1);
-            } else {
-                pushValue(StackValue.unknown(), opcode == Opcodes.LLOAD || opcode == Opcodes.DLOAD ? 2 : 1);
+                int slots = opcode == Opcodes.LSTORE || opcode == Opcodes.DSTORE ? 2 : 1;
+                pop(slots);
+                storeLocal(varIndex, StackValue.unknown(slots));
+                return;
             }
+            if (opcode >= Opcodes.ILOAD && opcode <= Opcodes.DLOAD) {
+                int slots = opcode == Opcodes.LLOAD || opcode == Opcodes.DLOAD ? 2 : 1;
+                pushValue(StackValue.unknown(slots), slots);
+                return;
+            }
+            stack.clear();
+            locals.clear();
+        }
+
+        @Override
+        public void visitIincInsn(int varIndex, int increment) {
+            clearLocal(varIndex);
         }
 
         @Override
         public void visitTypeInsn(int opcode, String type) {
             if (opcode == Opcodes.NEW) {
-                stack.push(StackValue.unknown());
+                stack.push(StackValue.unknown(1));
             } else if (opcode == Opcodes.ANEWARRAY) {
                 pop(1);
-                stack.push(StackValue.unknown());
+                stack.push(StackValue.unknown(1));
             } else if (opcode == Opcodes.CHECKCAST) {
                 // CHECKCAST는 Operand Stack 값의 출처 보존
+            } else if (opcode == Opcodes.INSTANCEOF) {
+                pop(1);
+                stack.push(StackValue.unknown(1));
+            } else {
+                stack.clear();
             }
         }
 
         @Override
         public void visitInsn(int opcode) {
             switch (opcode) {
+                case Opcodes.NOP -> {
+                }
                 case Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1,
                         Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5,
-                        Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2 -> stack.push(StackValue.unknown());
+                        Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2 -> stack.push(StackValue.unknown(1));
                 case Opcodes.LCONST_0, Opcodes.LCONST_1, Opcodes.DCONST_0, Opcodes.DCONST_1 ->
-                        pushValue(StackValue.unknown(), 2);
-                case Opcodes.DUP -> stack.push(stack.isEmpty() ? StackValue.unknown() : stack.peek());
+                        pushValue(StackValue.unknown(2), 2);
+                case Opcodes.IALOAD, Opcodes.FALOAD, Opcodes.AALOAD, Opcodes.BALOAD,
+                        Opcodes.CALOAD, Opcodes.SALOAD -> arrayLoad(1);
+                case Opcodes.LALOAD, Opcodes.DALOAD -> arrayLoad(2);
+                case Opcodes.IASTORE, Opcodes.FASTORE, Opcodes.AASTORE, Opcodes.BASTORE,
+                        Opcodes.CASTORE, Opcodes.SASTORE -> arrayStore(1);
+                case Opcodes.LASTORE, Opcodes.DASTORE -> arrayStore(2);
                 case Opcodes.POP -> pop(1);
-                case Opcodes.POP2 -> pop(2);
+                case Opcodes.POP2 -> popCategoryTwo();
+                case Opcodes.DUP -> duplicate();
+                case Opcodes.DUP_X1 -> duplicateUnderOne();
+                case Opcodes.DUP_X2 -> duplicateUnderTwo();
+                case Opcodes.DUP2 -> duplicateTwo();
+                case Opcodes.DUP2_X1 -> duplicateTwoUnderOne();
+                case Opcodes.DUP2_X2 -> duplicateTwoUnderTwo();
                 case Opcodes.SWAP -> swap();
-                case Opcodes.ARETURN, Opcodes.IRETURN, Opcodes.FRETURN, Opcodes.ATHROW -> pop(1);
-                case Opcodes.LRETURN, Opcodes.DRETURN -> pop(2);
-                default -> {
+                case Opcodes.IADD, Opcodes.ISUB, Opcodes.IMUL, Opcodes.IDIV, Opcodes.IREM,
+                        Opcodes.IAND, Opcodes.IOR, Opcodes.IXOR -> binary(1, 1);
+                case Opcodes.LADD, Opcodes.LSUB, Opcodes.LMUL, Opcodes.LDIV, Opcodes.LREM,
+                        Opcodes.LAND, Opcodes.LOR, Opcodes.LXOR -> binary(2, 2);
+                case Opcodes.FADD, Opcodes.FSUB, Opcodes.FMUL, Opcodes.FDIV, Opcodes.FREM -> binary(1, 1);
+                case Opcodes.DADD, Opcodes.DSUB, Opcodes.DMUL, Opcodes.DDIV, Opcodes.DREM -> binary(2, 2);
+                case Opcodes.ISHL, Opcodes.ISHR, Opcodes.IUSHR -> shift(1);
+                case Opcodes.LSHL, Opcodes.LSHR, Opcodes.LUSHR -> shift(2);
+                case Opcodes.INEG, Opcodes.FNEG -> unary(1, 1);
+                case Opcodes.LNEG, Opcodes.DNEG -> unary(2, 2);
+                case Opcodes.I2L, Opcodes.I2D, Opcodes.F2L, Opcodes.F2D -> unary(1, 2);
+                case Opcodes.L2I, Opcodes.L2F, Opcodes.D2I, Opcodes.D2F -> unary(2, 1);
+                case Opcodes.I2F, Opcodes.F2I, Opcodes.I2B, Opcodes.I2C, Opcodes.I2S -> unary(1, 1);
+                case Opcodes.L2D, Opcodes.D2L -> unary(2, 2);
+                case Opcodes.LCMP, Opcodes.DCMPL, Opcodes.DCMPG -> compare(2);
+                case Opcodes.FCMPL, Opcodes.FCMPG -> compare(1);
+                case Opcodes.ARRAYLENGTH -> {
+                    pop(1);
+                    stack.push(StackValue.unknown(1));
                 }
+                case Opcodes.MONITORENTER, Opcodes.MONITOREXIT -> pop(1);
+                case Opcodes.ARETURN, Opcodes.IRETURN, Opcodes.FRETURN -> {
+                    pop(1);
+                    stack.clear();
+                }
+                case Opcodes.LRETURN, Opcodes.DRETURN -> {
+                    pop(2);
+                    stack.clear();
+                }
+                case Opcodes.ATHROW, Opcodes.RETURN -> stack.clear();
+                // 지원되지 않는 명령 뒤의 Operand Stack 근거 무효화
+                default -> stack.clear();
             }
         }
 
@@ -188,22 +249,31 @@ final class BytecodeUsageScanner {
         public void visitIntInsn(int opcode, int operand) {
             if (opcode == Opcodes.NEWARRAY) {
                 pop(1);
+                stack.push(StackValue.unknown(1));
+            } else if (opcode == Opcodes.BIPUSH || opcode == Opcodes.SIPUSH) {
+                stack.push(StackValue.unknown(1));
+            } else {
+                stack.clear();
             }
-            stack.push(StackValue.unknown());
         }
 
         @Override
         public void visitLabel(org.objectweb.asm.Label label) {
+            if (branchTargets.remove(label)) {
+                stack.clear();
+                locals.clear();
+            }
             if (exceptionHandlers.contains(label)) {
                 stack.clear();
                 locals.clear();
-                stack.push(StackValue.unknown());
+                stack.push(StackValue.unknown(1));
             }
         }
 
         @Override
         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
-            // 분기 경로를 합성하지 않고 이후 추적 근거를 미확정 상태로 전환
+            branchTargets.add(label);
+            // 분기 경로를 합성하지 않고 스택·지역 변수 추적을 초기화
             stack.clear();
             locals.clear();
         }
@@ -211,6 +281,10 @@ final class BytecodeUsageScanner {
         @Override
         public void visitLookupSwitchInsn(
                 org.objectweb.asm.Label defaultHandler, int[] keys, org.objectweb.asm.Label[] labels) {
+            branchTargets.add(defaultHandler);
+            for (org.objectweb.asm.Label label : labels) {
+                branchTargets.add(label);
+            }
             stack.clear();
             locals.clear();
         }
@@ -218,6 +292,10 @@ final class BytecodeUsageScanner {
         @Override
         public void visitTableSwitchInsn(
                 int min, int max, org.objectweb.asm.Label defaultHandler, org.objectweb.asm.Label... labels) {
+            branchTargets.add(defaultHandler);
+            for (org.objectweb.asm.Label label : labels) {
+                branchTargets.add(label);
+            }
             stack.clear();
             locals.clear();
         }
@@ -228,12 +306,15 @@ final class BytecodeUsageScanner {
                 if (opcode == Opcodes.GETFIELD) {
                     pop(1);
                 }
-                pushValue(StackValue.unknown(), Type.getType(descriptor).getSize());
+                int slots = Type.getType(descriptor).getSize();
+                pushValue(StackValue.unknown(slots), slots);
             } else if (opcode == Opcodes.PUTFIELD) {
                 pop(Type.getType(descriptor).getSize());
                 pop(1);
-            } else {
+            } else if (opcode == Opcodes.PUTSTATIC) {
                 pop(Type.getType(descriptor).getSize());
+            } else {
+                stack.clear();
             }
         }
 
@@ -251,7 +332,7 @@ final class BytecodeUsageScanner {
             }
             Type returnType = Type.getReturnType(descriptor);
             if (!returnType.equals(Type.VOID_TYPE)) {
-                pushValue(StackValue.unknown(), returnType.getSize());
+                pushValue(StackValue.unknown(returnType.getSize()), returnType.getSize());
             }
         }
 
@@ -262,7 +343,7 @@ final class BytecodeUsageScanner {
             arguments(descriptor);
             Type returnType = Type.getReturnType(descriptor);
             if (!returnType.equals(Type.VOID_TYPE)) {
-                pushValue(StackValue.unknown(), returnType.getSize());
+                pushValue(StackValue.unknown(returnType.getSize()), returnType.getSize());
             }
         }
 
@@ -275,47 +356,265 @@ final class BytecodeUsageScanner {
         @Override
         public void visitMultiANewArrayInsn(String descriptor, int dims) {
             pop(dims);
-            stack.push(StackValue.unknown());
+            stack.push(StackValue.unknown(1));
         }
 
         private List<StackValue> arguments(String descriptor) {
             List<Type> types = java.util.Arrays.asList(Type.getArgumentTypes(descriptor));
             List<StackValue> values = new ArrayList<>();
             for (int i = types.size() - 1; i >= 0; i--) {
-                values.add(popValue());
-                if (types.get(i).getSize() == 2) {
-                    pop(1);
-                }
+                values.add(popValue(types.get(i).getSize()));
             }
             java.util.Collections.reverse(values);
             return values;
         }
 
         private StackValue popValue() {
-            return stack.isEmpty() ? StackValue.unknown() : stack.pop();
+            return stack.isEmpty() ? StackValue.unknown(1) : stack.pop();
+        }
+
+        private StackValue popValue(int slots) {
+            StackValue value = popValue();
+            return value.slots() == slots ? value : StackValue.unknown(slots);
         }
 
         private void pushValue(StackValue value, int slots) {
-            stack.push(value);
-            if (slots == 2) {
-                stack.push(StackValue.unknown());
-            }
+            stack.push(new StackValue(value.literal(), slots));
         }
 
-        private void pop(int count) {
-            for (int i = 0; i < count && !stack.isEmpty(); i++) {
-                stack.pop();
+        private void pop(int slots) {
+            int remaining = slots;
+            while (remaining > 0 && !stack.isEmpty()) {
+                StackValue value = stack.pop();
+                if (value.slots() > remaining) {
+                    stack.clear();
+                    return;
+                }
+                remaining -= value.slots();
             }
         }
 
         private void swap() {
             if (stack.size() < 2) {
+                stack.clear();
                 return;
             }
             StackValue first = stack.pop();
             StackValue second = stack.pop();
+            if (first.slots() != 1 || second.slots() != 1) {
+                stack.clear();
+                return;
+            }
             stack.push(first);
             stack.push(second);
+        }
+
+        private void binary(int valueSlots, int resultSlots) {
+            pop(valueSlots);
+            pop(valueSlots);
+            pushValue(StackValue.unknown(resultSlots), resultSlots);
+        }
+
+        private void shift(int valueSlots) {
+            pop(1);
+            pop(valueSlots);
+            pushValue(StackValue.unknown(valueSlots), valueSlots);
+        }
+
+        private void unary(int valueSlots, int resultSlots) {
+            pop(valueSlots);
+            pushValue(StackValue.unknown(resultSlots), resultSlots);
+        }
+
+        private void compare(int valueSlots) {
+            pop(valueSlots);
+            pop(valueSlots);
+            pushValue(StackValue.unknown(1), 1);
+        }
+
+        private void arrayLoad(int valueSlots) {
+            pop(1);
+            pop(1);
+            pushValue(StackValue.unknown(valueSlots), valueSlots);
+        }
+
+        private void arrayStore(int valueSlots) {
+            pop(valueSlots);
+            pop(1);
+            pop(1);
+        }
+
+        private void popCategoryTwo() {
+            StackValue value = popValue();
+            if (value.slots() == 1 && popValue().slots() != 1) {
+                stack.clear();
+            }
+        }
+
+        private void duplicate() {
+            StackValue value = popValue();
+            if (value.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            stack.push(value);
+            stack.push(value);
+        }
+
+        private void duplicateUnderOne() {
+            StackValue first = popValue();
+            StackValue second = popValue();
+            if (first.slots() != 1 || second.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            stack.push(first);
+            stack.push(second);
+            stack.push(first);
+        }
+
+        private void duplicateUnderTwo() {
+            StackValue first = popValue();
+            StackValue second = popValue();
+            if (first.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            if (second.slots() == 2) {
+                stack.push(first);
+                stack.push(second);
+                stack.push(first);
+                return;
+            }
+            StackValue third = popValue();
+            if (second.slots() != 1 || third.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            stack.push(first);
+            stack.push(third);
+            stack.push(second);
+            stack.push(first);
+        }
+
+        private void duplicateTwo() {
+            StackValue first = popValue();
+            if (first.slots() == 2) {
+                stack.push(first);
+                stack.push(first);
+                return;
+            }
+            StackValue second = popValue();
+            if (first.slots() != 1 || second.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            stack.push(second);
+            stack.push(first);
+            stack.push(second);
+            stack.push(first);
+        }
+
+        private void duplicateTwoUnderOne() {
+            StackValue first = popValue();
+            StackValue second = popValue();
+            if (first.slots() == 2 && second.slots() == 1) {
+                stack.push(first);
+                stack.push(second);
+                stack.push(first);
+                return;
+            }
+            StackValue third = popValue();
+            if (first.slots() != 1 || second.slots() != 1 || third.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            stack.push(second);
+            stack.push(first);
+            stack.push(third);
+            stack.push(second);
+            stack.push(first);
+        }
+
+        private void duplicateTwoUnderTwo() {
+            StackValue first = popValue();
+            StackValue second = popValue();
+            if (first.slots() == 2) {
+                if (second.slots() == 2) {
+                    stack.push(first);
+                    stack.push(second);
+                    stack.push(first);
+                    return;
+                }
+                StackValue third = popValue();
+                if (second.slots() != 1 || third.slots() != 1) {
+                    stack.clear();
+                    return;
+                }
+                stack.push(first);
+                stack.push(third);
+                stack.push(second);
+                stack.push(first);
+                return;
+            }
+            StackValue third = popValue();
+            if (first.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            if (second.slots() == 2) {
+                if (third.slots() != 1) {
+                    stack.clear();
+                    return;
+                }
+                stack.push(first);
+                stack.push(third);
+                stack.push(second);
+                stack.push(first);
+                return;
+            }
+            if (second.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            if (third.slots() == 2) {
+                stack.push(second);
+                stack.push(first);
+                stack.push(third);
+                stack.push(second);
+                stack.push(first);
+                return;
+            }
+            StackValue fourth = popValue();
+            if (third.slots() != 1 || fourth.slots() != 1) {
+                stack.clear();
+                return;
+            }
+            stack.push(second);
+            stack.push(first);
+            stack.push(fourth);
+            stack.push(third);
+            stack.push(second);
+            stack.push(first);
+        }
+
+        private void storeLocal(int index, StackValue value) {
+            clearLocal(index);
+            if (value.slots() == 2) {
+                clearLocal(index + 1);
+            }
+            locals.put(index, value);
+        }
+
+        private void clearLocal(int index) {
+            StackValue value = locals.remove(index);
+            if (value != null && value.slots() == 2) {
+                locals.remove(index + 1);
+            }
+            StackValue previous = locals.get(index - 1);
+            if (previous != null && previous.slots() == 2) {
+                locals.remove(index - 1);
+            }
         }
     }
 }

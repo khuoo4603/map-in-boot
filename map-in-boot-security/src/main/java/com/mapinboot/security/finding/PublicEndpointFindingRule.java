@@ -21,6 +21,8 @@ import java.util.TreeSet;
 // 실제 공개 URL 정책과 독립적인 접근제어 근거의 결합 점검
 final class PublicEndpointFindingRule {
     private static final String RULE_ID = "PUBLIC_ENDPOINT";
+    private static final Set<String> EFFECTIVE_METHOD_ANNOTATIONS = Set.of("PRE_AUTHORIZE", "SECURED", "ROLES_ALLOWED");
+    private static final Set<String> EFFECTIVE_METHOD_EXPRESSIONS = Set.of("HAS_AUTHORITY", "HAS_ROLE", "SECURED", "ROLES_ALLOWED");
 
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
@@ -42,6 +44,9 @@ final class PublicEndpointFindingRule {
             Fact policy = ChainOrderFindingRule.firstApplicablePolicy(endpoint, chain, policies);
             if (policy == null || !"PERMIT_ALL".equals(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))
                     || !matchesPolicy(chain, policy)) {
+                continue;
+            }
+            if (hasEffectiveMethodProtection(report, endpoint)) {
                 continue;
             }
             Relation securedBy = securedBy(report, endpoint, chain, policy);
@@ -78,6 +83,53 @@ final class PublicEndpointFindingRule {
         return findings.stream().sorted(Comparator.comparing(Finding::id)).toList();
     }
 
+    // 직접 Endpoint Handler에 적용된 Method Security 근거 확인
+    private boolean hasEffectiveMethodProtection(AnalysisReport report, Fact endpoint) {
+        String handler = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+        if (!hasText(handler)) {
+            return false;
+        }
+        Set<String> availableEvidence = report.evidence().stream()
+                .map(Evidence::id)
+                .collect(java.util.stream.Collectors.toSet());
+        for (Relation relation : report.relations()) {
+            if (relation.type() != EdgeType.SECURED_BY || relation.confidence() != Confidence.CONFIRMED
+                    || !handler.equals(relation.sourceKey())
+                    || !MapInBootConstants.RelationSecurityKind.AUTHORIZATION.equals(
+                            relation.attributes().get(MapInBootConstants.RelationAttribute.SECURITY_KIND))
+                    || !"METHOD".equals(relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))
+                    || !"DIRECT_HANDLER".equals(relation.attributes().get(SecurityConstants.RelationAttribute.INVOCATION_KIND))
+                    || !"CONFIRMED".equals(relation.attributes().get(SecurityConstants.RelationAttribute.PROXY_APPLICABILITY))) {
+                continue;
+            }
+            List<Fact> methods = report.collectionReport().facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.METHOD_AUTHORIZATION.equals(fact.type()))
+                    .filter(fact -> relation.targetKey().equals(fact.subjectKey()))
+                    .toList();
+            if (methods.size() != 1) {
+                continue;
+            }
+            Fact method = methods.get(0);
+            String annotationType = method.attributes().get(MapInBootConstants.FactAttribute.ANNOTATION_TYPE);
+            String expressionKind = method.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND);
+            if (!handler.equals(method.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                    || !"true".equalsIgnoreCase(method.attributes().get(SecurityConstants.FactAttribute.PROXY_DETECTED))
+                    || !hasText(method.attributes().get(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE))
+                    || !hasText(annotationType) || !EFFECTIVE_METHOD_ANNOTATIONS.contains(annotationType)
+                    || !hasText(expressionKind) || !EFFECTIVE_METHOD_EXPRESSIONS.contains(expressionKind)
+                    || !hasText(method.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY))
+                    || endpoint.evidenceIds().isEmpty() || method.evidenceIds().isEmpty()
+                    || relation.evidenceIds().isEmpty()
+                    || !relation.evidenceIds().containsAll(endpoint.evidenceIds())
+                    || !relation.evidenceIds().containsAll(method.evidenceIds())
+                    || !availableEvidence.containsAll(relation.evidenceIds())) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
     private List<ProtectedPeer> protectedPeers(
             AnalysisReport report,
             Fact endpoint,
@@ -107,7 +159,7 @@ final class PublicEndpointFindingRule {
             return null;
         }
         Fact policy = ChainOrderFindingRule.firstApplicablePolicy(endpoint, chain, policies);
-        if (policy == null || !Set.of("AUTHENTICATED", "AUTHORITY_REQUIRED")
+        if (policy == null || !Set.of("AUTHENTICATED", "FULLY_AUTHENTICATED", "AUTHORITY_REQUIRED")
                 .contains(policy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND)) || !matchesPolicy(chain, policy)) {
             return null;
         }

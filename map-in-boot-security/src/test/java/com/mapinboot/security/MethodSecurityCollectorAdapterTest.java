@@ -2,6 +2,7 @@ package com.mapinboot.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mapinboot.core.collection.model.CollectionContext;
@@ -21,10 +22,14 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.beans.factory.support.RootBeanDefinition;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.annotation.Secured;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.access.prepost.PostAuthorize;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 class MethodSecurityCollectorAdapterTest {
 
@@ -51,11 +56,25 @@ class MethodSecurityCollectorAdapterTest {
             assertEquals("ROLE_STAFF", preAuthorize.attributes().get("requiredAuthority"));
             assertEquals("HAS_AUTHORITY", preAuthorize.attributes().get("expressionKind"));
             assertEquals("true", preAuthorize.attributes().get("proxyDetected"));
+            assertEquals("CGLIB", preAuthorize.attributes().get("proxyKind"));
             assertTrue(preAuthorize.attributes().get("handler").endsWith("#find(java.lang.String)"));
             assertFalse(preAuthorize.attributes().get("methodSecurityInfrastructure").isBlank());
             assertEquals(List.of(EvidenceSource.RUNTIME, EvidenceSource.SPRING_METADATA, EvidenceSource.DECLARATION),
                     evidenceSources(result, preAuthorize));
             assertTrue(result.diagnostics().isEmpty());
+
+            ProtectedService service = context.getBean(ProtectedService.class);
+            SecurityContextHolder.clearContext();
+            try {
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "customer", "n/a", List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))));
+                assertThrows(AccessDeniedException.class, () -> service.find("blocked"));
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "staff", "n/a", List.of(new SimpleGrantedAuthority("ROLE_STAFF"))));
+                assertEquals("allowed", service.find("allowed"));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
         }
     }
 
@@ -73,6 +92,13 @@ class MethodSecurityCollectorAdapterTest {
             assertEquals(List.of(EvidenceSource.DECLARATION), evidenceSources(result, fact));
             assertTrue(result.diagnostics().stream().anyMatch(diagnostic ->
                     diagnostic.summary().contains("Method Security Advisor")));
+            SecurityContextHolder.clearContext();
+            try {
+                assertEquals("allowed-without-advisor", context.getBean(DeclarationOnlyService.class)
+                        .find("allowed-without-advisor"));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
         }
     }
 
@@ -89,8 +115,22 @@ class MethodSecurityCollectorAdapterTest {
 
             assertEquals(1, interfaceFacts.size());
             assertEquals("PRE_AUTHORIZE", interfaceFacts.get(0).attributes().get("annotationType"));
+            assertEquals("JDK", interfaceFacts.get(0).attributes().get("proxyKind"));
             assertEquals(first.facts(), second.facts());
             assertEquals(first.evidence(), second.evidence());
+
+            InterfaceProtectedService service = context.getBean(InterfaceProtectedService.class);
+            SecurityContextHolder.clearContext();
+            try {
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "staff", "n/a", List.of(new SimpleGrantedAuthority("ROLE_STAFF"))));
+                assertThrows(AccessDeniedException.class, () -> service.review("blocked"));
+                SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                        "reviewer", "n/a", List.of(new SimpleGrantedAuthority("ROLE_REVIEWER"))));
+                assertEquals("allowed", service.review("allowed"));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
         }
     }
 

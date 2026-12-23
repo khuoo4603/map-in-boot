@@ -19,7 +19,8 @@ import java.util.TreeSet;
 final class ChainOrderFindingRule {
     private static final String RULE_ID = "CHAIN_ORDER";
 
-    private static final Set<String> STRONGER_POLICIES = Set.of("AUTHENTICATED", "AUTHORITY_REQUIRED", "DENY_ALL");
+    private static final Set<String> STRONGER_POLICIES = Set.of(
+            "AUTHENTICATED", "FULLY_AUTHENTICATED", "AUTHORITY_REQUIRED", "DENY_ALL");
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
 
     List<Finding> evaluate(AnalysisReport report) {
@@ -59,6 +60,9 @@ final class ChainOrderFindingRule {
                 if (!"ALL".equals(coverage)) {
                     break;
                 }
+                if (narrowPublicException(selectedChain, laterChain)) {
+                    break;
+                }
                 Fact laterPolicy = firstApplicablePolicy(endpoint, laterChain, policies);
                 if (laterPolicy != null && STRONGER_POLICIES.contains(laterPolicy.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND))) {
                     Finding finding = finding(report, endpoint, selectedChain, selectedPolicy,
@@ -71,6 +75,50 @@ final class ChainOrderFindingRule {
             }
         }
         return findings.stream().sorted(Comparator.comparing(Finding::id)).toList();
+    }
+
+    // Endpoint 중첩이 아닌 Matcher 전체 범위의 엄격한 포함 증명
+    private boolean narrowPublicException(Fact selectedChain, Fact laterChain) {
+        Fact selectedScope = matcherEndpoint(selectedChain);
+        Fact laterScope = matcherEndpoint(laterChain);
+        if (selectedScope == null || laterScope == null) {
+            return false;
+        }
+        String laterCoversSelected = EndpointChainMatchingAnalysisAdapter.chainCoverage(selectedScope, laterChain);
+        String selectedCoversLater = EndpointChainMatchingAnalysisAdapter.chainCoverage(laterScope, selectedChain);
+        return "ALL".equals(laterCoversSelected)
+                && ("NONE".equals(selectedCoversLater) || "PARTIAL".equals(selectedCoversLater));
+    }
+
+    private Fact matcherEndpoint(Fact chain) {
+        String matcherType = chain.attributes().get(MapInBootConstants.FactAttribute.MATCHER_TYPE);
+        String condition = chain.attributes().get(MapInBootConstants.FactAttribute.MATCHER_CONDITION);
+        String method = "ANY";
+        String path = condition;
+        if ("ANY".equals(matcherType) && "ANY".equals(condition)) {
+            path = "/**";
+        } else if ("METHOD_PATH".equals(matcherType)) {
+            method = chain.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD);
+            int separator = condition == null ? -1 : condition.indexOf(' ');
+            if (separator > 0) {
+                method = condition.substring(0, separator);
+                path = condition.substring(separator + 1);
+            }
+        } else if (!"PATH".equals(matcherType)) {
+            return null;
+        }
+        if (method == null || method.isBlank() || path == null || path.isBlank()) {
+            return null;
+        }
+        return new Fact(
+                "chain-scope-" + chain.id(),
+                MapInBootConstants.FactType.ENDPOINT_MAPPING,
+                "chain-scope|" + chain.subjectKey(),
+                Map.of(
+                        MapInBootConstants.FactAttribute.HTTP_METHOD, method,
+                        MapInBootConstants.FactAttribute.PATH, path,
+                        MapInBootConstants.FactAttribute.MVC_PATH_PATTERN_SETTINGS, "DEFAULT"),
+                List.of());
     }
 
     private Finding finding(
