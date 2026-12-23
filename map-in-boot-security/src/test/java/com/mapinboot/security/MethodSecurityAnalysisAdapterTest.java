@@ -453,8 +453,75 @@ class MethodSecurityAnalysisAdapterTest {
         AnalysisReport report = executeWithUrl(List.of(endpoint, method, chain, policy));
 
         assertEquals(AnalysisStatus.PARTIAL, status(report));
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                relation.targetKey().equals(method.subjectKey())));
         assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
-                diagnostic.summary().contains(method.subjectKey())));
+                diagnostic.summary().contains("분석 한도")
+                        && diagnostic.summary().contains(method.subjectKey())));
+    }
+
+    @Test
+    void retainsTargetCallAtConfiguredDepthBoundary() {
+        Fact endpoint = endpoint("depth-boundary", C9BoundaryController.class, "load", "GET", "/depth-boundary");
+        Fact method = method("depth-boundary-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        Relation relation = report.relations().stream()
+                .filter(candidate -> candidate.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("EXTERNAL_BEAN", relation.attributes().get("invocationKind"));
+        assertTrue(report.diagnostics().stream().noneMatch(diagnostic ->
+                diagnostic.summary().contains("분석 한도")));
+    }
+
+    @Test
+    void reportsUnknownForOnlyUnreadableSupportedPath() {
+        Fact endpoint = endpoint("unreadable-only", C9UnreadableOnlyController.class,
+                "load", "GET", "/unreadable-only");
+        Fact method = method("unreadable-only-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = executeWithUnreadableResource(List.of(endpoint, method), C9UnreadablePath.class);
+
+        assertTrue(report.relations().stream().noneMatch(relation ->
+                relation.targetKey().equals(method.subjectKey())));
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+        assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.summary().contains("바이트코드 확인 불가")));
+    }
+
+    @Test
+    void keepsDeterministicObservedLocationAcrossDiamondAndCycle() {
+        Fact endpoint = endpoint("diamond-cycle", C9DiamondController.class, "load", "GET", "/diamond-cycle");
+        Fact method = method("diamond-cycle-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport first = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+        AnalysisReport second = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        Relation firstRelation = first.relations().stream()
+                .filter(candidate -> candidate.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        Relation secondRelation = second.relations().stream()
+                .filter(candidate -> candidate.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        Evidence callEvidence = first.evidence().stream()
+                .filter(evidence -> firstRelation.evidenceIds().contains(evidence.id())
+                        && evidence.source() == EvidenceSource.CODE_PATTERN)
+                .findFirst()
+                .orElseThrow();
+
+        assertTrue(callEvidence.location().contains("C9DiamondLeft#call"));
+        assertEquals(firstRelation.id(), secondRelation.id());
+        assertEquals(firstRelation.evidenceIds(), secondRelation.evidenceIds());
+        assertEquals(AnalysisStatus.PARTIAL, status(first));
+        assertTrue(first.diagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.summary().contains("분석 한도")));
     }
 
     @Test
@@ -730,6 +797,49 @@ class MethodSecurityAnalysisAdapterTest {
                 diagnostic.summary().contains("SecurityChain 수집 상태 부재")));
     }
 
+    @Test
+    void retainsObservedTargetCallWhenIndependentPathExceedsDepthLimit() {
+        Fact endpoint = endpoint("depth-with-target", C9DepthController.class, "load", "GET", "/depth-with-target");
+        Fact method = method("depth-with-target-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+
+        AnalysisReport report = execute(List.of(endpoint, method), AnalysisStatus.READY, AnalysisStatus.READY);
+
+        Relation relation = report.relations().stream()
+                .filter(candidate -> candidate.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("EXTERNAL_BEAN", relation.attributes().get("invocationKind"));
+        assertEquals(Confidence.UNKNOWN, relation.confidence());
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+        assertTrue(report.diagnostics().stream().anyMatch(diagnostic ->
+                diagnostic.summary().contains("분석 한도")));
+        assertTrue(report.evidence().stream().anyMatch(evidence ->
+                evidence.source() == EvidenceSource.CODE_PATTERN
+                        && evidence.location().contains("C9DepthController#load")));
+    }
+
+    @Test
+    void retainsObservedTargetCallWhenIndependentClassResourceIsUnreadable() {
+        Fact endpoint = endpoint("unreadable-with-target", C9UnreadableController.class,
+                "load", "GET", "/unreadable-with-target");
+        Fact method = method("unreadable-with-target-method", SpringGuardedService.class, "find",
+                "PRE_AUTHORIZE", true, "preAuthorizeAdvisor", null, "springGuardedService");
+        AnalysisReport report = executeWithUnreadableResource(
+                List.of(endpoint, method), C9UnreadablePath.class);
+
+        Relation relation = report.relations().stream()
+                .filter(candidate -> candidate.targetKey().equals(method.subjectKey()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("EXTERNAL_BEAN", relation.attributes().get("invocationKind"));
+        assertEquals(Confidence.UNKNOWN, relation.confidence());
+        assertEquals(AnalysisStatus.PARTIAL, status(report));
+        assertTrue(report.evidence().stream().anyMatch(evidence ->
+                evidence.source() == EvidenceSource.CODE_PATTERN
+                        && evidence.location().contains("C9UnreadableController#load")));
+    }
+
     private AnalysisReport execute(List<Fact> facts, AnalysisStatus endpointStatus, AnalysisStatus methodStatus) {
         List<Evidence> evidence = facts.stream()
                 .flatMap(fact -> fact.evidenceIds().stream())
@@ -743,6 +853,22 @@ class MethodSecurityAnalysisAdapterTest {
         return new AnalysisProvider().execute(
                 new AnalysisContext(collectionReport, "account"),
                 List.of(new MethodSecurityAnalysisAdapter()));
+    }
+
+    private AnalysisReport executeWithUnreadableResource(List<Fact> facts, Class<?> unreadableClass) {
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        String unreadableResource = unreadableClass.getName().replace('.', '/') + ".class";
+        Thread.currentThread().setContextClassLoader(new ClassLoader(previous) {
+            @Override
+            public java.io.InputStream getResourceAsStream(String name) {
+                return unreadableResource.equals(name) ? null : super.getResourceAsStream(name);
+            }
+        });
+        try {
+            return execute(facts, AnalysisStatus.READY, AnalysisStatus.READY);
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
     }
 
     private AnalysisStatus status(AnalysisReport report) {
@@ -983,6 +1109,172 @@ class MethodSecurityAnalysisAdapterTest {
         public String load(String value) {
             new Object();
             return springGuardedService.find(value);
+        }
+    }
+
+    static class C9DepthController {
+        private final SpringGuardedService springGuardedService;
+        private final C9DepthPath path;
+
+        C9DepthController(SpringGuardedService springGuardedService, C9DepthPath path) {
+            this.springGuardedService = springGuardedService;
+            this.path = path;
+        }
+
+        public String load(String value) {
+            springGuardedService.find(value);
+            path.enter();
+            return value;
+        }
+    }
+
+    static class C9BoundaryController {
+        private final C9BoundaryPath path;
+
+        C9BoundaryController(C9BoundaryPath path) {
+            this.path = path;
+        }
+
+        public String load(String value) {
+            path.enter();
+            return value;
+        }
+    }
+
+    static class C9BoundaryPath {
+        private final C9BoundaryNext next;
+
+        C9BoundaryPath(C9BoundaryNext next) {
+            this.next = next;
+        }
+
+        void enter() {
+            next.advance();
+        }
+    }
+
+    static class C9BoundaryNext {
+        private final SpringGuardedService springGuardedService;
+
+        C9BoundaryNext(SpringGuardedService springGuardedService) {
+            this.springGuardedService = springGuardedService;
+        }
+
+        void advance() {
+            springGuardedService.find("boundary");
+        }
+    }
+
+    static class C9DepthPath {
+        private final C9DepthNext next;
+
+        C9DepthPath(C9DepthNext next) {
+            this.next = next;
+        }
+
+        void enter() {
+            next.advance();
+        }
+    }
+
+    static class C9DepthNext {
+        private final C9DepthLeaf leaf;
+
+        C9DepthNext(C9DepthLeaf leaf) {
+            this.leaf = leaf;
+        }
+
+        void advance() {
+            leaf.finish();
+        }
+    }
+
+    static class C9DepthLeaf {
+        void finish() {
+        }
+    }
+
+    static class C9UnreadableController {
+        private final SpringGuardedService springGuardedService;
+        private final C9UnreadablePath path;
+
+        C9UnreadableController(SpringGuardedService springGuardedService, C9UnreadablePath path) {
+            this.springGuardedService = springGuardedService;
+            this.path = path;
+        }
+
+        public String load(String value) {
+            springGuardedService.find(value);
+            path.descend();
+            return value;
+        }
+    }
+
+    static class C9UnreadablePath {
+        void descend() {
+        }
+    }
+
+    static class C9UnreadableOnlyController {
+        private final C9UnreadablePath path;
+
+        C9UnreadableOnlyController(C9UnreadablePath path) {
+            this.path = path;
+        }
+
+        public String load(String value) {
+            path.descend();
+            return value;
+        }
+    }
+
+    static class C9DiamondController {
+        private final C9DiamondLeft left;
+        private final C9DiamondRight right;
+
+        C9DiamondController(C9DiamondLeft left, C9DiamondRight right) {
+            this.left = left;
+            this.right = right;
+        }
+
+        public String load(String value) {
+            left.call();
+            right.call();
+            return value;
+        }
+    }
+
+    static class C9DiamondLeft {
+        private final SpringGuardedService springGuardedService;
+
+        C9DiamondLeft(SpringGuardedService springGuardedService) {
+            this.springGuardedService = springGuardedService;
+        }
+
+        void call() {
+            springGuardedService.find("left");
+            springGuardedService.find("repeat");
+        }
+    }
+
+    static class C9DiamondRight {
+        private final SpringGuardedService springGuardedService;
+        private final C9Cycle cycle;
+
+        C9DiamondRight(SpringGuardedService springGuardedService, C9Cycle cycle) {
+            this.springGuardedService = springGuardedService;
+            this.cycle = cycle;
+        }
+
+        void call() {
+            springGuardedService.find("right");
+            cycle.next();
+        }
+    }
+
+    static class C9Cycle {
+        void next() {
+            this.next();
         }
     }
 

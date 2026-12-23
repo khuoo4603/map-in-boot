@@ -141,6 +141,16 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     continue;
                 }
                 endpointRelatedMethods.add(method.subjectKey());
+                if (path.depthLimitReached()) {
+                    partial = true;
+                    diagnostics.add(diagnostic("Method Security 호출 경로 분석 한도 도달: "
+                            + method.subjectKey()));
+                }
+                if (path.unreadablePath()) {
+                    partial = true;
+                    diagnostics.add(diagnostic("Method Security 호출 경로 일부 바이트코드 확인 불가: "
+                            + method.subjectKey()));
+                }
                 if (applicability(method) != Applicability.CONFIRMED) {
                     partial = true;
                     diagnostics.add(diagnostic("Method Security 호출 경로의 Advisor 또는 Proxy 적용 여부 미확인: "
@@ -154,9 +164,6 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     continue;
                 }
                 if (path.kind() == CallPathKind.DEPTH_LIMIT) {
-                    partial = true;
-                    diagnostics.add(diagnostic("Method Security 호출 경로 분석 한도 도달: "
-                            + method.subjectKey()));
                     continue;
                 }
                 if (path.kind() == CallPathKind.SELF_INVOCATION) {
@@ -408,6 +415,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         boolean selfCall = false;
         boolean unknownCall = false;
         boolean depthLimitReached = false;
+        boolean unreadablePath = false;
         String callLocation = null;
 
         while (!pending.isEmpty()) {
@@ -417,7 +425,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             }
             List<CallSite> calls = calls(current);
             if (calls == null) {
-                return CallPath.unknown();
+                unreadablePath = true;
+                continue;
             }
             for (CallSite call : calls) {
                 String ownerClass = call.owner().replace('/', '.');
@@ -432,7 +441,9 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                         unknownCall = true;
                         continue;
                     }
-                    callLocation = current.className() + "#" + current.methodName();
+                    if (callLocation == null) {
+                        callLocation = current.className() + "#" + current.methodName();
+                    }
                     if (current.className().equals(targetClass) && call.receiver().kind() == ReceiverKind.THIS) {
                         selfCall = true;
                         continue;
@@ -467,20 +478,23 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                 }
             }
         }
-        if (depthLimitReached) {
-            return new CallPath(CallPathKind.DEPTH_LIMIT, callLocation);
-        }
+        CallPathKind kind;
         if (selfCall && !confirmedCall && !unconfirmedCall && !unknownCall) {
-            return new CallPath(CallPathKind.SELF_INVOCATION, callLocation);
+            kind = CallPathKind.SELF_INVOCATION;
+        } else if (unconfirmedCall && !confirmedCall && !selfCall && !unknownCall) {
+            kind = CallPathKind.EXTERNAL_UNCONFIRMED;
+        } else if (confirmedCall && !unconfirmedCall && !selfCall && !unknownCall) {
+            kind = CallPathKind.EXTERNAL_CONFIRMED;
+        } else if (relatedCall || confirmedCall || unconfirmedCall || selfCall || unknownCall) {
+            kind = CallPathKind.UNKNOWN;
+        } else if (depthLimitReached) {
+            kind = CallPathKind.DEPTH_LIMIT;
+        } else if (unreadablePath) {
+            kind = CallPathKind.UNKNOWN;
+        } else {
+            kind = CallPathKind.NONE;
         }
-        if (unconfirmedCall && !confirmedCall && !selfCall && !unknownCall) {
-            return new CallPath(CallPathKind.EXTERNAL_UNCONFIRMED, callLocation);
-        }
-        if (confirmedCall && !unconfirmedCall && !selfCall && !unknownCall) {
-            return new CallPath(CallPathKind.EXTERNAL_CONFIRMED, callLocation);
-        }
-        return relatedCall || confirmedCall || unconfirmedCall || selfCall || unknownCall
-                ? CallPath.unknown() : CallPath.none();
+        return new CallPath(kind, callLocation, depthLimitReached, unreadablePath);
     }
 
     private List<CallSite> calls(MethodLocation location) {
@@ -1177,13 +1191,18 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         UNKNOWN
     }
 
-    private record CallPath(CallPathKind kind, String location) {
+    private record CallPath(
+            CallPathKind kind,
+            String location,
+            boolean depthLimitReached,
+            boolean unreadablePath
+    ) {
         private static CallPath none() {
-            return new CallPath(CallPathKind.NONE, null);
+            return new CallPath(CallPathKind.NONE, null, false, false);
         }
 
         private static CallPath unknown() {
-            return new CallPath(CallPathKind.UNKNOWN, null);
+            return new CallPath(CallPathKind.UNKNOWN, null, false, false);
         }
     }
 
