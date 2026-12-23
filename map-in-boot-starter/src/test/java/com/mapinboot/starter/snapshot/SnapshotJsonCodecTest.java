@@ -124,7 +124,7 @@ class SnapshotJsonCodecTest {
 
         assertNotNull(snapshot.snapshotId());
         assertNotNull(snapshot.capturedAt());
-        assertEquals("2", snapshot.schemaVersion());
+        assertEquals(Snapshot.CURRENT_SCHEMA_VERSION, snapshot.schemaVersion());
         assertEquals(System.getProperty("mapinboot.project.version"), snapshot.sdkVersion());
         assertEquals("service", snapshot.serviceId());
         assertEquals("instance", snapshot.instanceId());
@@ -135,6 +135,37 @@ class SnapshotJsonCodecTest {
         assertEquals(Map.of("evidence-1", "EP-MAPPING-001"), snapshot.evidenceDisplayCodes());
         assertEquals(Map.of("collector", AnalysisStatus.READY, "analyzer", AnalysisStatus.READY),
                 snapshot.analysisStatus());
+    }
+
+    @Test
+    void codecRoundTripsFrameworkGraphAndStillReadsSchemaTwo() {
+        Snapshot oldSnapshot = validSnapshot();
+        GraphNode bean = new GraphNode("framework-bean", NodeType.FRAMEWORK_OBJECT, "service", "BEAN_REGISTRATION",
+                Map.of("objectKind", "BEAN_REGISTRATION", "beanName", "orders"), List.of("concept-evidence"));
+        GraphNode injection = new GraphNode("framework-injection", NodeType.FRAMEWORK_OBJECT, "service", "INJECTION_SITE",
+                Map.of("objectKind", "INJECTION_SITE", "siteKey", "OrderService#repository"), List.of("concept-evidence"));
+        GraphEdge relation = new GraphEdge("framework-relation", bean.id(), injection.id(), EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", "DECLARES_INJECTION_SITE"), Confidence.LIKELY, List.of("concept-evidence"));
+        Evidence conceptual = new Evidence("concept-evidence", EvidenceSource.CONCEPTUAL,
+                "framework model", "등록 구조와 가능한 연결의 개념 설명");
+        List<GraphNode> nodes = new java.util.ArrayList<>(oldSnapshot.nodes());
+        nodes.add(bean);
+        nodes.add(injection);
+        List<GraphEdge> edges = new java.util.ArrayList<>(oldSnapshot.edges());
+        edges.add(relation);
+        List<Evidence> evidence = new java.util.ArrayList<>(oldSnapshot.evidence());
+        evidence.add(conceptual);
+        String fingerprint = new GraphFingerprintGenerator().generate(new SecurityGraph(nodes, edges));
+        Snapshot current = new Snapshot(oldSnapshot.snapshotId(), oldSnapshot.capturedAt(),
+                Snapshot.CURRENT_SCHEMA_VERSION, oldSnapshot.sdkVersion(), oldSnapshot.serviceId(),
+                oldSnapshot.instanceId(), oldSnapshot.applicationVersion(), fingerprint, nodes, edges,
+                evidence, oldSnapshot.findings(), oldSnapshot.analysisStatus(),
+                Map.of("evidence-1", "EP-MAPPING-001", "concept-evidence", "CF-CONCEPT-001"),
+                oldSnapshot.runtimeArchitecture());
+        SnapshotJsonCodec codec = new SnapshotJsonCodec();
+
+        assertEquals(current, codec.decode(codec.encode(current)));
+        assertEquals("2", codec.decode(codec.encode(oldSnapshot)).schemaVersion());
     }
 
     @Test

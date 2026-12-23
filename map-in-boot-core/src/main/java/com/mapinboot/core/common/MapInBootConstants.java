@@ -25,6 +25,7 @@ public final class MapInBootConstants {
         public static final String OBJECT_AUTHORIZATION_REQUIREMENT = "OBJECT_AUTHORIZATION_REQUIREMENT";
         public static final String OBJECT_ACCESS_PATH = "OBJECT_ACCESS_PATH";
         public static final String BUSINESS_STATE_EVALUATION = "BUSINESS_STATE_EVALUATION";
+        public static final String FRAMEWORK_OBJECT = "FRAMEWORK_OBJECT";
     }
 
     public static final class FactAttribute {
@@ -87,6 +88,67 @@ public final class MapInBootConstants {
         public static final String REQUIREMENT_KIND = "requirementKind";
         public static final String HANDLER_MAPPING = "handlerMapping";
         public static final String MVC_PATH_PATTERN_SETTINGS = "mvcPathPatternSettings";
+        public static final String OBJECT_KIND = "objectKind";
+        public static final String SITE_KEY = "siteKey";
+        public static final String OWNER_CONFIDENCE = "ownerConfidence";
+    }
+
+    public static final class FrameworkObjectKind {
+        private FrameworkObjectKind() {
+        }
+
+        public static final String BEAN_REGISTRATION = "BEAN_REGISTRATION";
+        public static final String INJECTION_SITE = "INJECTION_SITE";
+        public static final String PROXY_EXPOSURE = "PROXY_EXPOSURE";
+        public static final String SERVLET_CONTEXT = "SERVLET_CONTEXT";
+        public static final String SERVLET_REGISTRATION = "SERVLET_REGISTRATION";
+        public static final String FILTER_REGISTRATION = "FILTER_REGISTRATION";
+        public static final String LISTENER_REGISTRATION = "LISTENER_REGISTRATION";
+        public static final String REQUEST_TYPE = "REQUEST_TYPE";
+        public static final String RESPONSE_TYPE = "RESPONSE_TYPE";
+        public static final String SESSION_TYPE = "SESSION_TYPE";
+        public static final String MODEL_ATTRIBUTE = "MODEL_ATTRIBUTE";
+        public static final String LOGICAL_VIEW = "LOGICAL_VIEW";
+        public static final String JSP_PAGE = "JSP_PAGE";
+        public static final String SCOPE_DECLARATION = "SCOPE_DECLARATION";
+        public static final String LIFECYCLE_DECLARATION = "LIFECYCLE_DECLARATION";
+
+        public static boolean supports(String value) {
+            return value != null && java.util.Set.of(BEAN_REGISTRATION, INJECTION_SITE, PROXY_EXPOSURE,
+                    SERVLET_CONTEXT, SERVLET_REGISTRATION, FILTER_REGISTRATION, LISTENER_REGISTRATION,
+                    REQUEST_TYPE, RESPONSE_TYPE, SESSION_TYPE, MODEL_ATTRIBUTE, LOGICAL_VIEW, JSP_PAGE,
+                    SCOPE_DECLARATION, LIFECYCLE_DECLARATION).contains(value);
+        }
+    }
+
+    public static final class FrameworkRelationKind {
+        private FrameworkRelationKind() {
+        }
+
+        public static final String OWNS = "OWNS";
+        public static final String MANAGES = "MANAGES";
+        public static final String DEPENDS_ON = "DEPENDS_ON";
+        public static final String DECLARES_INJECTION_SITE = "DECLARES_INJECTION_SITE";
+        public static final String INJECTS = "INJECTS";
+        public static final String CANDIDATE_TARGET = "CANDIDATE_TARGET";
+        public static final String PROXY_EXPOSES = "PROXY_EXPOSES";
+        public static final String MAPS_TO = "MAPS_TO";
+        public static final String FILTERS = "FILTERS";
+        public static final String HANDLES = "HANDLES";
+        public static final String USES_ATTRIBUTE = "USES_ATTRIBUTE";
+        public static final String RENDERS_VIEW = "RENDERS_VIEW";
+        public static final String FORWARDS_TO = "FORWARDS_TO";
+        public static final String INCLUDES = "INCLUDES";
+        public static final String REDIRECTS_TO = "REDIRECTS_TO";
+        public static final String ERROR_DISPATCHES_TO = "ERROR_DISPATCHES_TO";
+        public static final String DECLARES_LIFECYCLE = "DECLARES_LIFECYCLE";
+
+        public static boolean supports(String value) {
+            return value != null && java.util.Set.of(OWNS, MANAGES, DEPENDS_ON, DECLARES_INJECTION_SITE,
+                    INJECTS, CANDIDATE_TARGET, PROXY_EXPOSES, MAPS_TO, FILTERS, HANDLES, USES_ATTRIBUTE,
+                    RENDERS_VIEW, FORWARDS_TO, INCLUDES, REDIRECTS_TO, ERROR_DISPATCHES_TO,
+                    DECLARES_LIFECYCLE).contains(value);
+        }
     }
 
     public static final class AdapterId {
@@ -119,6 +181,7 @@ public final class MapInBootConstants {
 
         public static final String FLOW_KIND = "flowKind";
         public static final String SECURITY_KIND = "securityKind";
+        public static final String RELATION_KIND = "relationKind";
     }
 
     public static final class RelationSecurityKind {

@@ -42,7 +42,7 @@ public class SnapshotJsonCodec {
             if (payload == null || !payload.isObject()) {
                 throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "Snapshot JSON 구조가 올바르지 않습니다.");
             }
-            if (!payload.has("schemaVersion") || !"2".equals(payload.get("schemaVersion").asString())) {
+            if (!payload.has("schemaVersion") || !supportedSchema(payload.get("schemaVersion").asString())) {
                 throw new MapInBootException(ErrorCode.UNSUPPORTED_SCHEMA, "지원하지 않는 Snapshot schemaVersion입니다.");
             }
             if (!payload.has("evidenceDisplayCodes") || !payload.get("evidenceDisplayCodes").isObject()) {
@@ -62,4 +62,7 @@ public class SnapshotJsonCodec {
         }
     }
 
+    private boolean supportedSchema(String version) {
+        return "2".equals(version) || Snapshot.CURRENT_SCHEMA_VERSION.equals(version);
+    }
 }

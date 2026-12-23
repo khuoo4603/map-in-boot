@@ -19,6 +19,29 @@ public class StableIdGenerator {
         return GraphHash.sha256(List.of("node", serviceId, nodeType.name(), structuralKey));
     }
 
+    /**
+     * 구분자가 포함된 구성 요소를 모호성 없이 구조 키로 변환
+     * @param namespace 엔티티 종류 식별값
+     * @param components 구조 키 구성 요소
+     * @return 길이 구분 SHA-256 구조 키
+     * @throws MapInBootException 필수 입력 누락 또는 빈 구성 요소
+     */
+    public String structuralKey(String namespace, String... components) {
+        if (isBlank(namespace) || components == null || components.length == 0) {
+            throw new MapInBootException(ErrorCode.INVALID_CONFIG, "구조 키 입력 누락");
+        }
+        List<String> parts = new ArrayList<>(components.length + 2);
+        parts.add("structural-key");
+        parts.add(namespace);
+        for (String component : components) {
+            if (isBlank(component)) {
+                throw new MapInBootException(ErrorCode.INVALID_CONFIG, "구조 키 구성 요소 오류");
+            }
+            parts.add(component);
+        }
+        return GraphHash.sha256(parts);
+    }
+
     // 출발·도착 Node와 관계 정체성 기반 Edge Stable ID 생성
     public String generateEdge(
             String sourceNodeId,

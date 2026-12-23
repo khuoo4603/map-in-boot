@@ -24,7 +24,8 @@
     AUTHENTICATION: "인증",
     AUTHORIZATION: "인가",
     SECURITY_DATA: "보안 정보",
-    BUSINESS_SECURITY_STATE: "업무 보안 상태"
+    BUSINESS_SECURITY_STATE: "업무 보안 상태",
+    FRAMEWORK_OBJECT: "프레임워크 구성 요소"
   };
   const edgeTypeNames = graphDisplay.edgeTypeNames || {
     FLOWS_TO: "흐름",
@@ -35,7 +36,8 @@
     WRITES_SECURITY_DATA: "보안정보 기록",
     CONVERTS_TO_AUTHORITY: "권한 변환",
     USES_FOR_AUTHORIZATION: "실제 인가 사용",
-    SECURITY_STATE: "보안 상태"
+    SECURITY_STATE: "보안 상태",
+    FRAMEWORK_RELATION: "프레임워크 관계"
   };
   const nodeTypeLabel = (type) => nodeTypeNames[type] || "노드 유형 확인 불가";
   const edgeTypeLabel = (type) => edgeTypeNames[type] || "관계 유형 확인 불가";
@@ -117,6 +119,11 @@
     declarationKind: "선언 유형",
     annotationType: "어노테이션 유형",
     beanName: "Bean 이름",
+    objectKind: "구성 요소 유형",
+    relationKind: "관계 유형",
+    siteKey: "선언 위치",
+    scopeName: "범위",
+    className: "클래스",
     declaringClass: "선언 클래스",
     declaringMethod: "선언 메서드",
     expressionKind: "표현식 유형",
@@ -186,7 +193,7 @@
     mvcPathPatternSettings: { DEFAULT: "기본 설정", NON_DEFAULT: "사용자 설정", UNKNOWN: "확인 불가" },
     observationKind: {
       DECLARATION: "선언 정보", CODE_PATTERN: "코드 분석", SPRING_METADATA: "Spring 메타데이터",
-      RUNTIME: "실행 환경", BYTECODE: "바이트코드 분석"
+      RUNTIME: "실행 환경", BYTECODE: "바이트코드 분석", CONCEPTUAL: "개념 설명"
     },
     operation: {
       READ: "조회", DECLARE: "선언", CREATE: "생성", VERIFY_CONFIGURATION: "검증 구성",

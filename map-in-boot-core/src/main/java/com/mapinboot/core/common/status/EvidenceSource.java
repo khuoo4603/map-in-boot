@@ -4,5 +4,6 @@ public enum EvidenceSource {
     RUNTIME,
     SPRING_METADATA,
     CODE_PATTERN,
-    DECLARATION
+    DECLARATION,
+    CONCEPTUAL
 }

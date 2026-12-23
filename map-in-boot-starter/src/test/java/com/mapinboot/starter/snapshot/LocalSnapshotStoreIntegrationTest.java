@@ -318,7 +318,7 @@ class LocalSnapshotStoreIntegrationTest {
     void unsupportedSchemaIsReportedSeparately() throws Exception {
         Snapshot unsupported = snapshot(Instant.parse("2026-10-31T00:00:00Z"), AnalysisStatus.READY, "/one");
         String schemaThree = new SnapshotJsonCodec().encode(unsupported)
-                .replace("\"schemaVersion\":\"2\"", "\"schemaVersion\":\"3\"");
+                .replace("\"schemaVersion\":\"3\"", "\"schemaVersion\":\"4\"");
         Files.createDirectories(tempDirectory);
         Files.writeString(tempDirectory.resolve("snapshot-11111111-1111-1111-1111-111111111111.json"),
                 schemaThree);
@@ -335,7 +335,7 @@ class LocalSnapshotStoreIntegrationTest {
         Files.createDirectories(directory);
         Snapshot source = snapshot(Instant.parse("2026-10-31T00:00:00Z"), AnalysisStatus.READY, "/one");
         SnapshotJsonCodec codec = new SnapshotJsonCodec();
-        String unsupported = codec.encode(source).replace("\"schemaVersion\":\"2\"", "\"schemaVersion\":\"3\"");
+        String unsupported = codec.encode(source).replace("\"schemaVersion\":\"3\"", "\"schemaVersion\":\"4\"");
         Path first = directory.resolve("snapshot-11111111-1111-1111-1111-111111111111.json");
         Path second = directory.resolve("snapshot-22222222-2222-2222-2222-222222222222.json");
         Path valid = directory.resolve("snapshot-33333333-3333-3333-3333-333333333333.json");
@@ -439,7 +439,7 @@ class LocalSnapshotStoreIntegrationTest {
     @Test
     void saveRejectsUnsupportedSchema() {
         Snapshot source = snapshot(Instant.now(), AnalysisStatus.READY, "/one");
-        Snapshot unsupported = new Snapshot(source.snapshotId(), source.capturedAt(), "3", source.sdkVersion(),
+        Snapshot unsupported = new Snapshot(source.snapshotId(), source.capturedAt(), "4", source.sdkVersion(),
                 source.serviceId(), source.instanceId(), source.applicationVersion(), source.graphFingerprint(),
                 source.nodes(), source.edges(), source.evidence(), source.findings(), source.analysisStatus(),
                 source.evidenceDisplayCodes(), source.runtimeArchitecture());

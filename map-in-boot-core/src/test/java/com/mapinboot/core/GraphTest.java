@@ -12,6 +12,7 @@ import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.status.EvidenceSource;
@@ -338,6 +339,115 @@ class GraphTest {
         assertEquals(ErrorCode.INVALID_GRAPH, ambiguousException.getErrorCode());
         assertEquals(ErrorCode.INVALID_GRAPH, factException.getErrorCode());
         assertTrue(ambiguousException.getMessage().contains("모호"));
+    }
+
+    @Test
+    void frameworkFactsAndRelationsKeepTheirOwnIdentityAndRequireSemanticKinds() {
+        StableIdGenerator ids = new StableIdGenerator();
+        Fact bean = new Fact("bean", "FRAMEWORK_OBJECT", "context-a|bean|service",
+                Map.of("objectKind", "BEAN_REGISTRATION", "beanName", "service"), List.of("bean-evidence-a"));
+        Fact injection = new Fact("injection", "FRAMEWORK_OBJECT", "context-a|field|repo",
+                Map.of("objectKind", "INJECTION_SITE", "member", "repo"), List.of("bean-evidence-a"));
+        Relation relation = new Relation("injection-link", bean.subjectKey(), injection.subjectKey(),
+                EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE),
+                Confidence.CONFIRMED, List.of("bean-evidence-a"));
+        Evidence evidenceA = new Evidence("bean-evidence-a", EvidenceSource.SPRING_METADATA, "bean", "registration");
+        Evidence evidenceB = new Evidence("bean-evidence-b", EvidenceSource.DECLARATION, "member", "declaration");
+
+        SecurityGraph graph = new GraphBuilder().build("service", report(
+                List.of(bean, injection), List.of(evidenceA, evidenceB), List.of(relation)));
+        GraphNode beanNode = graph.nodes().stream().filter(node -> "BEAN_REGISTRATION".equals(node.attributes().get("objectKind")))
+                .findFirst().orElseThrow();
+        GraphEdge link = graph.edges().get(0);
+
+        assertEquals(2, graph.nodes().size());
+        assertEquals(NodeType.FRAMEWORK_OBJECT, beanNode.type());
+        assertEquals(EdgeType.FRAMEWORK_RELATION, link.type());
+        assertEquals(beanNode.id(), link.sourceId());
+        assertEquals(MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE,
+                link.attributes().get("relationKind"));
+        assertNotEquals(ids.structuralKey("bean", "a|b", "c"), ids.structuralKey("bean", "a", "b|c"));
+
+        Fact duplicateBean = new Fact("bean-alias", "FRAMEWORK_OBJECT", bean.subjectKey(),
+                Map.of("objectKind", "BEAN_REGISTRATION", "beanName", "service"), List.of("bean-evidence-b"));
+        Relation duplicateRelation = new Relation("injection-link-copy", bean.subjectKey(), injection.subjectKey(),
+                EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE),
+                Confidence.CONFIRMED, List.of("bean-evidence-b"));
+        SecurityGraph duplicateGraph = new GraphBuilder().build("service", report(
+                List.of(duplicateBean, injection, bean), List.of(evidenceA, evidenceB),
+                List.of(duplicateRelation, relation)));
+        assertEquals(graph.nodes().stream().map(GraphNode::id).toList(),
+                duplicateGraph.nodes().stream().map(GraphNode::id).toList());
+        assertEquals(new GraphFingerprintGenerator().generate(graph),
+                new GraphFingerprintGenerator().generate(duplicateGraph));
+        assertEquals(List.of("bean-evidence-a", "bean-evidence-b"), duplicateGraph.nodes().stream()
+                .filter(node -> node.id().equals(beanNode.id())).findFirst().orElseThrow().evidenceIds());
+        assertEquals(List.of("bean-evidence-a", "bean-evidence-b"), duplicateGraph.edges().get(0).evidenceIds());
+
+        Relation candidate = new Relation("candidate-link", bean.subjectKey(), injection.subjectKey(),
+                EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET),
+                Confidence.LIKELY, List.of("bean-evidence-a"));
+        SecurityGraph parallel = new GraphBuilder().build("service", report(
+                List.of(bean, injection), List.of(evidenceA, evidenceB), List.of(relation, candidate)));
+        assertEquals(2, parallel.edges().size());
+        assertNotEquals(parallel.edges().get(0).id(), parallel.edges().get(1).id());
+
+        Relation conflictingConfidence = new Relation("injection-link-conflict", bean.subjectKey(), injection.subjectKey(),
+                EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE),
+                Confidence.UNKNOWN, List.of("bean-evidence-b"));
+        MapInBootException confidenceException = assertThrows(MapInBootException.class, () -> new GraphBuilder().build(
+                "service", report(List.of(bean, injection), List.of(evidenceA, evidenceB),
+                        List.of(relation, conflictingConfidence))));
+        assertEquals(ErrorCode.INVALID_GRAPH, confidenceException.getErrorCode());
+
+        MapInBootException missingKind = assertThrows(MapInBootException.class, () -> new GraphBuilder().build(
+                "service", report(List.of(new Fact("invalid", "FRAMEWORK_OBJECT", "invalid", Map.of(), List.of())),
+                        List.of(), List.of())));
+        MapInBootException missingRelationKind = assertThrows(MapInBootException.class, () -> new GraphBuilder().build(
+                "service", report(List.of(bean, injection), List.of(), List.of(new Relation("invalid-link",
+                        bean.subjectKey(), injection.subjectKey(), EdgeType.FRAMEWORK_RELATION, Map.of(),
+                        Confidence.UNKNOWN, List.of())))));
+        assertEquals(ErrorCode.INVALID_GRAPH, missingKind.getErrorCode());
+        assertEquals(ErrorCode.INVALID_GRAPH, missingRelationKind.getErrorCode());
+
+        Fact unknownOwner = new Fact("unknown-owner", "FRAMEWORK_OBJECT", "unknown-context|service",
+                Map.of("objectKind", "BEAN_REGISTRATION", "beanName", "service", "ownerConfidence", "UNKNOWN"),
+                List.of());
+        Fact knownSite = new Fact("known-site", "FRAMEWORK_OBJECT", "known-context|site",
+                Map.of("objectKind", "INJECTION_SITE", "siteKey", "Service#repository"), List.of());
+        Relation unsafeConfirmed = new Relation("unsafe-confirmed", unknownOwner.subjectKey(), knownSite.subjectKey(),
+                EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE),
+                Confidence.CONFIRMED, List.of());
+        MapInBootException unknownOwnerException = assertThrows(MapInBootException.class,
+                () -> new GraphBuilder().build("service", report(
+                        List.of(unknownOwner, knownSite), List.of(), List.of(unsafeConfirmed))));
+        assertEquals(ErrorCode.INVALID_GRAPH, unknownOwnerException.getErrorCode());
+    }
+
+    @Test
+    void frameworkStructuralKeysSeparateOwnersRegistrationsAndInjectionPositions() {
+        StableIdGenerator ids = new StableIdGenerator();
+        String firstBean = ids.structuralKey("bean-registration", "root-context", "orders");
+        String secondBean = ids.structuralKey("bean-registration", "root-context", "billing");
+        String parentBean = ids.structuralKey("bean-registration", "parent-context", "shared");
+        String childBean = ids.structuralKey("bean-registration", "child-context", "shared");
+        String firstServlet = ids.structuralKey("servlet-registration", "web-context", "orders-servlet");
+        String secondServlet = ids.structuralKey("servlet-registration", "web-context", "billing-servlet");
+        String overloadedMember = ids.structuralKey("injection-site", "service", "find(Ljava/lang/String;)V", "0");
+        String otherOverload = ids.structuralKey("injection-site", "service", "find(Ljava/lang/Long;)V", "0");
+        String otherPosition = ids.structuralKey("injection-site", "service", "find(Ljava/lang/String;Ljava/lang/Long;)V", "1");
+
+        assertNotEquals(firstBean, secondBean);
+        assertNotEquals(parentBean, childBean);
+        assertNotEquals(firstServlet, secondServlet);
+        assertNotEquals(overloadedMember, otherOverload);
+        assertNotEquals(otherOverload, otherPosition);
+        assertEquals(ids.structuralKey("bean-registration", "root-context", "orders"), firstBean);
     }
 
     private AnalysisReport report(List<Fact> facts, List<Evidence> evidence, List<Relation> relations) {

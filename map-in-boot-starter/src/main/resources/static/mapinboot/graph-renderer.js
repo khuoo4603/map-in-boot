@@ -21,7 +21,8 @@
     AUTHENTICATION: "SC-AUTHN",
     AUTHORIZATION: "SC-AUTH",
     SECURITY_DATA: "SD-DATA",
-    BUSINESS_SECURITY_STATE: "BS-STATE"
+    BUSINESS_SECURITY_STATE: "BS-STATE",
+    FRAMEWORK_OBJECT: "FW-OBJECT"
   });
   const edgeDisplayPrefixes = Object.freeze({
     FLOWS_TO: "RL-FLOW",
@@ -32,7 +33,8 @@
     WRITES_SECURITY_DATA: "RL-WRITE",
     CONVERTS_TO_AUTHORITY: "RL-AUTHORITY",
     USES_FOR_AUTHORIZATION: "RL-AUTHZ",
-    SECURITY_STATE: "RL-STATE"
+    SECURITY_STATE: "RL-STATE",
+    FRAMEWORK_RELATION: "RL-FRAMEWORK"
   });
   const nodeTypeNames = {
     APPLICATION: "애플리케이션",
@@ -44,7 +46,8 @@
     AUTHENTICATION: "인증",
     AUTHORIZATION: "인가",
     SECURITY_DATA: "보안 정보",
-    BUSINESS_SECURITY_STATE: "업무 보안 상태"
+    BUSINESS_SECURITY_STATE: "업무 보안 상태",
+    FRAMEWORK_OBJECT: "프레임워크 구성 요소"
   };
   const edgeTypeNames = {
     FLOWS_TO: "흐름",
@@ -55,7 +58,8 @@
     WRITES_SECURITY_DATA: "보안정보 기록",
     CONVERTS_TO_AUTHORITY: "권한 변환",
     USES_FOR_AUTHORIZATION: "실제 인가 사용",
-    SECURITY_STATE: "보안 상태"
+    SECURITY_STATE: "보안 상태",
+    FRAMEWORK_RELATION: "프레임워크 관계"
   };
   const nodeTypeLabel = (type) => nodeTypeNames[type] || "노드 유형 확인 불가";
   const edgeTypeLabel = (type) => edgeTypeNames[type] || "관계 유형 확인 불가";
@@ -78,7 +82,8 @@
     RUNTIME: "실행 환경",
     SPRING_METADATA: "Spring 메타데이터",
     CODE_PATTERN: "코드 분석",
-    DECLARATION: "선언 정보"
+    DECLARATION: "선언 정보",
+    CONCEPTUAL: "개념 설명"
   });
   const analysisStatusNames = Object.freeze({
     NOT_STARTED: "대기",
@@ -158,7 +163,8 @@
     AUTHENTICATION: "#38bdf8",
     AUTHORIZATION: "#fb7185",
     SECURITY_DATA: "#2dd4bf",
-    BUSINESS_SECURITY_STATE: "#a3e635"
+    BUSINESS_SECURITY_STATE: "#a3e635",
+    FRAMEWORK_OBJECT: "#a78bfa"
   };
   function nodeStyleFor(node) {
     if (node.type !== GRAPH_NODE_TYPE.FILTER) return nodeStyles[node.type] || "#94a3b8";
@@ -203,6 +209,7 @@
     CONVERTS_TO_AUTHORITY: { color: "#f0abfc", dash: "none" },
     USES_FOR_AUTHORIZATION: { color: "#f59e0b", dash: "none" },
     SECURITY_STATE: { color: "#86efac", dash: "none" },
+    FRAMEWORK_RELATION: { color: "#c4b5fd", dash: "none" },
     API_MAPPING: { color: "#9dbdac", dash: "none" },
     SECURITY_CHECK_REFERENCE: { color: "#8ab7a0", dash: "none" }
   };
@@ -216,7 +223,8 @@
     AUTHENTICATION: ["authenticationKind", "provider"],
     AUTHORIZATION: ["factType", "authorizationKind", "pathOutcome", "coverage"],
     SECURITY_DATA: ["dataType", "securityKind", "usage"],
-    BUSINESS_SECURITY_STATE: ["stateAction", "stateKind", "pathOutcome", "coverage"]
+    BUSINESS_SECURITY_STATE: ["stateAction", "stateKind", "pathOutcome", "coverage"],
+    FRAMEWORK_OBJECT: ["objectKind", "beanName", "className", "scopeName", "siteKey"]
   };
   const detailKeyNames = {
     applicationVersion: "버전",
@@ -238,7 +246,13 @@
     securityKind: "보안 종류",
     usage: "사용",
     stateAction: "상태 동작",
-    stateKind: "상태 유형"
+    stateKind: "상태 유형",
+    objectKind: "구성 요소 유형",
+    beanName: "Bean 이름",
+    className: "클래스",
+    scopeName: "범위",
+    siteKey: "선언 위치",
+    relationKind: "관계 유형"
   };
 
   function stringValue(value, fallback) {
