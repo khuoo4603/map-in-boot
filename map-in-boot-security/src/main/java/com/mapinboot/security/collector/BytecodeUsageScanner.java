@@ -162,6 +162,9 @@ final class BytecodeUsageScanner {
                 stack.push(StackValue.unknown());
             } else if (opcode == Opcodes.CHECKCAST) {
                 // CHECKCAST는 Operand Stack 값의 출처 보존
+            } else if (opcode == Opcodes.INSTANCEOF) {
+                pop(1);
+                stack.push(StackValue.unknown());
             }
         }
 
@@ -179,8 +182,8 @@ final class BytecodeUsageScanner {
                 case Opcodes.SWAP -> swap();
                 case Opcodes.ARETURN, Opcodes.IRETURN, Opcodes.FRETURN, Opcodes.ATHROW -> pop(1);
                 case Opcodes.LRETURN, Opcodes.DRETURN -> pop(2);
-                default -> {
-                }
+                // 지원하지 않는 연산 뒤에는 Operand Stack 근거를 재사용하지 않음
+                default -> stack.clear();
             }
         }
 
