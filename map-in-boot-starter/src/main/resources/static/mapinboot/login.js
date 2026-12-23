@@ -10,7 +10,7 @@
   let submitting = false;
 
   async function readAuthStatus() {
-    const response = await fetch("/mapinboot/api/auth/status", {
+    const response = await fetch("api/auth/status", {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
       cache: "no-store"
@@ -18,11 +18,11 @@
     if (!response.ok) throw new Error("status");
     const status = await response.json();
     if (status.mode !== "PASSWORD") {
-      window.location.replace("/mapinboot/");
+      window.location.replace("./");
       return null;
     }
     if (status.authenticated) {
-      window.location.replace("/mapinboot/");
+      window.location.replace("./");
       return null;
     }
     csrfToken = status.csrfToken;
@@ -42,14 +42,14 @@
     message.textContent = "확인 중입니다.";
     try {
       if (!csrfToken) await readAuthStatus();
-      const response = await fetch("/mapinboot/api/auth/login", {
+      const response = await fetch("api/auth/login", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "X-MapInBoot-CSRF": csrfToken || "" },
         body: JSON.stringify({ password: password.value })
       });
       if (response.status === 200) {
-        window.location.replace("/mapinboot/");
+        window.location.replace("./");
         return;
       }
       const messages = {

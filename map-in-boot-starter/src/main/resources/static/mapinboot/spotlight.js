@@ -137,6 +137,7 @@
       close({ restoreFocus: false });
       return false;
     }
+    // 대상이 사라지면 해당 단계 정리 후 다음 유효 단계로 이동
     const viewport = viewportSize();
     const target = resolveTarget(activeSession.currentEntry.step);
     const bounds = targetBounds(target, viewport);
@@ -230,6 +231,7 @@
   }
 
   function enterAt(activeSession, startPosition, direction) {
+    // 단계 준비 Hook 이후 DOM 대상을 다시 찾아 유효성 확인
     let position = startPosition;
     while (position >= 0 && position < activeSession.entries.length) {
       const entry = activeSession.entries[position];
@@ -326,6 +328,7 @@
   }
 
   function listen(activeSession) {
+    // 화면 크기·스크롤·대상 DOM 변경에 맞춰 강조 Frame과 안내 위치 동기화
     activeSession.onResize = () => layout(activeSession);
     activeSession.onScroll = () => layout(activeSession);
     activeSession.onKeydown = onKeydown;
@@ -434,6 +437,7 @@
     if (!drawerClosed) return false;
     if (typeof activeContext.beforeStart === "function" && activeContext.beforeStart() === false) return false;
 
+    // 현재 화면에서 실제로 유효한 대상만 세션 단계로 유지
     const entries = steps.filter((step) => step && typeof step === "object").map((step) => ({ step, target: null, prepared: false }));
     const validEntries = entries.filter((entry) => {
       const target = resolveTarget(entry.step);
@@ -482,6 +486,7 @@
   function close(options) {
     if (!session) return false;
     const activeSession = session;
+    // 단계 Hook·전역 Listener·Help 버튼 상태를 복원하고 시작 요소로 포커스 반환
     session = null;
     runStepCleanup(activeSession);
     unlisten(activeSession);

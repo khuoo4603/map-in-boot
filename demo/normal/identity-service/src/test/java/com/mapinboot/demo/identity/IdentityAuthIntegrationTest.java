@@ -9,12 +9,9 @@ import com.mapinboot.core.collection.CollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.status.AnalysisStatus;
-import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.type.EdgeType;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.finding.Finding;
-import com.mapinboot.core.graph.GraphBuilder;
-import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.security.analyzer.AuthorizationAnalysisAdapter;
 import com.mapinboot.security.analyzer.EndpointChainMatchingAnalysisAdapter;
 import com.mapinboot.security.analyzer.FilterRegistrationAnalysisAdapter;
@@ -37,7 +34,6 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.Base64;
 import java.util.List;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -514,6 +510,9 @@ class IdentityAuthIntegrationTest {
         Cookie adminSession = login.getResponse().getCookie("MIB_IDENTITY_SESSION");
 
         mockMvc.perform(get("/mapinboot/test").cookie(adminSession))
+                .andExpect(status().isFound())
+                .andExpect(header().string(HttpHeaders.LOCATION, "/mapinboot/test/"));
+        mockMvc.perform(get("/mapinboot/test/").cookie(adminSession))
                 .andExpect(status().isOk());
         mockMvc.perform(get("/mapinboot-login").cookie(adminSession))
                 .andExpect(status().isNotFound());

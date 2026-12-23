@@ -1,5 +1,6 @@
 package com.mapinboot.starter.web.auth;
 
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.autoconfigure.WebAuthMode;
 import jakarta.servlet.http.HttpServletRequest;
@@ -11,7 +12,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.JacksonException;
@@ -19,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 // SDK 인증 상태와 PASSWORD 로그인·로그아웃 API
 @RestController
-@RequestMapping("/mapinboot/api/auth")
+@RequestMapping(MapInBootWebPaths.AUTH_API)
 public final class LoginController {
     private static final int MAX_LOGIN_BODY_BYTES = 8192;
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -33,7 +33,7 @@ public final class LoginController {
         this.loginServiceProvider = loginServiceProvider;
     }
 
-    @GetMapping("/status")
+    @GetMapping(MapInBootWebPaths.STATUS_SUFFIX)
     public ResponseEntity<AuthStatus> status(HttpServletRequest request) {
         WebAuthMode mode = properties.getWeb().getAuthMode();
         boolean authenticated = false;
@@ -48,12 +48,13 @@ public final class LoginController {
                 csrfToken = loginService.csrfToken(request);
             }
         }
+        // 인증 여부와 CSRF 토큰 응답의 캐시 저장 방지
         return ResponseEntity.ok()
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(new AuthStatus(mode, authenticated, csrfToken));
     }
 
-    @PostMapping("/login")
+    @PostMapping(MapInBootWebPaths.AUTH_LOGIN_SUFFIX)
     public ResponseEntity<Void> login(
             HttpServletRequest request) throws IOException {
         if (!isPasswordMode()) {
@@ -76,7 +77,7 @@ public final class LoginController {
                 request, loginRequest.password(), request.getHeader(SdkLoginService.CSRF_HEADER))));
     }
 
-    @PostMapping("/logout")
+    @PostMapping(MapInBootWebPaths.AUTH_LOGOUT_SUFFIX)
     public ResponseEntity<Void> logout(HttpServletRequest request) {
         if (!isPasswordMode()) {
             return response(HttpStatus.NOT_FOUND);
@@ -100,6 +101,7 @@ public final class LoginController {
 
     private LoginRequest parseLoginRequest(HttpServletRequest request) throws IOException {
         try {
+            // JSON 파싱 전에 요청 본문 크기를 제한해 초과 입력 거부
             byte[] body = request.getInputStream().readNBytes(MAX_LOGIN_BODY_BYTES + 1);
             if (body.length > MAX_LOGIN_BODY_BYTES) {
                 return null;

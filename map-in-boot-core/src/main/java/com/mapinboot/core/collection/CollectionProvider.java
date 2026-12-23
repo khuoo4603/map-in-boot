@@ -6,6 +6,7 @@ import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
@@ -18,15 +19,30 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
-// Collector 실행 및 수집 결과 집계
-// Collector 의존성 실행 및 수집 결과 격리 집계
+// 의존성 순서에 따라 수집을 실행하고 실패 상태를 Collector 단위로 격리 집계
 public class CollectionProvider {
+    private static final Log log = LogFactory.getLog(CollectionProvider.class);
+    private final boolean detailedDebugEnabled;
 
+    public CollectionProvider() {
+        this(false);
+    }
+
+    public CollectionProvider(boolean detailedDebugEnabled) {
+        this.detailedDebugEnabled = detailedDebugEnabled;
+    }
+
+    // 활성 상태와 선행 완료 여부를 확인하며 Fact·Evidence·진단을 누적
     public CollectionReport execute(CollectionContext context, Collection<CollectorAdapter> adapters) {
         if (context == null || adapters == null) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Collection 실행 입력이 올바르지 않습니다.");
         }
+        // 한 Provider 실행 안에서는 공유하고 다음 실행과는 분리하는 컨텍스트 정체성
+        CollectionContext executionContext = new CollectionContext(
+                context.applicationContext(), context.serviceId(), context.instanceId());
 
         // Adapter ID 중복 검증 및 등록 순서 보존
         Map<String, CollectorAdapter> registered = register(adapters);
@@ -45,6 +61,7 @@ public class CollectionProvider {
                     activeIds.add(entry.getKey());
                 }
             } catch (Exception exception) {
+                logSafeTrace("Collector 활성 상태 확인", exception);
                 fail(entry.getKey(), ErrorCode.ADAPTER_FAILED, "활성 상태 확인 실패", statusByAdapter, diagnostics);
             }
         }
@@ -63,6 +80,7 @@ public class CollectionProvider {
                 try {
                     dependencies = adapter.dependsOn();
                 } catch (Exception exception) {
+                    logSafeTrace("Collector 의존성 확인", exception);
                     dependencies = null;
                 }
                 if (dependencies == null) {
@@ -97,7 +115,7 @@ public class CollectionProvider {
                     fail(adapterId, ErrorCode.INVALID_CONFIG, "선행 Collector 의존성 미충족", statusByAdapter, diagnostics);
                     continue;
                 }
-                collect(context, adapter, adapterId, facts, evidence, statusByAdapter, diagnostics);
+                collect(executionContext, adapter, adapterId, facts, evidence, statusByAdapter, diagnostics);
             }
 
             if (executed) {
@@ -149,13 +167,23 @@ public class CollectionProvider {
                 return;
             }
             // Fact·Evidence ID 충돌에 따른 READY 상태 하향 기준
-            boolean hasConflict = addFacts(adapterId, facts, result.facts(), diagnostics, new LinkedHashSet<>());
+            Set<String> conflictingEvidenceIds = conflictingEvidenceIds(evidence, result.evidence());
+            boolean hasConflict = addFacts(
+                    adapterId, facts, result.facts(), diagnostics, new LinkedHashSet<>(), conflictingEvidenceIds);
             hasConflict |= addEvidence(adapterId, evidence, result.evidence(), diagnostics, new LinkedHashSet<>());
             diagnostics.addAll(result.diagnostics());
             statusByAdapter.put(adapterId, conflictedStatus(result.status(), hasConflict));
         } catch (Exception exception) {
+            logSafeTrace("Collector 실행", exception);
             fail(adapterId, ErrorCode.ADAPTER_FAILED, "Collector 실행 실패", statusByAdapter, diagnostics);
         }
+    }
+
+    private void logSafeTrace(String phase, Exception exception) {
+        if (!detailedDebugEnabled || !log.isDebugEnabled()) {
+            return;
+        }
+        log.debug(SafeStackTraceFormatter.format(phase, exception));
     }
 
     // 실패 Adapter의 UNKNOWN 상태 및 Diagnostic 기록
@@ -181,11 +209,23 @@ public class CollectionProvider {
             List<Fact> target,
             List<Fact> values,
             List<AdapterDiagnostic> diagnostics,
-            Set<String> conflictIds
+            Set<String> conflictIds,
+            Set<String> conflictingEvidenceIds
     ) {
         boolean hasConflict = false;
         for (Fact value : values) {
             if (target.contains(value)) {
+                continue;
+            }
+            List<String> invalidEvidenceIds = value.evidenceIds().stream()
+                    .filter(conflictingEvidenceIds::contains)
+                    .toList();
+            if (!invalidEvidenceIds.isEmpty()) {
+                hasConflict = true;
+                diagnostics.add(new AdapterDiagnostic(
+                        adapterId, ErrorCode.INVALID_STATE,
+                        "Adapter [" + adapterId + "] Fact [" + value.id()
+                                + "] 제외: 충돌 Evidence 참조 " + invalidEvidenceIds));
                 continue;
             }
             if (target.stream().anyMatch(existing -> existing.id().equals(value.id()))) {
@@ -200,6 +240,23 @@ public class CollectionProvider {
             target.add(value);
         }
         return hasConflict;
+    }
+
+    // 기존 또는 동일 결과 내에서 서로 다른 내용으로 중복된 Evidence ID 추출
+    private Set<String> conflictingEvidenceIds(List<Evidence> target, List<Evidence> values) {
+        Map<String, Evidence> knownById = new LinkedHashMap<>();
+        for (Evidence value : target) {
+            knownById.putIfAbsent(value.id(), value);
+        }
+
+        Set<String> conflictingIds = new LinkedHashSet<>();
+        for (Evidence value : values) {
+            Evidence existing = knownById.putIfAbsent(value.id(), value);
+            if (existing != null && !existing.equals(value)) {
+                conflictingIds.add(value.id());
+            }
+        }
+        return conflictingIds;
     }
 
     // 동일 Evidence 제외 및 상이한 동일 ID 충돌 격리

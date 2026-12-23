@@ -13,6 +13,8 @@ import com.mapinboot.core.graph.model.GraphNode;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.web.api.StatusController;
+import com.mapinboot.starter.web.MapInBootWebPaths;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,15 +24,17 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import java.net.URI;
 
 // 개발 전용 SDK 진단 화면 진입점
 @RestController
 @Profile("develop")
-@RequestMapping("/mapinboot")
+@RequestMapping(MapInBootWebPaths.BASE)
 public final class DevelopmentDiagnosticController {
     private static final String RESOURCE_PATH = "META-INF/mapinboot/development-diagnostic/";
     private static final MediaType TEXT_CSS = MediaType.parseMediaType("text/css;charset=UTF-8");
@@ -42,25 +46,32 @@ public final class DevelopmentDiagnosticController {
         this.bootstrap = bootstrap;
     }
 
-    @GetMapping(value = "/test", produces = MediaType.TEXT_HTML_VALUE)
-    public ResponseEntity<Resource> test() {
+    @GetMapping(value = {MapInBootWebPaths.TEST_SUFFIX, MapInBootWebPaths.TEST_SUFFIX + "/"}, produces = MediaType.TEXT_HTML_VALUE)
+    public ResponseEntity<Resource> test(HttpServletRequest request) {
+        String contextPath = request.getContextPath();
+        String applicationPath = request.getRequestURI().substring(contextPath.length());
+        if (MapInBootWebPaths.TEST.equals(applicationPath)) {
+            String query = request.getQueryString();
+            String location = contextPath + MapInBootWebPaths.TEST + "/" + (query == null ? "" : "?" + query);
+            return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(location)).build();
+        }
         return resource("development-diagnostic.html", MediaType.TEXT_HTML);
     }
 
-    @GetMapping(value = "/test/assets/development-diagnostic.css", produces = "text/css")
+    @GetMapping(value = MapInBootWebPaths.TEST_STYLE_SUFFIX, produces = "text/css")
     public ResponseEntity<Resource> stylesheet() {
         return resource("development-diagnostic.css", TEXT_CSS);
     }
 
-    @GetMapping(value = "/test/assets/development-diagnostic.js", produces = "text/javascript")
+    @GetMapping(value = MapInBootWebPaths.TEST_SCRIPT_SUFFIX, produces = "text/javascript")
     public ResponseEntity<Resource> script() {
         return resource("development-diagnostic.js", TEXT_JAVASCRIPT);
     }
 
     // 현재 수집·분석 결과의 읽기 전용 조회
-    @GetMapping(value = "/test/api/report", produces = MediaType.APPLICATION_JSON_VALUE)
+    @GetMapping(value = MapInBootWebPaths.TEST_REPORT_SUFFIX, produces = MediaType.APPLICATION_JSON_VALUE)
     public DevelopmentDiagnosticReport report() {
-        return DevelopmentDiagnosticReport.from(bootstrap);
+        return DevelopmentDiagnosticReport.from(bootstrap.statusView());
     }
 
     private ResponseEntity<Resource> resource(String name, MediaType contentType) {
@@ -88,15 +99,15 @@ public final class DevelopmentDiagnosticController {
             boolean persistedSnapshotPresent,
             PersistedSnapshotResponse persistedSnapshot
     ) {
-        static DevelopmentDiagnosticReport from(MapInBootBootstrap bootstrap) {
-            CollectionReport collection = bootstrap.collectionReport();
-            AnalysisReport analysis = bootstrap.analysisReport();
-            Snapshot current = bootstrap.snapshot();
-            Snapshot persisted = bootstrap.persistedSnapshot();
+        static DevelopmentDiagnosticReport from(MapInBootBootstrap.StatusView state) {
+            CollectionReport collection = state.collectionReport();
+            AnalysisReport analysis = state.analysisReport();
+            Snapshot current = state.snapshot();
+            Snapshot persisted = state.persistedSnapshot();
             List<Evidence> evidence = current == null ? evidence(collection, analysis) : current.evidence();
             return new DevelopmentDiagnosticReport(
-                    bootstrap.executionPhase(),
-                    bootstrap.failureCode(),
+                    state.executionPhase(),
+                    state.failureCode(),
                     collection != null,
                     collection == null ? Map.of() : collection.statusByAdapter(),
                     collection == null ? List.of() : collection.facts(),
@@ -105,7 +116,7 @@ public final class DevelopmentDiagnosticController {
                     analysis == null ? List.of() : analysis.relations(),
                     evidence,
                     current == null ? Map.of() : current.evidenceDisplayCodes(),
-                    diagnostics(collection, analysis, bootstrap.findingDiagnostics()),
+                    diagnostics(collection, analysis, state.findingDiagnostics(), state.snapshotDiagnostics()),
                     current != null,
                     current == null ? null : CurrentSnapshotResponse.from(current),
                     persisted != null,
@@ -134,7 +145,8 @@ public final class DevelopmentDiagnosticController {
         private static List<StatusController.DiagnosticResponse> diagnostics(
                 CollectionReport collection,
                 AnalysisReport analysis,
-                List<AdapterDiagnostic> findingDiagnostics
+                List<AdapterDiagnostic> findingDiagnostics,
+                List<AdapterDiagnostic> snapshotDiagnostics
         ) {
             List<AdapterDiagnostic> diagnostics = new ArrayList<>();
             if (collection != null) {
@@ -144,6 +156,7 @@ public final class DevelopmentDiagnosticController {
                 diagnostics.addAll(analysis.diagnostics());
             }
             diagnostics.addAll(findingDiagnostics);
+            diagnostics.addAll(snapshotDiagnostics);
             return StatusController.StatusResponse.toDiagnostics(diagnostics);
         }
     }

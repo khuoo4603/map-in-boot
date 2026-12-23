@@ -71,7 +71,7 @@ public class MapInBootProperties implements InitializingBean {
     }
 
     public static class Web {
-        private boolean enabled = false;
+        private boolean enabled = true;
         private boolean anonymousPreview = false;
         private String requiredRole = "MAP_IN_BOOT_ADMIN";
         private WebAuthMode authMode;

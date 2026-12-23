@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -21,36 +23,31 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 // Session 및 인증 상태 API 호출 패턴의 Fact·Evidence 수집
 public class SessionUsageCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "SESSION_USAGE";
-    private static final String HTTP_SESSION = "jakarta/servlet/http/HttpSession";
-    private static final String HTTP_SERVLET_REQUEST = "jakarta/servlet/http/HttpServletRequest";
-    private static final String AUTHENTICATION = "org/springframework/security/core/Authentication";
     private static final String GET_ATTRIBUTE_DESCRIPTOR = "(Ljava/lang/String;)Ljava/lang/Object;";
     private static final String SET_ATTRIBUTE_DESCRIPTOR = "(Ljava/lang/String;Ljava/lang/Object;)V";
-    private static final String REMOVE_ATTRIBUTE_DESCRIPTOR = "(Ljava/lang/String;)V";
-    private static final String GET_SESSION_DESCRIPTOR = "()Ljakarta/servlet/http/HttpSession;";
-    private static final String GET_SESSION_IF_EXISTS_DESCRIPTOR = "(Z)Ljakarta/servlet/http/HttpSession;";
+    private static final String GET_SESSION_DESCRIPTOR = "()L" + SecurityConstants.BytecodeType.HTTP_SESSION + ";";
+    private static final String GET_SESSION_IF_EXISTS_DESCRIPTOR =
+            "(Z)L" + SecurityConstants.BytecodeType.HTTP_SESSION + ";";
     private static final String INVALIDATE_DESCRIPTOR = "()V";
-    private static final String IS_AUTHENTICATED_DESCRIPTOR = "()Z";
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public SessionUsageCollectorAdapter() {
-        super("security-session-usage", "Session 및 인증 상태 API 호출 패턴 수집", Set.of(TYPE));
+        super(SecurityConstants.AdapterId.SECURITY_SESSION_USAGE, "Session 및 인증 상태 API 호출 패턴 수집", Set.of(MapInBootConstants.FactType.SESSION_USAGE));
     }
 
     // ApplicationContext Bean 타입 기반 Session·인증 상태 Bytecode 수집
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         if (!(context.applicationContext() instanceof ConfigurableApplicationContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectionResult.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "Session 사용");
+                context.applicationContext(), context, id(), "Session 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         boolean partial = discovery.partial();
         List<Usage> usages = new ArrayList<>();
@@ -59,7 +56,8 @@ public class SessionUsageCollectorAdapter extends AbstractCollectorAdapter {
                 continue;
             }
             try {
-                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(targetClass);
+                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(
+                        targetClass, context.applicationContext(), context);
                 if (result.diagnostic() != null) {
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
@@ -97,21 +95,21 @@ public class SessionUsageCollectorAdapter extends AbstractCollectorAdapter {
             String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA,
                     "evidence|" + subjectKey);
             TreeMap<String, String> attributes = new TreeMap<>();
-            attributes.put("apiDescriptor", usage.apiDescriptor());
-            attributes.put("apiName", usage.apiName());
-            attributes.put("apiOwner", usage.apiOwner().replace('/', '.'));
-            attributes.put("apiType", usage.apiType());
-            attributes.put("codeLocation", usage.codeLocation());
-            attributes.put("operation", usage.operation());
-            attributes.put("occurrence", Integer.toString(usage.occurrence()));
-            attributes.put("observationKind", usage.observationKind());
-            attributes.put("sourceKind", usage.sourceKind());
+            attributes.put(MapInBootConstants.FactAttribute.API_DESCRIPTOR, usage.apiDescriptor());
+            attributes.put(MapInBootConstants.FactAttribute.API_NAME, usage.apiName());
+            attributes.put(MapInBootConstants.FactAttribute.API_OWNER, usage.apiOwner().replace('/', '.'));
+            attributes.put(MapInBootConstants.FactAttribute.API_TYPE, usage.apiType());
+            attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, usage.codeLocation());
+            attributes.put(MapInBootConstants.FactAttribute.OPERATION, usage.operation());
+            attributes.put(MapInBootConstants.FactAttribute.OCCURRENCE, Integer.toString(usage.occurrence()));
+            attributes.put(MapInBootConstants.FactAttribute.OBSERVATION_KIND, usage.observationKind());
+            attributes.put(MapInBootConstants.FactAttribute.SOURCE_KIND, usage.sourceKind());
             if (usage.attributeName() != null) {
                 attributes.put("attributeName", usage.attributeName());
             }
             facts.add(new Fact(
                     idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA, "fact|" + subjectKey),
-                    TYPE,
+                    MapInBootConstants.FactType.SESSION_USAGE,
                     subjectKey,
                     attributes,
                     List.of(evidenceId)));
@@ -124,37 +122,34 @@ public class SessionUsageCollectorAdapter extends AbstractCollectorAdapter {
     }
 
     private UsagePattern usagePattern(String owner, String name, String descriptor) {
-        if (HTTP_SESSION.equals(owner)) {
+        if (SecurityConstants.BytecodeType.HTTP_SESSION.equals(owner)) {
             if ("getAttribute".equals(name) && GET_ATTRIBUTE_DESCRIPTOR.equals(descriptor)) {
                 return new UsagePattern("READ", "HTTP_SESSION", "SESSION_ATTRIBUTE", "HTTP_SESSION");
             }
             if ("setAttribute".equals(name) && SET_ATTRIBUTE_DESCRIPTOR.equals(descriptor)) {
                 return new UsagePattern("WRITE", "HTTP_SESSION", "SESSION_ATTRIBUTE", "HTTP_SESSION");
             }
-            if ("removeAttribute".equals(name) && REMOVE_ATTRIBUTE_DESCRIPTOR.equals(descriptor)) {
+            if ("removeAttribute".equals(name)
+                    && SecurityConstants.BytecodeDescriptor.STRING_ARGUMENT_VOID.equals(descriptor)) {
                 return new UsagePattern("REMOVE", "HTTP_SESSION", "SESSION_ATTRIBUTE", "HTTP_SESSION");
             }
             if ("invalidate".equals(name) && INVALIDATE_DESCRIPTOR.equals(descriptor)) {
                 return new UsagePattern("INVALIDATE", "HTTP_SESSION", "SESSION_INVALIDATION", "HTTP_SESSION");
             }
         }
-        if (HTTP_SERVLET_REQUEST.equals(owner) && "getSession".equals(name)
+        if (SecurityConstants.BytecodeType.HTTP_SERVLET_REQUEST.equals(owner) && "getSession".equals(name)
                 && (GET_SESSION_DESCRIPTOR.equals(descriptor)
                 || GET_SESSION_IF_EXISTS_DESCRIPTOR.equals(descriptor))) {
             return new UsagePattern("ACQUIRE", "HTTP_SESSION", "SESSION_ACQUISITION", "HTTP_SERVLET_REQUEST");
         }
-        if (AUTHENTICATION.equals(owner) && "isAuthenticated".equals(name)
-                && IS_AUTHENTICATED_DESCRIPTOR.equals(descriptor)) {
+        if (SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && "isAuthenticated".equals(name)
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_BOOLEAN.equals(descriptor)) {
             return new UsagePattern("AUTH_STATUS", "AUTHENTICATION", "AUTHENTICATION_STATUS",
                     "SPRING_AUTHENTICATION");
         }
         return null;
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

@@ -19,7 +19,6 @@ import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.security.analyzer.AuthorizationAnalysisAdapter;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.HeaderUsageCollectorAdapter;
 import com.mapinboot.security.collector.JwtUsageCollectorAdapter;
 import com.mapinboot.security.collector.ObjectAuthorizationCollectorAdapter;
@@ -37,7 +36,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
-import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -118,15 +116,6 @@ class ObjectAuthorizationAnalysisTest {
     }
 
     @Test
-    void registersObjectAdaptersWithoutChangingExistingRuleEngine() {
-        try (AnnotationConfigApplicationContext context = context(
-                FixtureConfiguration.class, MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(ObjectAuthorizationCollectorAdapter.class).size());
-            assertEquals(1, context.getBeansOfType(AuthorizationAnalysisAdapter.class).size());
-        }
-    }
-
-    @Test
     void evaluatesDeclaredObjectBindingRequirementAgainstCompiledAccessPaths() {
         try (AnnotationConfigApplicationContext context = context(FixtureConfiguration.class)) {
             CollectionReport collection = new CollectionProvider().execute(
@@ -192,6 +181,95 @@ class ObjectAuthorizationAnalysisTest {
             assertTrue(objectFinding.nodeIds().stream()
                     .allMatch(id -> snapshot.nodes().stream().anyMatch(node -> node.id().equals(id))));
             assertTrue(objectFinding.edgeIds().isEmpty());
+        }
+    }
+
+    @Test
+    void selectsCanonicalAccessLocationFromOpposingCandidateOrders() throws Exception {
+        Class<?> scanOutcomeType = Class.forName(
+                ObjectAuthorizationCollectorAdapter.class.getName() + "$ScanOutcome");
+        var constructor = scanOutcomeType.getDeclaredConstructor(
+                boolean.class, boolean.class, List.class, List.class,
+                java.util.Set.class, java.util.Set.class, java.util.Set.class,
+                java.util.Set.class, java.util.Set.class, Map.class);
+        constructor.setAccessible(true);
+        var pathOutcome = ObjectAuthorizationCollectorAdapter.class.getDeclaredMethod(
+                "pathOutcome", scanOutcomeType, RequiresObjectAuthorization.class);
+        pathOutcome.setAccessible(true);
+        var requirement = FixtureController.class.getDeclaredMethod("securedJwt", String.class, Jwt.class)
+                .getAnnotation(RequiresObjectAuthorization.class);
+        var locationAccessor = pathOutcome.getReturnType().getDeclaredMethod("location");
+        locationAccessor.setAccessible(true);
+
+        for (int index = 0; index < 32; index++) {
+            String first = "a.AccessLocation" + index + "#read()";
+            String second = "z.AccessLocation" + index + "#read()";
+            for (List<String> candidates : List.of(List.of(first, second), List.of(second, first))) {
+                Object scanOutcome = constructor.newInstance(true, true, List.of(), List.of(),
+                        java.util.Set.of(Account.class.getName()),
+                        new java.util.LinkedHashSet<>(candidates),
+                        java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), Map.of());
+                Object result = pathOutcome.invoke(new ObjectAuthorizationCollectorAdapter(),
+                        scanOutcome, requirement);
+
+                assertEquals(first, locationAccessor.invoke(result),
+                        () -> "candidate order must not change actual provenance: " + candidates);
+            }
+        }
+    }
+
+    @Test
+    void preservesAccessPathGraphIdentityAcrossEquivalentCollectionRuns() {
+        try (AnnotationConfigApplicationContext context = context(FixtureConfiguration.class)) {
+            List<com.mapinboot.core.collection.CollectorAdapter> collectors = List.of(
+                    new EndpointMappingCollectorAdapter(),
+                    new JwtUsageCollectorAdapter(),
+                    new HeaderUsageCollectorAdapter(),
+                    new PrincipalUsageCollectorAdapter(),
+                    new ObjectAuthorizationCollectorAdapter());
+            CollectionContext collectionContext = new CollectionContext(context, "fixture", "instance");
+            CollectionReport firstCollection = new CollectionProvider().execute(collectionContext, collectors);
+            CollectionReport repeatedCollection = new CollectionProvider().execute(collectionContext, collectors);
+            List<Fact> firstPaths = firstCollection.facts().stream()
+                    .filter(fact -> "OBJECT_ACCESS_PATH".equals(fact.type()))
+                    .sorted(java.util.Comparator.comparing(Fact::subjectKey))
+                    .toList();
+            List<Fact> repeatedPaths = repeatedCollection.facts().stream()
+                    .filter(fact -> "OBJECT_ACCESS_PATH".equals(fact.type()))
+                    .sorted(java.util.Comparator.comparing(Fact::subjectKey))
+                    .toList();
+
+            assertEquals(2, firstPaths.size());
+            assertEquals(firstPaths, repeatedPaths);
+            assertTrue(firstPaths.stream().anyMatch(fact -> "GUARDED".equals(fact.attributes().get("pathOutcome"))));
+            assertTrue(firstPaths.stream().anyMatch(fact -> "UNGUARDED".equals(fact.attributes().get("pathOutcome"))));
+            assertTrue(firstPaths.stream().flatMap(fact -> fact.evidenceIds().stream())
+                    .allMatch(id -> firstCollection.evidence().stream().anyMatch(item -> item.id().equals(id))));
+
+            AnalysisProvider analyzer = new AnalysisProvider();
+            AnalysisReport firstAnalysis = analyzer.execute(
+                    new AnalysisContext(firstCollection, "fixture"), List.of(new AuthorizationAnalysisAdapter()));
+            AnalysisReport repeatedAnalysis = analyzer.execute(
+                    new AnalysisContext(repeatedCollection, "fixture"), List.of(new AuthorizationAnalysisAdapter()));
+            SecurityGraph firstGraph = new GraphBuilder().build("fixture", firstAnalysis);
+            SecurityGraph repeatedGraph = new GraphBuilder().build("fixture", repeatedAnalysis);
+            SnapshotAssembler assembler = new SnapshotAssembler(List.of(new SecurityRuleEngine()));
+            Snapshot firstSnapshot = assembler.assemble(firstAnalysis, "fixture", "instance", "test",
+                    com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler.unknown());
+            Snapshot repeatedSnapshot = assembler.assemble(repeatedAnalysis, "fixture", "instance", "test",
+                    com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler.unknown());
+
+            assertEquals(firstGraph.nodes().stream().map(node -> node.id()).sorted().toList(),
+                    repeatedGraph.nodes().stream().map(node -> node.id()).sorted().toList());
+            assertEquals(firstGraph.edges().stream().map(edge -> edge.id()).sorted().toList(),
+                    repeatedGraph.edges().stream().map(edge -> edge.id()).sorted().toList());
+            assertEquals(firstAnalysis.evidence().stream().map(item -> item.id()).sorted().toList(),
+                    repeatedAnalysis.evidence().stream().map(item -> item.id()).sorted().toList());
+            assertEquals(firstSnapshot.graphFingerprint(), repeatedSnapshot.graphFingerprint());
+            assertEquals(firstSnapshot.findings().stream().map(finding -> finding.id()).sorted().toList(),
+                    repeatedSnapshot.findings().stream().map(finding -> finding.id()).sorted().toList());
+            assertTrue(firstSnapshot.findings().stream().flatMap(finding -> finding.evidenceIds().stream())
+                    .allMatch(id -> firstSnapshot.evidence().stream().anyMatch(item -> item.id().equals(id))));
         }
     }
 

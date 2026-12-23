@@ -5,16 +5,13 @@ import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.graph.model.GraphEdge;
 import com.mapinboot.core.graph.model.GraphNode;
 import com.mapinboot.core.graph.model.SecurityGraph;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+// 표시 정보와 수집 시각을 제외한 Graph 구조 변경 식별
 public class GraphFingerprintGenerator {
 
     // UI 표현을 제외한 보안 구조 지문 생성
@@ -42,7 +39,7 @@ public class GraphFingerprintGenerator {
                     parts.add(edge.type().name());
                     appendAttributes(parts, edge.attributes());
                 });
-        return hash(parts);
+        return GraphHash.sha256(parts);
     }
 
     private void validate(SecurityGraph graph) {
@@ -81,24 +78,7 @@ public class GraphFingerprintGenerator {
                 && !lowerKey.equals("collectedat") && !lowerKey.equals("capturedat") && !lowerKey.equals("timestamp");
     }
 
-    private String hash(List<String> parts) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(serialize(parts).getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new MapInBootException(ErrorCode.HASH_FAILED, "SHA-256 계산 실패", exception);
-        }
-    }
-
     // 길이 구분 기반 Graph 직렬화
-    private String serialize(List<String> parts) {
-        StringBuilder value = new StringBuilder();
-        for (String part : parts) {
-            value.append(part.length()).append(':').append(part);
-        }
-        return value.toString();
-    }
-
     private void invalidGraph(String message) {
         throw new MapInBootException(ErrorCode.INVALID_GRAPH, message);
     }

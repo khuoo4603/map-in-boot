@@ -23,6 +23,7 @@ import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.GraphNode;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.security.analyzer.EndpointChainMatchingAnalysisAdapter;
+import com.mapinboot.security.analyzer.MethodSecurityAnalysisAdapter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -120,6 +121,65 @@ class SecurityRuleEngineTest {
         assertEquals("CHAIN_ORDER", findings.get(0).ruleId());
         assertEquals(Confidence.LIKELY, findings.get(0).confidence());
         assertTrue(findings.get(0).evidenceIds().contains("policy-evidence-protected-policy"));
+    }
+
+    @Test
+    void createsLikelyChainOrderForFullyAuthenticatedLaterPolicy() {
+        Fact endpoint = endpoint("reports", "/api/reports/summary");
+        Fact broad = chain("broad", 1, "/api/reports/**");
+        Fact protectedChain = chain("protected", 2, "/api/reports/summary");
+
+        List<Finding> findings = evaluate(List.of(
+                endpoint,
+                broad,
+                policy("broad-policy", broad, "PERMIT_ALL", "/api/reports/**", null),
+                protectedChain,
+                policy("protected-policy", protectedChain, "FULLY_AUTHENTICATED", "/api/reports/summary", null)),
+                readyStatuses());
+
+        assertEquals(1, findings.size());
+        assertEquals("CHAIN_ORDER", findings.get(0).ruleId());
+        assertEquals(Confidence.LIKELY, findings.get(0).confidence());
+        assertTrue(findings.get(0).evidenceIds().contains("policy-evidence-protected-policy"));
+    }
+
+    @Test
+    void doesNotReportAnIntendedNarrowPublicChainBeforeBroadAuthentication() {
+        Fact endpoint = endpoint("status", "/api/public/status");
+        Fact publicException = chain("public-exception", 1, "/api/public/**");
+        Fact authenticatedFallback = chain("authenticated-fallback", 2, "/**");
+
+        List<Finding> findings = evaluate(List.of(
+                endpoint,
+                publicException,
+                policy("public-policy", publicException, "PERMIT_ALL", "/api/public/**", null),
+                authenticatedFallback,
+                policy("fallback-policy", authenticatedFallback, "AUTHENTICATED", "/**", null)),
+                readyStatuses());
+
+        assertTrue(findings.stream().noneMatch(finding -> "CHAIN_ORDER".equals(finding.ruleId())));
+    }
+
+    @Test
+    void keepsChainOrderForUniversalPublicChainBeforeAnyRequestFallback() {
+        Fact endpoint = endpoint("reports", "/api/reports/summary");
+        Fact publicChain = chain("public", 1, "/**");
+        Fact fallback = fact("chain", "fallback", "SECURITY_CHAIN", "chain|fallback", Map.of(
+                "chainKey", "proxy|fallback",
+                "chainOrder", "2",
+                "matcherType", "ANY",
+                "matcherCondition", "ANY",
+                "proxyBeanName", "proxy"));
+
+        List<Finding> findings = evaluate(List.of(
+                endpoint,
+                publicChain,
+                policy("public-policy", publicChain, "PERMIT_ALL", "/**", null),
+                fallback,
+                policy("fallback-policy", fallback, "FULLY_AUTHENTICATED", "ANY", null, "ANY", 1)),
+                readyStatuses());
+
+        assertEquals(1, findings.stream().filter(finding -> "CHAIN_ORDER".equals(finding.ruleId())).count());
     }
 
     @Test
@@ -226,6 +286,20 @@ class SecurityRuleEngineTest {
                 protectedChain,
                 policy("protected-policy", protectedChain, "COMPOSITE_AUTHORITY", "/api/reports/summary", "ROLE_A,ROLE_B")),
                 readyStatuses()).isEmpty());
+        assertTrue(evaluate(List.of(
+                endpoint,
+                broad,
+                policy("broad-policy", broad, "PERMIT_ALL", "/api/reports/**", null),
+                protectedChain,
+                policy("protected-policy", protectedChain, "PERMIT_ALL", "/api/reports/summary", null)),
+                readyStatuses()).stream().noneMatch(finding -> "CHAIN_ORDER".equals(finding.ruleId())));
+        assertTrue(evaluate(List.of(
+                endpoint,
+                broad,
+                policy("broad-policy", broad, "AUTHORITY_REQUIRED", "/api/reports/**", "ROLE_ADMIN"),
+                protectedChain,
+                policy("protected-policy", protectedChain, "AUTHORITY_REQUIRED", "/api/reports/summary", "ROLE_STAFF")),
+                readyStatuses()).stream().noneMatch(finding -> "CHAIN_ORDER".equals(finding.ruleId())));
         assertTrue(evaluate(List.of(
                 endpoint,
                 broad,
@@ -414,6 +488,143 @@ class SecurityRuleEngineTest {
         assertTrue(finding.evidenceIds().contains("endpoint-evidence-customer-contact"));
         assertTrue(finding.evidenceIds().contains("policy-evidence-contact-staff"));
         assertTrue(finding.description().contains("검토"));
+    }
+
+    @Test
+    void recognizesFullyAuthenticatedSiblingAsProtectedPublicEndpointContext() {
+        Fact search = fact("endpoint", "customer-search", "ENDPOINT_MAPPING", "endpoint|customer-search",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/search",
+                        "handler", "CustomersController#search", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact contact = fact("endpoint", "customer-contact", "ENDPOINT_MAPPING", "endpoint|customer-contact",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/{customerId}/contact",
+                        "handler", "CustomersController#contact", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact chain = chain("customers", 1, "/api/**");
+        Fact publicPolicy = policy("search-public", chain, "PERMIT_ALL",
+                "GET /api/staff/customers/search", null, "METHOD_PATH", 1);
+        Fact protectedPolicy = policy("contact-full-auth", chain, "FULLY_AUTHENTICATED",
+                "GET /api/staff/customers/*/contact", null, "METHOD_PATH", 2);
+        List<Fact> facts = List.of(search, contact, chain, publicPolicy, protectedPolicy);
+        AnalysisReport report = new AnalysisProvider().execute(
+                new AnalysisContext(new CollectionReport(facts, evidenceFor(facts), readyStatuses(), List.of()), "main"),
+                List.of(new EndpointChainMatchingAnalysisAdapter()));
+
+        List<Finding> findings = new SecurityRuleEngine().evaluate(report);
+
+        Finding finding = findings.stream()
+                .filter(item -> "PUBLIC_ENDPOINT".equals(item.ruleId()))
+                .findFirst().orElse(null);
+        assertTrue(finding != null, () -> "findings=" + findings + "; relations=" + report.relations());
+        assertEquals(Confidence.LIKELY, finding.confidence());
+        assertTrue(finding.evidenceIds().contains("policy-evidence-contact-full-auth"));
+    }
+
+    @Test
+    void doesNotReportPublicEndpointWhenConfirmedMethodSecurityProtectsIt() {
+        Fact publicEndpoint = fact("endpoint", "customer-search", "ENDPOINT_MAPPING", "endpoint|customer-search",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/search",
+                        "handler", "CustomersController#search()", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact protectedPeer = fact("endpoint", "customer-detail", "ENDPOINT_MAPPING", "endpoint|customer-detail",
+                Map.of("httpMethod", "GET", "path", "/api/staff/customers/{customerId}/orders",
+                        "handler", "CustomersController#detail()", "handlerMapping", "requestMappingHandlerMapping",
+                        "mvcPathPatternSettings", "DEFAULT"));
+        Fact chain = chain("customers", 1, "/api/**");
+        Fact method = fact("method", "customer-search", "METHOD_AUTHORIZATION", "method|customer-search", Map.of(
+                "handler", "CustomersController#search()",
+                "annotationType", "PRE_AUTHORIZE",
+                "proxyDetected", "true",
+                "methodSecurityInfrastructure", "preAuthorizeAdvisor",
+                "expressionKind", "HAS_AUTHORITY",
+                "requiredAuthority", "ROLE_STAFF"));
+        Fact objectRequirement = objectRequirement("CustomersController#search()",
+                "object-requirement|customer-search", "object-requirement-evidence");
+        Fact objectPath = objectPath(objectRequirement, "CustomersController#search():42",
+                "object-path|customer-search", "object-path-evidence");
+        List<Fact> facts = List.of(
+                publicEndpoint,
+                protectedPeer,
+                chain,
+                policy("search-public", chain, "PERMIT_ALL", "GET /api/staff/customers/search", null,
+                        "METHOD_PATH", 1),
+                policy("detail-staff", chain, "AUTHORITY_REQUIRED", "GET /api/staff/customers/*/orders",
+                        "ROLE_STAFF", "METHOD_PATH", 2),
+                method,
+                objectRequirement,
+                objectPath);
+        CollectionReport collection = new CollectionReport(facts, evidenceFor(facts), Map.of(
+                "starter-endpoint-mapping", AnalysisStatus.READY,
+                "security-chain", AnalysisStatus.READY,
+                "security-method-authorization", AnalysisStatus.READY), List.of());
+        AnalysisReport report = new AnalysisProvider().execute(
+                new AnalysisContext(collection, "main"),
+                List.of(new EndpointChainMatchingAnalysisAdapter(), new MethodSecurityAnalysisAdapter()));
+
+        assertTrue(report.relations().stream().anyMatch(relation ->
+                relation.type() == EdgeType.SECURED_BY
+                        && "CustomersController#search()".equals(relation.sourceKey())
+                        && "method|customer-search".equals(relation.targetKey())
+                        && relation.confidence() == Confidence.CONFIRMED));
+        List<Finding> findings = new SecurityRuleEngine().evaluate(report);
+        assertTrue(findings.stream().noneMatch(finding -> "PUBLIC_ENDPOINT".equals(finding.ruleId())));
+        assertEquals(List.of("OBJECT_BINDING"), findings.stream().map(Finding::ruleId).toList());
+        assertTrue(findings.get(0).evidenceIds().contains("object-path-evidence"));
+    }
+
+    @Test
+    void keepsObjectAuthorizationFindingWhenMethodFactHasIncompleteSecurityMetadata() {
+        Fact endpoint = endpoint("customers", "/api/customers/search");
+        Fact chain = chain("customers", 1, "/api/customers/**");
+        Fact objectAuthorization = objectAuthorization("customers", endpoint);
+        Fact method = fact("method", "customers", "METHOD_AUTHORIZATION", "method|customers", Map.of(
+                "handler", endpoint.attributes().get("handler"),
+                "declarationKind", "PRE_AUTHORIZE",
+                "expressionKind", "HAS_AUTHORITY",
+                "requiredAuthority", "ROLE_STAFF",
+                "proxyDetected", "true",
+                "methodSecurityInfrastructure", "preAuthorizeAdvisor"));
+        Fact methodWithoutExpression = fact("method", "customers-without-expression", "METHOD_AUTHORIZATION",
+                "method|customers-without-expression", Map.of(
+                        "handler", endpoint.attributes().get("handler"),
+                        "declarationKind", "PRE_AUTHORIZE",
+                        "annotationType", "PRE_AUTHORIZE",
+                        "requiredAuthority", "ROLE_STAFF",
+                        "proxyDetected", "true",
+                        "methodSecurityInfrastructure", "preAuthorizeAdvisor"));
+        Relation directMethod = new Relation(
+                "method-direct-missing-annotation",
+                endpoint.attributes().get("handler"),
+                method.subjectKey(),
+                EdgeType.SECURED_BY,
+                Map.of("securityKind", "AUTHORIZATION", "policySource", "METHOD",
+                        "invocationKind", "DIRECT_HANDLER", "proxyApplicability", "CONFIRMED"),
+                Confidence.CONFIRMED,
+                List.of(endpoint.evidenceIds().get(0), method.evidenceIds().get(0)));
+        Relation directMethodWithoutExpression = new Relation(
+                "method-direct-missing-expression",
+                endpoint.attributes().get("handler"),
+                methodWithoutExpression.subjectKey(),
+                EdgeType.SECURED_BY,
+                Map.of("securityKind", "AUTHORIZATION", "policySource", "METHOD",
+                        "invocationKind", "DIRECT_HANDLER", "proxyApplicability", "CONFIRMED"),
+                Confidence.CONFIRMED,
+                List.of(endpoint.evidenceIds().get(0), methodWithoutExpression.evidenceIds().get(0)));
+
+        List<Finding> findings = evaluate(List.of(
+                endpoint,
+                chain,
+                policy("customers-policy", chain, "PERMIT_ALL", "/api/customers/search", null),
+                objectAuthorization,
+                method,
+                methodWithoutExpression), readyStatuses(), List.of(
+                objectAuthorizationRelation(endpoint, objectAuthorization),
+                directMethod,
+                directMethodWithoutExpression));
+
+        assertEquals(1, findings.size());
+        assertEquals("PUBLIC_ENDPOINT", findings.get(0).ruleId());
+        assertTrue(findings.get(0).evidenceIds().contains("object-evidence-customers"));
     }
 
     @Test
@@ -767,7 +978,8 @@ class SecurityRuleEngineTest {
 
         assertTrue(evaluation.findings().stream().anyMatch(finding -> "CHAIN_MISSING".equals(finding.ruleId())));
         assertTrue(evaluation.findings().stream().noneMatch(finding -> "OBJECT_BINDING".equals(finding.ruleId())));
-        assertTrue(evaluation.diagnostics().isEmpty());
+        assertEquals(List.of("finding-coverage:METHOD_MISMATCH"),
+                evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
     }
 
     @Test
@@ -792,6 +1004,79 @@ class SecurityRuleEngineTest {
         assertEquals(1, evaluation.diagnostics().size());
         assertEquals("finding-rule:FIRST_FAILURE", evaluation.diagnostics().get(0).adapterId());
         assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
+    }
+
+    @Test
+    void linksSuccessfulFindingWhenAnotherRuleFails() {
+        String evidenceId = "partial-rule-evidence";
+        Fact requirement = objectRequirement("OrdersController#load(java.lang.String)",
+                "object-requirement|partial", evidenceId);
+        Fact path = objectPath(requirement, "OrdersController#load(java.lang.String):20",
+                "object-path|partial", evidenceId);
+        List<Evidence> evidence = List.of(
+                new Evidence(evidenceId, EvidenceSource.RUNTIME, "test", "shared evidence"));
+        AnalysisReport report = new AnalysisReport(
+                new CollectionReport(List.of(requirement, path), evidence, Map.of(), List.of()),
+                List.of(), evidence, Map.of(), List.of());
+        SecurityGraph graph = new GraphBuilder().build("orders", report);
+        Rule firstFailure = rule("FIRST_FAILURE", 1, facts -> {
+            throw new IllegalStateException("failure details must not be exposed");
+        });
+        Rule objectBinding = rule("OBJECT_BINDING", 2, facts -> facts.<List<Finding>>get("findings")
+                .addAll(new ObjectBindingFindingRule().evaluate(report)));
+        SecurityRuleEngine engine = new SecurityRuleEngine(List.of(firstFailure, objectBinding));
+
+        FindingEvaluation evaluation = engine.evaluateWithDiagnostics(report, graph);
+
+        assertEquals(List.of("finding-rule:FIRST_FAILURE"),
+                evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        Finding finding = evaluation.findings().get(0);
+        assertEquals(List.of(nodeId(graph, requirement.subjectKey()), nodeId(graph, path.subjectKey()))
+                .stream().sorted().toList(), finding.nodeIds());
+        assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
+    }
+
+    @Test
+    void reportsIncompleteRuleCoverageWithoutTreatingSkipsAsFailures() {
+        AnalysisReport partial = new AnalysisReport(
+                new CollectionReport(List.of(), List.of(), Map.of(
+                        "starter-endpoint-mapping", AnalysisStatus.PARTIAL,
+                        "security-chain", AnalysisStatus.UNKNOWN,
+                        "security-method-authorization", AnalysisStatus.PARTIAL,
+                        "security-object-authorization", AnalysisStatus.PARTIAL,
+                        "security-business-state", AnalysisStatus.UNKNOWN), List.of()),
+                List.of(), List.of(), Map.of(
+                        "security-endpoint-chain-matching", AnalysisStatus.PARTIAL,
+                        "security-method-authorization-analysis", AnalysisStatus.PARTIAL), List.of());
+
+        FindingEvaluation evaluation = new SecurityRuleEngine().evaluateWithDiagnostics(partial);
+
+        assertEquals(List.of(
+                        "finding-coverage:CHAIN_MISSING",
+                        "finding-coverage:CHAIN_ORDER",
+                        "finding-coverage:PUBLIC_ENDPOINT",
+                        "finding-coverage:METHOD_MISMATCH",
+                        "finding-coverage:FILTER_ORDER",
+                        "finding-coverage:OBJECT_BINDING",
+                        "finding-coverage:STATE_BYPASS"),
+                evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        assertTrue(evaluation.findings().isEmpty());
+        assertTrue(new SecurityRuleEngine().evaluate(partial).isEmpty());
+
+        AnalysisReport completeEmpty = new AnalysisReport(
+                new CollectionReport(List.of(), List.of(), Map.of(
+                        "starter-endpoint-mapping", AnalysisStatus.READY,
+                        "security-chain", AnalysisStatus.READY,
+                        "security-method-authorization", AnalysisStatus.READY,
+                        "security-object-authorization", AnalysisStatus.READY,
+                        "security-business-state", AnalysisStatus.READY), List.of()),
+                List.of(), List.of(), Map.of(
+                        "security-endpoint-chain-matching", AnalysisStatus.READY,
+                        "security-method-authorization-analysis", AnalysisStatus.READY), List.of());
+        FindingEvaluation emptyEvaluation = new SecurityRuleEngine().evaluateWithDiagnostics(completeEmpty);
+
+        assertTrue(emptyEvaluation.findings().isEmpty());
+        assertTrue(emptyEvaluation.diagnostics().isEmpty());
     }
 
     @Test
@@ -928,23 +1213,27 @@ class SecurityRuleEngineTest {
     }
 
     @Test
-    void diagnosesConflictingFindingIdsInsteadOfKeepingOneContent() {
+    void keepsIndependentFindingWhenConflictingIdsAreRejected() {
         Finding first = new Finding("collision", "TEST_RULE", "첫 번째", "첫 번째", Confidence.CONFIRMED,
                 List.of(), List.of(), List.of(), "첫 번째 근거");
         Finding second = new Finding("collision", "TEST_RULE", "두 번째", "두 번째", Confidence.LIKELY,
                 List.of(), List.of(), List.of(), "두 번째 근거");
+        Finding independent = new Finding("independent", "OTHER_RULE", "독립 결과", "독립 결과",
+                Confidence.CONFIRMED, List.of(), List.of(), List.of(), "독립 근거");
         SecurityRuleEngine engine = new SecurityRuleEngine(List.of(
                 rule("FIRST", 1, facts -> facts.<List<Finding>>get("findings").add(first)),
-                rule("SECOND", 2, facts -> facts.<List<Finding>>get("findings").add(second))));
+                rule("SECOND", 2, facts -> facts.<List<Finding>>get("findings").add(second)),
+                rule("INDEPENDENT", 3, facts -> facts.<List<Finding>>get("findings").add(independent))));
         AnalysisReport report = new AnalysisReport(
                 new CollectionReport(List.of(), List.of(), Map.of(), List.of()),
                 List.of(), List.of(), Map.of(), List.of());
 
         FindingEvaluation evaluation = engine.evaluateWithDiagnostics(report);
 
-        assertTrue(evaluation.findings().isEmpty());
+        assertEquals(List.of(independent), evaluation.findings());
         assertEquals(List.of("finding-engine"),
                 evaluation.diagnostics().stream().map(diagnostic -> diagnostic.adapterId()).toList());
+        assertThrows(FindingEvaluationException.class, () -> engine.evaluate(report));
     }
 
     private Rule rule(String name, int priority, Consumer<Facts> action) {

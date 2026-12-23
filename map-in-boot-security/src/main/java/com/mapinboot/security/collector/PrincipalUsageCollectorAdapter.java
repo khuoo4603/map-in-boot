@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -25,35 +27,26 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 
 // Principal 조회 및 Authority 변환 패턴의 Fact·Evidence 수집
 public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String PRINCIPAL_TYPE = "PRINCIPAL_USAGE";
-    private static final String AUTHORITY_TYPE = "AUTHORITY_MAPPING";
-    private static final String AUTHENTICATION = "org/springframework/security/core/Authentication";
-    private static final String SECURITY_CONTEXT = "org/springframework/security/core/context/SecurityContext";
-    private static final String JWT = "org/springframework/security/oauth2/jwt/Jwt";
-    private static final String SIMPLE_GRANTED_AUTHORITY =
-            "org/springframework/security/core/authority/SimpleGrantedAuthority";
-    private static final String JWT_GRANTED_AUTHORITIES_CONVERTER =
-            "org/springframework/security/oauth2/server/resource/authentication/JwtGrantedAuthoritiesConverter";
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public PrincipalUsageCollectorAdapter() {
         super("security-principal-usage", "Principal 조회 및 Authority 변환 패턴 수집",
-                Set.of(PRINCIPAL_TYPE, AUTHORITY_TYPE));
+                Set.of(MapInBootConstants.FactType.PRINCIPAL_USAGE, MapInBootConstants.FactType.AUTHORITY_MAPPING));
     }
 
     // ApplicationContext Bean 기반 Principal·Authority Bytecode 수집
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         if (!(context.applicationContext() instanceof ConfigurableApplicationContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectionResult.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "Principal 사용");
+                context.applicationContext(), context, id(), "Principal 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         boolean partial = discovery.partial();
         Map<String, Usage> usageByKey = new TreeMap<>();
@@ -63,7 +56,8 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
             }
             try {
                 collectDeclarations(targetClass, usageByKey);
-                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(targetClass);
+                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(
+                        targetClass, context.applicationContext(), context);
                 if (result.diagnostic() != null) {
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
@@ -102,19 +96,19 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
             String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA,
                     "evidence|" + subjectKey);
             TreeMap<String, String> attributes = new TreeMap<>();
-            attributes.put("apiDescriptor", usage.apiDescriptor());
-            attributes.put("apiName", usage.apiName());
-            attributes.put("apiOwner", usage.apiOwner());
-            attributes.put("apiType", usage.apiType());
-            attributes.put("codeLocation", usage.codeLocation());
-            attributes.put("observationKind", usage.observationKind());
-            attributes.put("operation", usage.operation());
-            attributes.put("occurrence", Integer.toString(usage.occurrence()));
-            attributes.put("sourceKind", usage.sourceKind());
-            if (usage.factType().equals(PRINCIPAL_TYPE)) {
-                attributes.put("principalType", usage.principalType());
+            attributes.put(MapInBootConstants.FactAttribute.API_DESCRIPTOR, usage.apiDescriptor());
+            attributes.put(MapInBootConstants.FactAttribute.API_NAME, usage.apiName());
+            attributes.put(MapInBootConstants.FactAttribute.API_OWNER, usage.apiOwner());
+            attributes.put(MapInBootConstants.FactAttribute.API_TYPE, usage.apiType());
+            attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, usage.codeLocation());
+            attributes.put(MapInBootConstants.FactAttribute.OBSERVATION_KIND, usage.observationKind());
+            attributes.put(MapInBootConstants.FactAttribute.OPERATION, usage.operation());
+            attributes.put(MapInBootConstants.FactAttribute.OCCURRENCE, Integer.toString(usage.occurrence()));
+            attributes.put(MapInBootConstants.FactAttribute.SOURCE_KIND, usage.sourceKind());
+            if (usage.factType().equals(MapInBootConstants.FactType.PRINCIPAL_USAGE)) {
+                attributes.put(MapInBootConstants.FactAttribute.PRINCIPAL_TYPE, usage.principalType());
             } else {
-                attributes.put("mappingKind", usage.mappingKind());
+                attributes.put(MapInBootConstants.FactAttribute.MAPPING_KIND, usage.mappingKind());
             }
             facts.add(new Fact(
                     idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA, "fact|" + subjectKey),
@@ -156,55 +150,51 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
         String owner = call.owner();
         String name = call.name();
         String descriptor = call.descriptor();
-        if (AUTHENTICATION.equals(owner) && "getPrincipal".equals(name)
+        if (SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && "getPrincipal".equals(name)
                 && "()Ljava/lang/Object;".equals(descriptor)) {
             return Usage.principal(owner.replace('/', '.'), call.codeLocation(), descriptor, call.occurrence(),
                     "AUTHENTICATION", "PRINCIPAL_LOOKUP", "READ", owner, name,
                     EvidenceSource.CODE_PATTERN, "Authentication Principal 조회: getPrincipal");
         }
-        if (AUTHENTICATION.equals(owner) && "getName".equals(name)
-                && "()Ljava/lang/String;".equals(descriptor)) {
+        if (SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && "getName".equals(name)
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_STRING.equals(descriptor)) {
             return Usage.principal(owner.replace('/', '.'), call.codeLocation(), descriptor, call.occurrence(),
                     "AUTHENTICATION", "PRINCIPAL_NAME", "READ", owner, name,
                     EvidenceSource.CODE_PATTERN, "Authentication Principal 이름 조회: getName");
         }
-        if (AUTHENTICATION.equals(owner) && "getAuthorities".equals(name)
+        if (SecurityConstants.BytecodeType.AUTHENTICATION.equals(owner) && "getAuthorities".equals(name)
                 && "()Ljava/util/Collection;".equals(descriptor)) {
             return Usage.principal(owner.replace('/', '.'), call.codeLocation(), descriptor, call.occurrence(),
                     "AUTHENTICATION", "AUTHORITY_LOOKUP", "READ", owner, name,
                     EvidenceSource.CODE_PATTERN, "Authentication Authority 조회: getAuthorities");
         }
-        if (SECURITY_CONTEXT.equals(owner) && "getAuthentication".equals(name)
-                && "()Lorg/springframework/security/core/Authentication;".equals(descriptor)) {
-            return Usage.principal(AUTHENTICATION.replace('/', '.'), call.codeLocation(), descriptor, call.occurrence(),
+        if (SecurityConstants.BytecodeType.SECURITY_CONTEXT.equals(owner) && "getAuthentication".equals(name)
+                && ("()L" + SecurityConstants.BytecodeType.AUTHENTICATION + ";").equals(descriptor)) {
+            return Usage.principal(SecurityConstants.BytecodeType.AUTHENTICATION.replace('/', '.'), call.codeLocation(), descriptor, call.occurrence(),
                     "SECURITY_CONTEXT", "AUTHENTICATION_LOOKUP", "READ", owner, name,
                     EvidenceSource.CODE_PATTERN, "SecurityContext Authentication 조회");
         }
-        if (JWT.equals(owner) && "getSubject".equals(name)
-                && "()Ljava/lang/String;".equals(descriptor)) {
+        if (SecurityConstants.BytecodeType.JWT.equals(owner) && "getSubject".equals(name)
+                && SecurityConstants.BytecodeDescriptor.NO_ARGS_STRING.equals(descriptor)) {
             return Usage.principal(owner.replace('/', '.'), call.codeLocation(), descriptor, call.occurrence(),
                     "JWT", "SUBJECT_LOOKUP", "READ", owner, name,
-                    EvidenceSource.CODE_PATTERN, "JWT Subject 조회: getSubject");
+                EvidenceSource.CODE_PATTERN, "JWT Subject 조회: getSubject");
         }
-        if (SIMPLE_GRANTED_AUTHORITY.equals(owner) && "<init>".equals(name)
-                && "(Ljava/lang/String;)V".equals(descriptor)) {
+        if (SecurityConstants.BytecodeType.SIMPLE_GRANTED_AUTHORITY.equals(owner) && "<init>".equals(name)
+                && SecurityConstants.BytecodeDescriptor.STRING_ARGUMENT_VOID.equals(descriptor)) {
             return Usage.mapping("GRANTED_AUTHORITY_CREATION", call.codeLocation(), descriptor, call.occurrence(),
-                    "AUTHORITY", "AUTHORITY_MAPPING", "CREATE", owner, name,
+                    "AUTHORITY", MapInBootConstants.FactType.AUTHORITY_MAPPING, "CREATE", owner, name,
                     EvidenceSource.CODE_PATTERN, "GrantedAuthority 생성 패턴");
         }
-        if (JWT_GRANTED_AUTHORITIES_CONVERTER.equals(owner) && "convert".equals(name)
-                && "(Lorg/springframework/security/oauth2/jwt/Jwt;)Ljava/util/Collection;".equals(descriptor)) {
+        if ("org/springframework/security/oauth2/server/resource/authentication/JwtGrantedAuthoritiesConverter".equals(owner) && "convert".equals(name)
+                && ("(L" + SecurityConstants.BytecodeType.JWT + ";)Ljava/util/Collection;").equals(descriptor)) {
             return Usage.mapping("JWT_AUTHORITY_CONVERTER", call.codeLocation(), descriptor, call.occurrence(),
-                    "JWT", "AUTHORITY_MAPPING", "CONVERT", owner, name,
-                    EvidenceSource.CODE_PATTERN, "JWT Authority Converter 호출");
+                    "JWT", MapInBootConstants.FactType.AUTHORITY_MAPPING, "CONVERT", owner, name,
+                EvidenceSource.CODE_PATTERN, "JWT Authority Converter 호출");
         }
         return null;
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
@@ -230,7 +220,7 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
                 String principalType, String codeLocation, String descriptor, int occurrence,
                 String sourceKind, String observationKind, String operation,
                 String apiOwner, String apiName, EvidenceSource evidenceSource, String evidenceSummary) {
-            return new Usage(PRINCIPAL_TYPE, principalType, "", operation, sourceKind, observationKind,
+            return new Usage(MapInBootConstants.FactType.PRINCIPAL_USAGE, principalType, "", operation, sourceKind, observationKind,
                     apiOwner.replace('/', '.'), apiName, descriptor, "PRINCIPAL", codeLocation, occurrence,
                     evidenceSource, evidenceSummary);
         }
@@ -239,7 +229,7 @@ public class PrincipalUsageCollectorAdapter extends AbstractCollectorAdapter {
                 String mappingKind, String codeLocation, String descriptor, int occurrence,
                 String sourceKind, String observationKind, String operation,
                 String apiOwner, String apiName, EvidenceSource evidenceSource, String evidenceSummary) {
-            return new Usage(AUTHORITY_TYPE, "", mappingKind, operation, sourceKind, observationKind,
+            return new Usage(MapInBootConstants.FactType.AUTHORITY_MAPPING, "", mappingKind, operation, sourceKind, observationKind,
                     apiOwner.replace('/', '.'), apiName, descriptor, "AUTHORITY", codeLocation, occurrence,
                     evidenceSource, evidenceSummary);
         }

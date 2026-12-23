@@ -4,6 +4,7 @@ import com.mapinboot.core.analysis.AnalysisAdapter;
 import com.mapinboot.core.analysis.AnalysisProvider;
 import com.mapinboot.core.collection.CollectionProvider;
 import com.mapinboot.core.collection.CollectorAdapter;
+import com.mapinboot.core.common.SdkLoggingPolicy;
 import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
@@ -22,13 +23,13 @@ import com.mapinboot.starter.web.access.WebAccessInterceptor;
 import com.mapinboot.starter.web.auth.LoginAttemptLimiter;
 import com.mapinboot.starter.web.auth.LoginController;
 import com.mapinboot.starter.web.auth.SdkLoginService;
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import com.mapinboot.starter.web.ui.DevelopmentDiagnosticController;
 import com.mapinboot.starter.web.ui.MapInBootUiController;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -73,14 +74,14 @@ public class MapInBootAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        CollectionProvider collectionProvider() {
-            return new CollectionProvider();
+        CollectionProvider collectionProvider(Environment environment) {
+            return new CollectionProvider(SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean
         @ConditionalOnMissingBean
-        AnalysisProvider analysisProvider() {
-            return new AnalysisProvider();
+        AnalysisProvider analysisProvider(Environment environment) {
+            return new AnalysisProvider(SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean
@@ -105,8 +106,9 @@ public class MapInBootAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        SnapshotAssembler snapshotAssembler(List<FindingEvaluator> findingEvaluators) {
-            return new SnapshotAssembler(findingEvaluators);
+        SnapshotAssembler snapshotAssembler(List<FindingEvaluator> findingEvaluators, Environment environment) {
+            return new SnapshotAssembler(
+                    findingEvaluators, SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean
@@ -117,21 +119,19 @@ public class MapInBootAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        LocalSnapshotStore localSnapshotStore(MapInBootProperties properties, SnapshotJsonCodec snapshotJsonCodec) {
+        LocalSnapshotStore localSnapshotStore(
+                MapInBootProperties properties, SnapshotJsonCodec snapshotJsonCodec, Environment environment) {
             return new LocalSnapshotStore(
                     resolveSnapshotDirectory(properties.getSnapshot(), Path.of(".")),
                     properties.getSnapshot().getRetentionDays(),
-                    snapshotJsonCodec);
+                    snapshotJsonCodec,
+                    SdkLoggingPolicy.isDetailedDebugEnabled(environment));
         }
 
         @Bean(name = "mapInBootExecutor", destroyMethod = "shutdown", defaultCandidate = false)
         @ConditionalOnMissingBean(name = "mapInBootExecutor")
         ExecutorService mapInBootExecutor() {
-            return Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "map-in-boot-runtime");
-                thread.setDaemon(true);
-                return thread;
-            });
+            return new MapInBootExecutor();
         }
 
         @Bean
@@ -198,7 +198,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         SnapshotController snapshotController(
                 MapInBootBootstrap bootstrap, MapInBootProperties properties, Environment environment) {
             return new SnapshotController(bootstrap, properties, environment);
@@ -207,7 +207,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         StatusController statusController(
                 MapInBootBootstrap bootstrap, MapInBootProperties properties, Environment environment) {
             return new StatusController(bootstrap, properties, environment);
@@ -216,7 +216,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         MapInBootUiController mapInBootUiController(MapInBootProperties properties) {
             return new MapInBootUiController(properties);
         }
@@ -224,7 +224,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         LoginController loginController(
                 MapInBootProperties properties, ObjectProvider<SdkLoginService> loginServiceProvider) {
             return new LoginController(properties, loginServiceProvider);
@@ -233,7 +233,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         @ConditionalOnProperty(prefix = "mapinboot.web", name = "auth-mode", havingValue = "PASSWORD")
         LoginAttemptLimiter loginAttemptLimiter() {
             return new LoginAttemptLimiter();
@@ -242,7 +242,7 @@ public class MapInBootAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         @ConditionalOnProperty(prefix = "mapinboot.web", name = "auth-mode", havingValue = "PASSWORD")
         SdkLoginService sdkLoginService(
                 MapInBootProperties properties, LoginAttemptLimiter attemptLimiter) {
@@ -253,7 +253,7 @@ public class MapInBootAutoConfiguration {
         @Profile("develop")
         @ConditionalOnMissingBean
         @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+        @ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
         DevelopmentDiagnosticController developmentDiagnosticController(MapInBootBootstrap bootstrap) {
             return new DevelopmentDiagnosticController(bootstrap);
         }
@@ -268,7 +268,7 @@ public class MapInBootAutoConfiguration {
             return new WebMvcConfigurer() {
                 @Override
                 public void addInterceptors(InterceptorRegistry registry) {
-                    registry.addInterceptor(interceptor).addPathPatterns("/mapinboot/**");
+                    registry.addInterceptor(interceptor).addPathPatterns(MapInBootWebPaths.MAPPING_PATTERN);
                 }
             };
         }

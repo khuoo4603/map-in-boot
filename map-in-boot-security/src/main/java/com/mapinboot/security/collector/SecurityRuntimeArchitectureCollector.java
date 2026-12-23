@@ -1,5 +1,6 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Fact;
@@ -73,7 +74,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
         for (Map.Entry<String, FilterChainProxy> proxyEntry : proxies.instances().entrySet()) {
             FilterChainProxy proxy = proxyEntry.getValue();
             String proxyBeanName = beanName(proxyEntry.getKey());
-            String proxyId = componentId(serviceId, contextId, "FILTER_CHAIN_PROXY", proxyEntry.getKey(), proxy.getClass().getName());
+            String proxyId = RuntimeArchitectureAssembler.stableId(serviceId, "FILTER_CHAIN_PROXY", contextId, proxyEntry.getKey(), proxy.getClass().getName());
             proxyEvidenceIds.add(proxyId);
             addEvidence(evidence, proxyId, "FilterChainProxy Bean " + proxyEntry.getKey(), "실제 보안 Filter Proxy");
             components.add(new RuntimeComponent(proxyId, "FILTER_CHAIN_PROXY", proxy.getClass().getName(),
@@ -93,21 +94,22 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                 SecurityFilterChain chain = chains.get(chainIndex);
                 if (chain == null) { partial = true; continue; }
                 int chainOrder = chainIndex + 1;
-                List<Fact> chainFacts = facts.stream().filter(fact -> "SECURITY_CHAIN".equals(fact.type())
-                        && proxyBeanName.equals(fact.attributes().get("proxyBeanName"))
-                        && Integer.toString(chainOrder).equals(fact.attributes().get("chainOrder"))).toList();
+                List<Fact> chainFacts = facts.stream().filter(fact -> MapInBootConstants.FactType.SECURITY_CHAIN.equals(fact.type())
+                        && proxyBeanName.equals(fact.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME))
+                        && Integer.toString(chainOrder).equals(fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_ORDER))).toList();
                 Fact chainFact = chainFacts.size() == 1 ? chainFacts.get(0) : null;
                 if (chainFacts.size() != 1) partial = true;
-                String chainKey = chainFact == null ? "unresolved-chain-" + chainOrder : chainFact.attributes().get("chainKey");
+                String chainKey = chainFact == null ? "unresolved-chain-" + chainOrder : chainFact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY);
                 String matcherClass = "UNKNOWN";
-                String chainId = componentId(serviceId, contextId, "SECURITY_FILTER_CHAIN", proxyEntry.getKey(),
+                String chainId = RuntimeArchitectureAssembler.stableId(serviceId, "SECURITY_FILTER_CHAIN", contextId, proxyEntry.getKey(),
                         chainKey + "|" + chainOrder);
                 Map<String, String> chainAttributes = new TreeMap<>();
-                chainAttributes.put("chainOrder", Integer.toString(chainOrder));
-                chainAttributes.put("chainKey", chainKey);
+                chainAttributes.put(MapInBootConstants.FactAttribute.CHAIN_ORDER, Integer.toString(chainOrder));
+                chainAttributes.put(MapInBootConstants.FactAttribute.CHAIN_KEY, chainKey);
                 if (chainFact != null) {
-                    matcherClass = chainFact.attributes().getOrDefault("matcherClass", "UNKNOWN");
-                    for (String key : List.of("matcherType", "matcherClass", "matcherCondition", "httpMethod", "pathPatternSettings")) {
+                    matcherClass = chainFact.attributes().getOrDefault(MapInBootConstants.FactAttribute.MATCHER_CLASS, "UNKNOWN");
+                    for (String key : List.of(MapInBootConstants.FactAttribute.MATCHER_TYPE, MapInBootConstants.FactAttribute.MATCHER_CLASS, MapInBootConstants.FactAttribute.MATCHER_CONDITION,
+                            MapInBootConstants.FactAttribute.HTTP_METHOD, MapInBootConstants.FactAttribute.PATH_PATTERN_SETTINGS)) {
                         String value = chainFact.attributes().get(key);
                         if (value != null) chainAttributes.put(key, value);
                     }
@@ -119,17 +121,17 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                 components.add(new RuntimeComponent(chainId, "SECURITY_FILTER_CHAIN", chain.getClass().getName(),
                         null, contextId, proxyId, chainAttributes, chainGraphIds, List.of(chainId)));
                 relationships.add(relationship(serviceId, contextId, proxyId, chainId, "CONTAINS",
-                        Map.of("chainOrder", Integer.toString(chainOrder))));
+                        Map.of(MapInBootConstants.FactAttribute.CHAIN_ORDER, Integer.toString(chainOrder))));
                 chainCount++;
 
                 if (chain instanceof DefaultSecurityFilterChain defaultChain) {
                     RequestMatcher matcher = defaultChain.getRequestMatcher();
                     if (matcher != null) {
-                        String matcherId = componentId(serviceId, contextId, "REQUEST_MATCHER", chainKey,
+                        String matcherId = RuntimeArchitectureAssembler.stableId(serviceId, "REQUEST_MATCHER", contextId, chainKey,
                                 matcher.getClass().getName());
                         addEvidence(evidence, matcherId, matcher.getClass().getName(), "SecurityFilterChain의 실제 RequestMatcher");
                         components.add(new RuntimeComponent(matcherId, "REQUEST_MATCHER", matcher.getClass().getName(),
-                                null, contextId, null, Map.of("matcherType", value(chainAttributes.get("matcherType"))),
+                                null, contextId, null, Map.of(MapInBootConstants.FactAttribute.MATCHER_TYPE, value(chainAttributes.get(MapInBootConstants.FactAttribute.MATCHER_TYPE))),
                                 chainGraphIds, List.of(matcherId)));
                         relationships.add(relationship(serviceId, contextId, chainId, matcherId, "CONFIGURED_FOR", Map.of()));
                     } else {
@@ -156,17 +158,18 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                     int filterOrder = filterIndex + 1;
                     String filterClass = filter.getClass().getName();
                     String filterId = filterIds.get(filter);
-                    List<Fact> filterFacts = facts.stream().filter(fact -> "FILTER_REGISTRATION".equals(fact.type())
-                            && "SECURITY".equals(fact.attributes().get("registrationKind"))
-                            && proxyBeanName.equals(fact.attributes().get("proxyBeanName"))
-                            && chainKey.equals(fact.attributes().get("chainKey"))
-                            && Integer.toString(filterOrder).equals(fact.attributes().get("filterOrder"))
-                            && filterClass.equals(fact.attributes().get("filterClass"))).toList();
+                    List<Fact> filterFacts = facts.stream().filter(fact -> MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
+                            && MapInBootConstants.RegistrationKind.SECURITY.equals(
+                                    fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND))
+                            && proxyBeanName.equals(fact.attributes().get(MapInBootConstants.FactAttribute.PROXY_BEAN_NAME))
+                            && chainKey.equals(fact.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
+                            && Integer.toString(filterOrder).equals(fact.attributes().get(MapInBootConstants.FactAttribute.FILTER_ORDER))
+                            && filterClass.equals(fact.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS))).toList();
                     List<String> filterGraphIds = filterFacts.stream()
                             .map(fact -> graphIdGenerator.generate(serviceId, NodeType.FILTER, fact.subjectKey()))
                             .sorted().toList();
                     if (filterId == null) {
-                        filterId = componentId(serviceId, contextId, "SECURITY_FILTER", chainKey,
+                        filterId = RuntimeArchitectureAssembler.stableId(serviceId, "SECURITY_FILTER", contextId, chainKey,
                                 chainOrder + "|" + filterOrder + "|" + filterClass);
                         filterIds.put(filter, filterId);
                         if (filterFacts.size() != 1) partial = true;
@@ -182,7 +185,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                     }
                     if (filterFacts.size() != 1) partial = true;
                     relationships.add(relationship(serviceId, contextId, chainId, filterId, "CONTAINS",
-                            Map.of("filterOrder", Integer.toString(filterOrder))));
+                            Map.of(MapInBootConstants.FactAttribute.FILTER_ORDER, Integer.toString(filterOrder))));
                     filterCount++;
                 }
             }
@@ -208,8 +211,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
     private boolean collectSecurityBeans(String serviceId, String contextId, List<RuntimeComponent> components,
                                          List<RuntimeRelationship> relationships, List<RuntimeEvidence> evidence) {
         boolean partial = false;
-        String applicationContextId = RuntimeArchitectureAssembler.stableId(serviceId, "APPLICATION_CONTEXT",
-                contextId, applicationContext.getClass().getName(), applicationContext.getClass().getName());
+        String applicationContextId = RuntimeArchitectureAssembler.stableId(serviceId, "APPLICATION_CONTEXT", contextId, applicationContext.getClass().getName(), applicationContext.getClass().getName());
         BeanInventory<AuthenticationManager> managers = singletonBeans(AuthenticationManager.class);
         IdentityHashMap<AuthenticationProvider, String> providerIds = new IdentityHashMap<>();
         Set<String> addedProviderIds = new HashSet<>();
@@ -233,7 +235,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                                                  Set<String> addedProviderIds, List<RuntimeComponent> components,
                                                  List<RuntimeRelationship> relationships, List<RuntimeEvidence> evidence) {
         if (manager == null) return true;
-        String managerId = componentId(serviceId, contextId, "AUTHENTICATION_MANAGER", beanName,
+        String managerId = RuntimeArchitectureAssembler.stableId(serviceId, "AUTHENTICATION_MANAGER", contextId, beanName,
                 manager.getClass().getName());
         addEvidence(evidence, managerId, beanName, "실제 AuthenticationManager Bean");
         components.add(new RuntimeComponent(managerId, "AUTHENTICATION_MANAGER", manager.getClass().getName(),
@@ -249,7 +251,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
             String providerClass = provider.getClass().getName();
             String providerId = providerIds.get(provider);
             if (providerId == null) {
-                providerId = componentId(serviceId, contextId, "AUTHENTICATION_PROVIDER", managerId,
+                providerId = RuntimeArchitectureAssembler.stableId(serviceId, "AUTHENTICATION_PROVIDER", contextId, managerId,
                         index + "|" + providerClass);
                 providerIds.put(provider, providerId);
             }
@@ -269,7 +271,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                                             List<RuntimeRelationship> relationships, List<RuntimeEvidence> evidence) {
         for (Map.Entry<String, T> entry : beans.entrySet()) {
             String className = entry.getValue().getClass().getName();
-            String id = componentId(serviceId, contextId, kind, entry.getKey(), className);
+            String id = RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, entry.getKey(), className);
             addEvidence(evidence, id, entry.getKey(), "실제 보안 구성 Bean");
             components.add(new RuntimeComponent(id, kind, className, entry.getKey(), contextId, applicationContextId,
                     Map.of(), List.of(), List.of(id)));
@@ -282,7 +284,7 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
         try {
             SecurityContextHolderStrategy strategy = SecurityContextHolder.getContextHolderStrategy();
             String className = strategy.getClass().getName();
-            String id = componentId(serviceId, contextId, "SECURITY_CONTEXT_HOLDER_STRATEGY", "static-holder", className);
+            String id = RuntimeArchitectureAssembler.stableId(serviceId, "SECURITY_CONTEXT_HOLDER_STRATEGY", contextId, "static-holder", className);
             addEvidence(evidence, id, className, "실제 SecurityContextHolderStrategy");
             components.add(new RuntimeComponent(id, "SECURITY_CONTEXT_HOLDER_STRATEGY", className,
                     null, contextId, null, Map.of(), List.of(), List.of(id)));
@@ -330,10 +332,6 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
                 attributes, List.of());
     }
 
-    private String componentId(String serviceId, String contextId, String kind, String owner, String structure) {
-        return RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, owner, structure);
-    }
-
     private void addEvidence(List<RuntimeEvidence> evidence, String id, String location, String summary) {
         evidence.add(new RuntimeEvidence(id, "RUNTIME", location, summary));
     }
@@ -346,20 +344,14 @@ public class SecurityRuntimeArchitectureCollector implements RuntimeArchitecture
     }
 
     private String contextScope(ApplicationContext context) {
-        List<String> hierarchy = new ArrayList<>();
-        ApplicationContext current = context;
-        while (current != null) {
-            hierarchy.add(current.getClass().getName());
-            current = current.getParent();
-        }
-        java.util.Collections.reverse(hierarchy);
+        List<String> hierarchy = RuntimeArchitectureAssembler.contextHierarchy(context);
         String path = "";
         if (context instanceof WebApplicationContext webContext && webContext.getServletContext() != null) {
             try { path = webContext.getServletContext().getContextPath(); }
-            catch (RuntimeException exception) { path = "UNKNOWN"; }
+            catch (RuntimeException exception) { path = RuntimeArchitectureAssembler.UNKNOWN_CONTEXT_PATH; }
         }
-        return RuntimeArchitectureAssembler.stableContextId(context.getId(), context.getClass().getName(),
-                String.join(">", hierarchy) + "|" + path);
+        return RuntimeArchitectureAssembler.stableContextId(
+                context.getId(), context.getClass().getName(), hierarchy, path);
     }
 
     private record BeanInventory<T>(Map<String, T> instances, int beanCount) {

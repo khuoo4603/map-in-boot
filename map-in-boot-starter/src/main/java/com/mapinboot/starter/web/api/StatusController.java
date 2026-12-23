@@ -8,6 +8,7 @@ import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.web.access.WebAccessGuard;
+import com.mapinboot.starter.web.MapInBootWebPaths;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,9 +28,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 // 현재 실행 상태와 보존 Snapshot 메타데이터의 읽기 전용 조회 API
 @RestController
-@RequestMapping("/mapinboot/api")
+@RequestMapping(MapInBootWebPaths.API)
 @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
-@ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "mapinboot.web", name = "enabled", havingValue = "true", matchIfMissing = true)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @ConditionalOnClass(name = "org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping")
 public class StatusController {
@@ -44,7 +45,7 @@ public class StatusController {
         this.environment = environment;
     }
 
-    @GetMapping("/status")
+    @GetMapping(MapInBootWebPaths.STATUS_SUFFIX)
     public ResponseEntity<?> status(HttpServletRequest request) {
         HttpStatus denied = WebAccessGuard.deniedStatus(request, properties, environment);
         if (denied != null) {
@@ -72,10 +73,11 @@ public class StatusController {
             String persistedSnapshotInstanceId
     ) {
         static StatusResponse from(MapInBootBootstrap bootstrap) {
-            CollectionReport collection = bootstrap.collectionReport();
-            AnalysisReport analysis = bootstrap.analysisReport();
-            Snapshot current = bootstrap.snapshot();
-            Snapshot persisted = bootstrap.persistedSnapshot();
+            MapInBootBootstrap.StatusView state = bootstrap.statusView();
+            CollectionReport collection = state.collectionReport();
+            AnalysisReport analysis = state.analysisReport();
+            Snapshot current = state.snapshot();
+            Snapshot persisted = state.persistedSnapshot();
             List<DiagnosticResponse> diagnostics = new ArrayList<>();
             if (collection != null) {
                 diagnostics.addAll(toDiagnostics(collection.diagnostics()));
@@ -83,16 +85,17 @@ public class StatusController {
             if (analysis != null) {
                 diagnostics.addAll(toDiagnostics(analysis.diagnostics()));
             }
-            diagnostics.addAll(toDiagnostics(bootstrap.findingDiagnostics()));
+            diagnostics.addAll(toDiagnostics(state.findingDiagnostics()));
+            diagnostics.addAll(toDiagnostics(state.snapshotDiagnostics()));
             return new StatusResponse(
-                    bootstrap.executionPhase(),
+                    state.executionPhase(),
                     collection == null ? Map.of() : collection.statusByAdapter(),
                     analysis == null ? Map.of() : analysis.statusByAdapter(),
                     List.copyOf(diagnostics),
                     persisted != null,
                     persisted == null ? null : persisted.snapshotId(),
                     persisted == null ? null : persisted.capturedAt(),
-                    bootstrap.failureCode(),
+                    state.failureCode(),
                     current == null ? null : current.snapshotId(),
                     current == null ? null : current.capturedAt(),
                     current == null ? null : current.sdkVersion(),

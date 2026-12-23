@@ -1,5 +1,8 @@
 package com.mapinboot.starter.collector;
 
+import com.mapinboot.core.common.MapInBootConstants;
+import com.mapinboot.core.common.HandlerSignature;
+
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -15,12 +18,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.server.PathContainer;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.method.HandlerMethod;
@@ -32,31 +37,45 @@ import org.springframework.web.util.pattern.PathPatternParser;
 
 // Spring MVC Runtime Endpoint 수집기
 public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "ENDPOINT_MAPPING";
-
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public EndpointMappingCollectorAdapter() {
-        super("starter-endpoint-mapping", "Spring MVC 등록 Endpoint 수집", Set.of(TYPE));
+        super(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING, "Spring MVC 등록 Endpoint 수집", Set.of(MapInBootConstants.FactType.ENDPOINT_MAPPING));
     }
 
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
 
         ApplicationContext applicationContext = context.applicationContext();
-        Map<String, RequestMappingHandlerMapping> mappings = new TreeMap<>(
-                applicationContext.getBeansOfType(RequestMappingHandlerMapping.class));
+        MvcContextInventory.Inventory inventory = MvcContextInventory.find(applicationContext);
+        Map<String, RequestMappingHandlerMapping> mappings = new TreeMap<>();
+        IdentityHashMap<RequestMappingHandlerMapping, Boolean> seen = new IdentityHashMap<>();
+        for (ApplicationContext owner : inventory.contexts()) {
+            if (!(owner instanceof ConfigurableApplicationContext configurable)) continue;
+            var beanFactory = configurable.getBeanFactory();
+            for (String name : beanFactory.getBeanNamesForType(RequestMappingHandlerMapping.class, false, false)) {
+                if (!beanFactory.containsSingleton(name)) continue;
+                Object bean = beanFactory.getSingleton(name);
+                if (bean instanceof RequestMappingHandlerMapping mapping && seen.put(mapping, Boolean.TRUE) == null) {
+                    mappings.put(MvcContextInventory.mappingName(inventory, applicationContext, owner, name), mapping);
+                }
+            }
+        }
         if (mappings.isEmpty()) {
-            return unavailable("RequestMappingHandlerMapping 미등록");
+            return CollectionResult.unavailable(id(), "RequestMappingHandlerMapping 미등록");
         }
 
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
-        boolean partial = false;
+        boolean partial = !inventory.complete();
+        if (partial) {
+            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
+                    "ServletContext의 DispatcherServlet 하위 MVC Context 일부 조회 실패"));
+        }
 
         for (Map.Entry<String, RequestMappingHandlerMapping> mappingEntry : mappings.entrySet()) {
             List<Map.Entry<RequestMappingInfo, HandlerMethod>> entries;
@@ -68,6 +87,7 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                 continue;
             }
             entries.sort(Comparator.comparing(entry -> entry.getKey().toString()));
+            // 실제 등록된 Mapping을 수집하고 사용자 정의 조건은 평가 가능한 Endpoint로 추정하지 않음
             for (Map.Entry<RequestMappingInfo, HandlerMethod> entry : entries) {
                 try {
                     partial |= collectMapping(context.serviceId(), mappingEntry.getKey(), entry.getKey(), entry.getValue(), facts, evidence, diagnostics);
@@ -120,14 +140,14 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                 String subjectKey = "endpoint|" + mappingName + "|" + method + "|" + path + "|" + handler + "|" + conditionKey;
                 String evidenceId = idGenerator.generate(serviceId, NodeType.ENDPOINT, "evidence|" + subjectKey);
                 Map<String, String> attributes = new TreeMap<>(conditions);
-                attributes.put("httpMethod", method);
-                attributes.put("path", path);
-                attributes.put("handler", handler);
-                attributes.put("handlerMapping", mappingName);
-                attributes.put("mvcPathPatternSettings", pathPatternSettings);
+                attributes.put(MapInBootConstants.FactAttribute.HTTP_METHOD, method);
+                attributes.put(MapInBootConstants.FactAttribute.PATH, path);
+                attributes.put(MapInBootConstants.FactAttribute.HANDLER, handler);
+                attributes.put(MapInBootConstants.FactAttribute.HANDLER_MAPPING, mappingName);
+                attributes.put(MapInBootConstants.FactAttribute.MVC_PATH_PATTERN_SETTINGS, pathPatternSettings);
                 facts.add(new Fact(
                         idGenerator.generate(serviceId, NodeType.ENDPOINT, "fact|" + subjectKey),
-                        TYPE, subjectKey, attributes, List.of(evidenceId)));
+                        MapInBootConstants.FactType.ENDPOINT_MAPPING, subjectKey, attributes, List.of(evidenceId)));
                 evidence.add(new Evidence(evidenceId, EvidenceSource.RUNTIME, mappingName + ":" + handler,
                         "등록 Endpoint: " + method + " " + path));
             }
@@ -216,15 +236,10 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
             return null;
         }
         Method method = handlerMethod.getMethod();
-        String parameters = java.util.Arrays.stream(method.getParameterTypes())
-                .map(Class::getName).collect(Collectors.joining(","));
-        return handlerMethod.getBeanType().getName() + "#" + method.getName() + "(" + parameters + ")";
+        return HandlerSignature.format(handlerMethod.getBeanType().getName(), method.getName(),
+                java.util.Arrays.asList(method.getParameterTypes()).stream().map(Class::getName).toList());
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();

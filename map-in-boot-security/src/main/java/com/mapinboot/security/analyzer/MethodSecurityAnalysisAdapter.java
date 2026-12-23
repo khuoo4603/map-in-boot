@@ -1,5 +1,9 @@
 package com.mapinboot.security.analyzer;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
+import com.mapinboot.core.common.HandlerSignature;
+
 import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
@@ -17,6 +21,8 @@ import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.graph.StableIdGenerator;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,14 +41,11 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 
 // Endpoint Handler와 Method Security 선언의 실제 적용 가능 경로 분석
 public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
-    private static final String ENDPOINT_TYPE = "ENDPOINT_MAPPING";
-    private static final String METHOD_TYPE = "METHOD_AUTHORIZATION";
-    private static final String ENDPOINT_COLLECTOR = "starter-endpoint-mapping";
-    private static final String METHOD_COLLECTOR = "security-method-authorization";
-    private static final String CHAIN_COLLECTOR = "security-chain";
     private static final int MAX_CALL_DEPTH = 2;
     private static final Set<String> METHOD_ANNOTATIONS = Set.of(
             "PRE_AUTHORIZE", "POST_AUTHORIZE", "SECURED", "ROLES_ALLOWED");
@@ -50,7 +53,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public MethodSecurityAnalysisAdapter() {
-        super("security-method-authorization-analysis", "URL Endpoint와 Method Security 적용 가능 경로 분석",
+        super(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION_ANALYSIS, "URL Endpoint와 Method Security 적용 가능 경로 분석",
                 Set.of("SECURED_BY"));
     }
 
@@ -61,11 +64,11 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         }
 
         CollectionReport report = context.collectionReport();
-        List<Fact> endpoints = facts(report, ENDPOINT_TYPE);
-        List<Fact> methods = facts(report, METHOD_TYPE);
+        List<Fact> endpoints = AnalysisData.facts(report, MapInBootConstants.FactType.ENDPOINT_MAPPING);
+        List<Fact> methods = AnalysisData.facts(report, MapInBootConstants.FactType.METHOD_AUTHORIZATION);
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
-        AnalysisStatus endpointStatus = report.statusByAdapter().get(ENDPOINT_COLLECTOR);
-        AnalysisStatus methodStatus = report.statusByAdapter().get(METHOD_COLLECTOR);
+        AnalysisStatus endpointStatus = report.statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING);
+        AnalysisStatus methodStatus = report.statusByAdapter().get(SecurityConstants.AdapterId.SECURITY_METHOD_AUTHORIZATION);
 
         if (endpointStatus == null) {
             diagnostics.add(diagnostic("Endpoint 수집 상태 부재"));
@@ -96,9 +99,9 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         }
 
         Map<String, List<Fact>> methodsByHandler = methods.stream()
-                .filter(fact -> !isBlank(fact.attributes().get("handler")))
+                .filter(fact -> !isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
                 .collect(Collectors.groupingBy(
-                        fact -> fact.attributes().get("handler"),
+                        fact -> fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER),
                         LinkedHashMap::new,
                         Collectors.toList()));
         List<Relation> relations = new ArrayList<>();
@@ -108,7 +111,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         for (Fact endpoint : endpoints) {
             Set<String> directlyResolved = new LinkedHashSet<>();
             Set<String> endpointRelatedMethods = new LinkedHashSet<>();
-            String handler = endpoint.attributes().get("handler");
+            String handler = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
             if (isBlank(handler)) {
                 partial = true;
                 diagnostics.add(diagnostic("Endpoint Handler 구조 부재: " + endpoint.subjectKey()));
@@ -138,6 +141,16 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     continue;
                 }
                 endpointRelatedMethods.add(method.subjectKey());
+                if (path.depthLimitReached()) {
+                    partial = true;
+                    diagnostics.add(diagnostic("Method Security 호출 경로 분석 한도 도달: "
+                            + method.subjectKey()));
+                }
+                if (path.unreadablePath()) {
+                    partial = true;
+                    diagnostics.add(diagnostic("Method Security 호출 경로 일부 바이트코드 확인 불가: "
+                            + method.subjectKey()));
+                }
                 if (applicability(method) != Applicability.CONFIRMED) {
                     partial = true;
                     diagnostics.add(diagnostic("Method Security 호출 경로의 Advisor 또는 Proxy 적용 여부 미확인: "
@@ -148,6 +161,9 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     partial = true;
                     diagnostics.add(diagnostic("Spring 관리 Proxy Bean 경유 여부 미확인: "
                             + method.subjectKey()));
+                    continue;
+                }
+                if (path.kind() == CallPathKind.DEPTH_LIMIT) {
                     continue;
                 }
                 if (path.kind() == CallPathKind.SELF_INVOCATION) {
@@ -202,21 +218,16 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         return Set.of();
     }
 
-    private List<Fact> facts(CollectionReport report, String type) {
-        return report.facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .toList();
-    }
-
     private Applicability applicability(Fact method) {
-        String annotationType = method.attributes().get("annotationType");
+        // Annotation 선언만으로 집행을 단정하지 않고 Proxy와 보안 인프라 근거까지 요구
+        String annotationType = method.attributes().get(MapInBootConstants.FactAttribute.ANNOTATION_TYPE);
         if (!METHOD_ANNOTATIONS.contains(annotationType)) {
             return Applicability.UNKNOWN;
         }
-        if (!"true".equalsIgnoreCase(method.attributes().get("proxyDetected"))) {
+        if (!"true".equalsIgnoreCase(method.attributes().get(SecurityConstants.FactAttribute.PROXY_DETECTED))) {
             return Applicability.UNKNOWN;
         }
-        return isBlank(method.attributes().get("methodSecurityInfrastructure"))
+        return isBlank(method.attributes().get(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE))
                 ? Applicability.UNKNOWN : Applicability.CONFIRMED;
     }
 
@@ -226,11 +237,12 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             List<AdapterDiagnostic> diagnostics
     ) {
         CollectionReport report = context.collectionReport();
-        if (!report.statusByAdapter().containsKey(CHAIN_COLLECTOR)) {
+        if (!report.statusByAdapter().containsKey(SecurityConstants.AdapterId.SECURITY_CHAIN)) {
             diagnostics.add(diagnostic("SecurityChain 수집 상태 부재로 URL 정책 확인 불가"));
             return new UrlAnalysis(AnalysisStatus.UNKNOWN, Map.of());
         }
         try {
+            // URL Chain 판정은 Endpoint Analyzer의 우선순위 계약을 재사용
             AnalysisResult result = new EndpointChainMatchingAnalysisAdapter().analyze(context);
             if (result.status() == AnalysisStatus.UNKNOWN) {
                 diagnostics.add(diagnostic("기존 Endpoint·URL 정책 분석 결과 UNKNOWN"));
@@ -256,7 +268,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             Set<String> chainKeys = relations.stream()
                     .filter(relation -> relation.type() == EdgeType.MATCHED_BY
                             && endpoint.subjectKey().equals(relation.sourceKey()))
-                    .map(relation -> relation.attributes().get("chainKey"))
+                    .map(relation -> relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY))
                     .filter(value -> !isBlank(value))
                     .collect(Collectors.toCollection(LinkedHashSet::new));
             chainKeysByEndpoint.put(endpoint.subjectKey(), chainKeys);
@@ -267,14 +279,14 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             Set<String> chainKeys = chainKeysByEndpoint.getOrDefault(endpoint.subjectKey(), Set.of());
             List<UrlPolicy> policies = relations.stream()
                     .filter(relation -> relation.type() == EdgeType.SECURED_BY
-                            && "URL".equals(relation.attributes().get("policySource"))
-                            && Objects.equals(endpoint.attributes().get("handler"), relation.sourceKey())
-                            && chainKeys.contains(relation.attributes().get("chainKey")))
+                            && "URL".equals(relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))
+                            && Objects.equals(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER), relation.sourceKey())
+                            && chainKeys.contains(relation.attributes().get(MapInBootConstants.FactAttribute.CHAIN_KEY)))
                     .map(relation -> new UrlPolicy(
                             relation.targetKey(),
-                            relation.attributes().get("policyKind"),
-                            relation.attributes().get("requiredAuthority"),
-                            relation.attributes().get("authorityOperator"),
+                            relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_KIND),
+                            relation.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY),
+                            relation.attributes().get(MapInBootConstants.FactAttribute.AUTHORITY_OPERATOR),
                             relation.evidenceIds()))
                     .distinct()
                     .toList();
@@ -301,8 +313,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
 
         List<Relation> methodRelations = relations.stream()
                 .filter(relation -> relation.type() == EdgeType.SECURED_BY
-                        && "METHOD".equals(relation.attributes().get("policySource"))
-                        && Objects.equals(endpoint.attributes().get("handler"), relation.sourceKey()))
+                        && "METHOD".equals(relation.attributes().get(MapInBootConstants.FactAttribute.POLICY_SOURCE))
+                        && Objects.equals(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER), relation.sourceKey()))
                 .toList();
         if (methodRelations.isEmpty()) {
             if (endpointRelatedMethods.isEmpty()) {
@@ -331,7 +343,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private PolicyComparison comparePolicy(UrlPolicy policy, Relation methodRelation) {
-        String expressionKind = methodRelation.attributes().get("expressionKind");
+        String expressionKind = methodRelation.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND);
         Set<String> methodAuthorities = methodAuthorities(methodRelation);
         boolean knownMethodPolicy = expressionKind != null
                 && Set.of("SECURED", "ROLES_ALLOWED", "HAS_AUTHORITY", "HAS_ROLE")
@@ -356,8 +368,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private Set<String> methodAuthorities(Relation methodRelation) {
-        Set<String> authorities = authorities(methodRelation.attributes().get("requiredAuthority"));
-        if ("HAS_ROLE".equals(methodRelation.attributes().get("expressionKind"))) {
+        Set<String> authorities = authorities(methodRelation.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY));
+        if ("HAS_ROLE".equals(methodRelation.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND))) {
             return authorities.stream()
                     .map(value -> value.startsWith("ROLE_") ? value : "ROLE_" + value)
                     .collect(Collectors.toCollection(LinkedHashSet::new));
@@ -376,12 +388,12 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private CallPath findCallPath(Fact endpoint, Fact target) {
-        HandlerSignature start = parseHandler(endpoint.attributes().get("handler"));
-        HandlerSignature expectedTarget = parseHandler(target.attributes().get("handler"));
+        HandlerSignature start = HandlerSignature.parse(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER));
+        HandlerSignature expectedTarget = HandlerSignature.parse(target.attributes().get(MapInBootConstants.FactAttribute.HANDLER));
         if (start == null || expectedTarget == null) {
             return CallPath.none();
         }
-        String targetClass = target.attributes().get("targetClass");
+        String targetClass = target.attributes().get(SecurityConstants.FactAttribute.TARGET_CLASS);
         if (isBlank(targetClass)) {
             targetClass = expectedTarget.className();
         }
@@ -402,6 +414,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         boolean unconfirmedCall = false;
         boolean selfCall = false;
         boolean unknownCall = false;
+        boolean depthLimitReached = false;
+        boolean unreadablePath = false;
         String callLocation = null;
 
         while (!pending.isEmpty()) {
@@ -411,24 +425,26 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             }
             List<CallSite> calls = calls(current);
             if (calls == null) {
-                return CallPath.unknown();
+                unreadablePath = true;
+                continue;
             }
             for (CallSite call : calls) {
                 String ownerClass = call.owner().replace('/', '.');
-                if (!sameOrRelatedType(ownerClass, targetClass)) {
-                    continue;
+                boolean relatedType = sameOrRelatedType(ownerClass, targetClass);
+                if (relatedType) {
+                    relatedCall = true;
                 }
-                relatedCall = true;
-                boolean targetMethodCall = call.name().equals(expectedTarget.methodName())
+                boolean targetMethodCall = relatedType && call.name().equals(expectedTarget.methodName())
                         && call.descriptor().equals(targetDescriptor);
                 if (targetMethodCall) {
                     if (call.opcode() != Opcodes.INVOKEVIRTUAL && call.opcode() != Opcodes.INVOKEINTERFACE) {
                         unknownCall = true;
                         continue;
                     }
-                    callLocation = current.className() + "#" + current.methodName();
-                    if (ownerClass.equals(targetClass) && current.className().equals(targetClass)
-                            && call.receiver().kind() == ReceiverKind.THIS) {
+                    if (callLocation == null) {
+                        callLocation = current.className() + "#" + current.methodName();
+                    }
+                    if (current.className().equals(targetClass) && call.receiver().kind() == ReceiverKind.THIS) {
                         selfCall = true;
                         continue;
                     }
@@ -437,9 +453,10 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                         continue;
                     }
                     boolean beanReference = hasBeanReference(
-                            current.className().equals(targetClass) ? current.className() : start.className(),
-                            targetClass, target.attributes().get("beanName"),
-                            call.receiver().fieldName(), call.receiver().fieldOwner());
+                            current.className(),
+                            targetClass, target.attributes().get(SecurityConstants.FactAttribute.BEAN_NAME),
+                            call.receiver().fieldName(), call.receiver().fieldOwner(),
+                            call.receiver().fieldDescriptor());
                     if (beanReference) {
                         confirmedCall = true;
                     } else {
@@ -447,24 +464,37 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     }
                     continue;
                 }
-                if (current.depth() < MAX_CALL_DEPTH
-                        && !ownerClass.equals(current.className())
-                        && (call.opcode() == Opcodes.INVOKEVIRTUAL || call.opcode() == Opcodes.INVOKEINTERFACE)) {
+                boolean supportedReceiver = call.receiver().kind() == ReceiverKind.FIELD
+                        || call.receiver().kind() == ReceiverKind.THIS;
+                boolean supportedCall = call.opcode() == Opcodes.INVOKEVIRTUAL
+                        || call.opcode() == Opcodes.INVOKEINTERFACE;
+                if (!supportedReceiver || !supportedCall) {
+                    continue;
+                }
+                if (current.depth() < MAX_CALL_DEPTH) {
                     pending.addLast(new MethodLocation(ownerClass, call.name(), call.descriptor(), current.depth() + 1));
+                } else {
+                    depthLimitReached = true;
                 }
             }
         }
+        CallPathKind kind;
         if (selfCall && !confirmedCall && !unconfirmedCall && !unknownCall) {
-            return new CallPath(CallPathKind.SELF_INVOCATION, callLocation);
+            kind = CallPathKind.SELF_INVOCATION;
+        } else if (unconfirmedCall && !confirmedCall && !selfCall && !unknownCall) {
+            kind = CallPathKind.EXTERNAL_UNCONFIRMED;
+        } else if (confirmedCall && !unconfirmedCall && !selfCall && !unknownCall) {
+            kind = CallPathKind.EXTERNAL_CONFIRMED;
+        } else if (relatedCall || confirmedCall || unconfirmedCall || selfCall || unknownCall) {
+            kind = CallPathKind.UNKNOWN;
+        } else if (depthLimitReached) {
+            kind = CallPathKind.DEPTH_LIMIT;
+        } else if (unreadablePath) {
+            kind = CallPathKind.UNKNOWN;
+        } else {
+            kind = CallPathKind.NONE;
         }
-        if (unconfirmedCall && !confirmedCall && !selfCall && !unknownCall) {
-            return new CallPath(CallPathKind.EXTERNAL_UNCONFIRMED, callLocation);
-        }
-        if (confirmedCall && !unconfirmedCall && !selfCall && !unknownCall) {
-            return new CallPath(CallPathKind.EXTERNAL_CONFIRMED, callLocation);
-        }
-        return relatedCall || confirmedCall || unconfirmedCall || selfCall || unknownCall
-                ? CallPath.unknown() : CallPath.none();
+        return new CallPath(kind, callLocation, depthLimitReached, unreadablePath);
     }
 
     private List<CallSite> calls(MethodLocation location) {
@@ -489,6 +519,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                     return new MethodVisitor(Opcodes.ASM9) {
                         private final Deque<ReceiverValue> stack = new ArrayDeque<>();
                         private final Map<Integer, ReceiverValue> locals = new LinkedHashMap<>();
+                        private final Set<org.objectweb.asm.Label> branchLabels = new LinkedHashSet<>();
 
                         {
                             locals.put(0, ReceiverValue.thisValue());
@@ -511,8 +542,14 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                         public void visitFieldInsn(int opcode, String owner, String name,
                                                    String descriptor) {
                             if (opcode == Opcodes.GETFIELD) {
-                                pop();
-                                stack.push(ReceiverValue.field(owner, name));
+                                ReceiverValue source = pop();
+                                if (source.kind() == ReceiverKind.THIS) {
+                                    stack.push(ReceiverValue.field(owner, name, descriptor));
+                                } else if (source.kind() == ReceiverKind.UNKNOWN) {
+                                    stack.push(ReceiverValue.unknown());
+                                } else {
+                                    stack.push(ReceiverValue.other());
+                                }
                             } else if (opcode == Opcodes.GETSTATIC) {
                                 stack.push(ReceiverValue.other());
                             } else if (opcode == Opcodes.PUTFIELD) {
@@ -591,7 +628,44 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
 
                         @Override
                         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+                            branchLabels.add(label);
                             stack.clear();
+                            locals.clear();
+                        }
+
+                        @Override
+                        public void visitLookupSwitchInsn(
+                                org.objectweb.asm.Label defaultHandler, int[] keys,
+                                org.objectweb.asm.Label[] labels) {
+                            branchLabels.add(defaultHandler);
+                            branchLabels.addAll(java.util.Arrays.asList(labels));
+                            stack.clear();
+                            locals.clear();
+                        }
+
+                        @Override
+                        public void visitTableSwitchInsn(
+                                int min, int max, org.objectweb.asm.Label defaultHandler,
+                                org.objectweb.asm.Label... labels) {
+                            branchLabels.add(defaultHandler);
+                            branchLabels.addAll(java.util.Arrays.asList(labels));
+                            stack.clear();
+                            locals.clear();
+                        }
+
+                        @Override
+                        public void visitLabel(org.objectweb.asm.Label label) {
+                            if (branchLabels.remove(label)) {
+                                stack.clear();
+                                locals.clear();
+                            }
+                        }
+
+                        @Override
+                        public void visitTryCatchBlock(
+                                org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                                org.objectweb.asm.Label handler, String type) {
+                            branchLabels.add(handler);
                         }
 
                         @Override
@@ -632,12 +706,14 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             String targetClass,
             String beanName,
             String receiverFieldName,
-            String receiverFieldOwner
+            String receiverFieldOwner,
+            String receiverFieldDescriptor
     ) {
         if (isBlank(beanName) || isBlank(receiverFieldName) || isBlank(receiverFieldOwner)
-                || !beanName.equals(receiverFieldName)) {
+                || isBlank(receiverFieldDescriptor)) {
             return false;
         }
+        boolean beanNameMatchesField = beanName.equals(receiverFieldName);
         try {
             Class<?> source = Class.forName(sourceClass, false, classLoader());
             Class<?> target = Class.forName(targetClass, false, classLoader());
@@ -645,11 +721,14 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
             if (!fieldOwner.isAssignableFrom(source)) {
                 return false;
             }
-            java.lang.reflect.Field field = findField(source, receiverFieldName);
-            if (field == null || !relatedTypes(field.getType(), target)) {
+            java.lang.reflect.Field field = findField(fieldOwner, receiverFieldName);
+            if (field == null || !relatedTypes(field.getType(), target)
+                    || !Type.getDescriptor(field.getType()).equals(receiverFieldDescriptor)
+                    || !field.getDeclaringClass().isAssignableFrom(fieldOwner)) {
                 return false;
             }
-            return constructorAssignsParameter(sourceClass, receiverFieldName, field.getType());
+            return constructorAssignsParameter(source, field,
+                    beanName, beanNameMatchesField);
         } catch (ClassNotFoundException | LinkageError | SecurityException exception) {
             return false;
         }
@@ -668,30 +747,53 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     // 제한된 생성자 주입 패턴만 Bean Receiver 근거로 인정
-    private boolean constructorAssignsParameter(String sourceClass, String fieldName, Class<?> fieldType) {
-        String resource = sourceClass.replace('.', '/') + ".class";
+    private boolean constructorAssignsParameter(
+            Class<?> source, java.lang.reflect.Field field,
+            String beanName, boolean fieldNameMatchesBeanName) {
+        Constructor<?> constructor = injectionConstructor(source);
+        if (constructor == null) {
+            return false;
+        }
+        String resource = source.getName().replace('.', '/') + ".class";
         ClassLoader loader = classLoader();
         try (InputStream input = loader.getResourceAsStream(resource)) {
             if (input == null) {
                 return false;
             }
-            String fieldDescriptor = Type.getDescriptor(fieldType);
+            String fieldDescriptor = Type.getDescriptor(field.getType());
+            String fieldOwner = field.getDeclaringClass().getName().replace('.', '/');
+            String sourceOwner = source.getName().replace('.', '/');
+            String constructorDescriptor = Type.getConstructorDescriptor(constructor);
+            Annotation[][] qualifiersByParameter = constructor.getParameterAnnotations();
             boolean[] assigned = {false};
+            boolean[] branchSeen = {false};
             new ClassReader(input).accept(new ClassVisitor(Opcodes.ASM9) {
                 @Override
                 public MethodVisitor visitMethod(int access, String name, String descriptor,
                                                   String signature, String[] exceptions) {
-                    if (!"<init>".equals(name)) {
+                    if (!"<init>".equals(name) || !constructorDescriptor.equals(descriptor)) {
                         return null;
                     }
                     Type[] arguments = Type.getArgumentTypes(descriptor);
                     return new MethodVisitor(Opcodes.ASM9) {
                         private int lastParameter = -1;
+                        private boolean thisReceiver;
 
                         @Override
                         public void visitVarInsn(int opcode, int variable) {
-                            lastParameter = opcode == Opcodes.ALOAD
-                                    && parameterDescriptor(arguments, variable, fieldDescriptor) ? variable : -1;
+                            if (opcode != Opcodes.ALOAD) {
+                                thisReceiver = false;
+                                lastParameter = -1;
+                            } else if (variable == 0) {
+                                thisReceiver = true;
+                                lastParameter = -1;
+                            } else {
+                                lastParameter = parameterIndex(arguments, variable, fieldDescriptor) >= 0
+                                        ? variable : -1;
+                                if (lastParameter < 0) {
+                                    thisReceiver = false;
+                                }
+                            }
                         }
 
                         @Override
@@ -708,37 +810,157 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                         @Override
                         public void visitFieldInsn(int opcode, String owner, String name,
                                                    String descriptor) {
-                            if (opcode == Opcodes.PUTFIELD && fieldName.equals(name)
-                                    && fieldDescriptor.equals(descriptor) && lastParameter >= 0) {
-                                assigned[0] = true;
+                            if (opcode == Opcodes.PUTFIELD && field.getName().equals(name)
+                                    && (fieldOwner.equals(owner) || sourceOwner.equals(owner))
+                                    && fieldDescriptor.equals(descriptor) && thisReceiver && lastParameter >= 0) {
+                                int parameterIndex = parameterIndex(arguments, lastParameter, fieldDescriptor);
+                                if (parameterIndex >= 0
+                                        && (hasBeanQualifier(qualifiersByParameter[parameterIndex], beanName)
+                                        || (fieldNameMatchesBeanName
+                                        && !hasQualifierAnnotation(qualifiersByParameter[parameterIndex])))) {
+                                    assigned[0] = true;
+                                }
                             }
+                            thisReceiver = false;
                             lastParameter = -1;
                         }
 
                         @Override
                         public void visitInsn(int opcode) {
                             if (opcode != Opcodes.NOP) {
+                                thisReceiver = false;
                                 lastParameter = -1;
                             }
+                        }
+
+                        @Override
+                        public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+                            branchSeen[0] = true;
+                            thisReceiver = false;
+                            lastParameter = -1;
+                        }
+
+                        @Override
+                        public void visitLookupSwitchInsn(
+                                org.objectweb.asm.Label defaultHandler, int[] keys,
+                                org.objectweb.asm.Label[] labels) {
+                            branchSeen[0] = true;
+                            thisReceiver = false;
+                            lastParameter = -1;
+                        }
+
+                        @Override
+                        public void visitTableSwitchInsn(
+                                int min, int max, org.objectweb.asm.Label defaultHandler,
+                                org.objectweb.asm.Label... labels) {
+                            branchSeen[0] = true;
+                            thisReceiver = false;
+                            lastParameter = -1;
+                        }
+
+                        @Override
+                        public void visitTryCatchBlock(
+                                org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                                org.objectweb.asm.Label handler, String type) {
+                            branchSeen[0] = true;
                         }
                     };
                 }
             }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            return assigned[0];
+            return assigned[0] && !branchSeen[0] && !hasNonConstructorFieldWrite(source, field);
         } catch (IOException | RuntimeException exception) {
             return false;
         }
     }
 
-    private boolean parameterDescriptor(Type[] arguments, int variable, String fieldDescriptor) {
+    private boolean hasNonConstructorFieldWrite(Class<?> source, java.lang.reflect.Field field) {
+        String fieldDescriptor = Type.getDescriptor(field.getType());
+        ClassLoader loader = classLoader();
+        for (Class<?> current = source; current != null && current != Object.class;
+             current = current.getSuperclass()) {
+            String resource = current.getName().replace('.', '/') + ".class";
+            try (InputStream input = loader.getResourceAsStream(resource)) {
+                if (input == null) {
+                    return true;
+                }
+                boolean[] written = {false};
+                new ClassReader(input).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                     String signature, String[] exceptions) {
+                        if ("<init>".equals(name) || "<clinit>".equals(name)) {
+                            return null;
+                        }
+                        return new MethodVisitor(Opcodes.ASM9) {
+                            @Override
+                            public void visitFieldInsn(int opcode, String owner, String name,
+                                                       String descriptor) {
+                                if (opcode != Opcodes.PUTFIELD || !field.getName().equals(name)
+                                        || !fieldDescriptor.equals(descriptor)) {
+                                    return;
+                                }
+                                try {
+                                    Class<?> referenceOwner = Class.forName(
+                                            owner.replace('/', '.'), false, loader);
+                                    if (field.equals(findField(referenceOwner, name))) {
+                                        written[0] = true;
+                                    }
+                                } catch (ClassNotFoundException | LinkageError | SecurityException exception) {
+                                    written[0] = true;
+                                }
+                            }
+                        };
+                    }
+                }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                if (written[0]) {
+                    return true;
+                }
+            } catch (IOException | RuntimeException exception) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Constructor<?> injectionConstructor(Class<?> source) {
+        Constructor<?>[] constructors = source.getDeclaredConstructors();
+        List<Constructor<?>> autowired = java.util.Arrays.stream(constructors)
+                .filter(candidate -> candidate.isAnnotationPresent(Autowired.class))
+                .toList();
+        if (autowired.size() == 1 && autowired.get(0).getAnnotation(Autowired.class).required()) {
+            return autowired.get(0);
+        }
+        return autowired.isEmpty() && constructors.length == 1 ? constructors[0] : null;
+    }
+
+    private boolean hasBeanQualifier(Annotation[] annotations, String beanName) {
+        for (Annotation annotation : annotations) {
+            if (annotation instanceof Qualifier qualifier && beanName.equals(qualifier.value())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasQualifierAnnotation(Annotation[] annotations) {
+        for (Annotation annotation : annotations) {
+            if (annotation instanceof Qualifier || annotation.annotationType().isAnnotationPresent(Qualifier.class)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int parameterIndex(Type[] arguments, int variable, String fieldDescriptor) {
         int local = 1;
-        for (Type argument : arguments) {
+        for (int index = 0; index < arguments.length; index++) {
+            Type argument = arguments[index];
             if (local == variable) {
-                return fieldDescriptor.equals(argument.getDescriptor());
+                return fieldDescriptor.equals(argument.getDescriptor()) ? index : -1;
             }
             local += argument.getSize();
         }
-        return false;
+        return -1;
     }
 
     private boolean relatedTypes(Class<?> first, Class<?> second) {
@@ -787,23 +1009,6 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         return method == null ? "" : Type.getMethodDescriptor(method);
     }
 
-    private HandlerSignature parseHandler(String value) {
-        if (isBlank(value)) {
-            return null;
-        }
-        int separator = value.indexOf('#');
-        int open = value.indexOf('(', separator + 1);
-        int close = value.lastIndexOf(')');
-        if (separator <= 0 || open <= separator || close < open) {
-            return null;
-        }
-        String parameters = value.substring(open + 1, close);
-        List<String> parameterTypes = parameters.isBlank()
-                ? List.of()
-                : List.of(parameters.split(",", -1));
-        return new HandlerSignature(value.substring(0, separator), value.substring(separator + 1, open), parameterTypes);
-    }
-
     private Relation relation(String serviceId, Fact endpoint, Fact method,
                               String invocationKind, String codeEvidenceId) {
         return relation(serviceId, endpoint, method, invocationKind, codeEvidenceId,
@@ -814,24 +1019,24 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
                               String invocationKind, String codeEvidenceId,
                               Confidence confidence, String proxyApplicability) {
         Map<String, String> attributes = new TreeMap<>();
-        attributes.put("securityKind", "AUTHORIZATION");
-        attributes.put("policySource", "METHOD");
-        attributes.put("annotationType", method.attributes().get("annotationType"));
-        attributes.put("invocationKind", invocationKind);
-        attributes.put("proxyApplicability", proxyApplicability);
-        if (method.attributes().get("expressionKind") != null) {
-            attributes.put("expressionKind", method.attributes().get("expressionKind"));
+        attributes.put(MapInBootConstants.RelationAttribute.SECURITY_KIND, MapInBootConstants.RelationSecurityKind.AUTHORIZATION);
+        attributes.put(MapInBootConstants.FactAttribute.POLICY_SOURCE, "METHOD");
+        attributes.put(MapInBootConstants.FactAttribute.ANNOTATION_TYPE, method.attributes().get(MapInBootConstants.FactAttribute.ANNOTATION_TYPE));
+        attributes.put(SecurityConstants.RelationAttribute.INVOCATION_KIND, invocationKind);
+        attributes.put(SecurityConstants.RelationAttribute.PROXY_APPLICABILITY, proxyApplicability);
+        if (method.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND) != null) {
+            attributes.put(MapInBootConstants.FactAttribute.EXPRESSION_KIND, method.attributes().get(MapInBootConstants.FactAttribute.EXPRESSION_KIND));
         }
-        if (method.attributes().get("requiredAuthority") != null) {
-            attributes.put("requiredAuthority", method.attributes().get("requiredAuthority"));
+        if (method.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY) != null) {
+            attributes.put(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY, method.attributes().get(MapInBootConstants.FactAttribute.REQUIRED_AUTHORITY));
         }
-        if (method.attributes().get("methodSecurityInfrastructure") != null) {
-            attributes.put("methodSecurityInfrastructure", method.attributes().get("methodSecurityInfrastructure"));
+        if (method.attributes().get(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE) != null) {
+            attributes.put(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE, method.attributes().get(MapInBootConstants.FactAttribute.METHOD_SECURITY_INFRASTRUCTURE));
         }
-        String sourceKey = endpoint.attributes().get("handler");
+        String sourceKey = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
         String sourceId = idGenerator.generate(serviceId, NodeType.HANDLER, sourceKey);
         String targetId = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, method.subjectKey());
-        Map<String, String> identity = Map.of("securityKind", "AUTHORIZATION", "policySource", "METHOD");
+        Map<String, String> identity = Map.of(MapInBootConstants.RelationAttribute.SECURITY_KIND, MapInBootConstants.RelationSecurityKind.AUTHORIZATION, MapInBootConstants.FactAttribute.POLICY_SOURCE, "METHOD");
         String id = idGenerator.generateEdge(sourceId, targetId, EdgeType.SECURED_BY, identity);
         Set<String> evidenceIds = new TreeSet<>();
         evidenceIds.addAll(endpoint.evidenceIds());
@@ -854,8 +1059,8 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         String key = "evidence|self-invocation|" + endpoint.subjectKey() + "|" + method.subjectKey();
         String id = idGenerator.generate(serviceId, NodeType.AUTHORIZATION, key);
         return new Evidence(id, EvidenceSource.CODE_PATTERN,
-                endpoint.attributes().get("handler") + " [호출 위치 " + location + "] -> "
-                        + method.attributes().get("handler"),
+                endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER) + " [호출 위치 " + location + "] -> "
+                        + method.attributes().get(MapInBootConstants.FactAttribute.HANDLER),
                 "Endpoint Handler에서 대상 Method Security 메서드로의 this 호출 확인; Proxy 보호 미적용 경로");
     }
 
@@ -946,9 +1151,6 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     ) {
     }
 
-    private record HandlerSignature(String className, String methodName, List<String> parameterTypes) {
-    }
-
     private record MethodLocation(String className, String methodName, String descriptor, int depth) {
         private MethodLocation(String className, String methodName, String descriptor) {
             this(className, methodName, descriptor, 0);
@@ -964,21 +1166,21 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
     ) {
     }
 
-    private record ReceiverValue(ReceiverKind kind, String fieldOwner, String fieldName) {
+    private record ReceiverValue(ReceiverKind kind, String fieldOwner, String fieldName, String fieldDescriptor) {
         private static ReceiverValue thisValue() {
-            return new ReceiverValue(ReceiverKind.THIS, null, null);
+            return new ReceiverValue(ReceiverKind.THIS, null, null, null);
         }
 
-        private static ReceiverValue field(String owner, String name) {
-            return new ReceiverValue(ReceiverKind.FIELD, owner, name);
+        private static ReceiverValue field(String owner, String name, String descriptor) {
+            return new ReceiverValue(ReceiverKind.FIELD, owner, name, descriptor);
         }
 
         private static ReceiverValue other() {
-            return new ReceiverValue(ReceiverKind.OTHER, null, null);
+            return new ReceiverValue(ReceiverKind.OTHER, null, null, null);
         }
 
         private static ReceiverValue unknown() {
-            return new ReceiverValue(ReceiverKind.UNKNOWN, null, null);
+            return new ReceiverValue(ReceiverKind.UNKNOWN, null, null, null);
         }
     }
 
@@ -989,13 +1191,18 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         UNKNOWN
     }
 
-    private record CallPath(CallPathKind kind, String location) {
+    private record CallPath(
+            CallPathKind kind,
+            String location,
+            boolean depthLimitReached,
+            boolean unreadablePath
+    ) {
         private static CallPath none() {
-            return new CallPath(CallPathKind.NONE, null);
+            return new CallPath(CallPathKind.NONE, null, false, false);
         }
 
         private static CallPath unknown() {
-            return new CallPath(CallPathKind.UNKNOWN, null);
+            return new CallPath(CallPathKind.UNKNOWN, null, false, false);
         }
     }
 
@@ -1004,6 +1211,7 @@ public class MethodSecurityAnalysisAdapter extends AbstractAnalysisAdapter {
         EXTERNAL_CONFIRMED,
         EXTERNAL_UNCONFIRMED,
         SELF_INVOCATION,
+        DEPTH_LIMIT,
         UNKNOWN
     }
 

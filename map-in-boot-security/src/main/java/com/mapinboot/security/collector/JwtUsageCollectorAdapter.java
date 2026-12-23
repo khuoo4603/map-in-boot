@@ -1,5 +1,7 @@
 package com.mapinboot.security.collector;
 
+import com.mapinboot.security.common.SecurityConstants;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.AbstractCollectorAdapter;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -22,7 +24,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
@@ -32,16 +33,9 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 // JWT Claim·서명·검증 코드 패턴의 Fact·Evidence 수집
 public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
-    private static final String TYPE = "JWT_USAGE";
     private static final String JWT_CLAIMS_BUILDER = "com/nimbusds/jwt/JWTClaimsSet$Builder";
     private static final String JWT_CLAIMS_SET = "com/nimbusds/jwt/JWTClaimsSet";
     private static final String SIGNED_JWT = "com/nimbusds/jwt/SignedJWT";
-    private static final String SPRING_JWT = "org/springframework/security/oauth2/jwt/Jwt";
-    private static final String JAVA_MAP = "java/util/Map";
-    private static final String JWT_DECODER = "org/springframework/security/oauth2/jwt/JwtDecoder";
-    private static final String NIMBUS_JWT_DECODER = "org/springframework/security/oauth2/jwt/NimbusJwtDecoder";
-    private static final String JWT_DECODERS = "org/springframework/security/oauth2/jwt/JwtDecoders";
-    private static final String JWT_VALIDATORS = "org/springframework/security/oauth2/jwt/JwtValidators";
     private static final String JWS_OBJECT = "com/nimbusds/jose/JWSObject";
     private static final Set<String> NIMBUS_VERIFIERS = Set.of(
             "com/nimbusds/jose/crypto/RSASSAVerifier",
@@ -52,21 +46,21 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
     public JwtUsageCollectorAdapter() {
-        super("security-jwt-usage", "JWT Claim·서명·검증 코드 패턴 수집", Set.of(TYPE));
+        super(SecurityConstants.AdapterId.SECURITY_JWT_USAGE, "JWT Claim·서명·검증 코드 패턴 수집", Set.of(MapInBootConstants.FactType.JWT_USAGE));
     }
 
     // ApplicationContext Bean 타입 기반 JWT 사용 Bytecode 수집
     @Override
     public CollectionResult collect(CollectionContext context) {
         if (context == null || context.applicationContext() == null || isBlank(context.serviceId())) {
-            return unavailable("수집 실행 문맥 또는 서비스 식별 정보 부재");
+            return CollectionResult.unavailable(id(), "수집 실행 문맥 또는 서비스 식별 정보 부재");
         }
         if (!(context.applicationContext() instanceof ConfigurableApplicationContext)) {
-            return unavailable("ConfigurableApplicationContext 미지원");
+            return CollectionResult.unavailable(id(), "ConfigurableApplicationContext 미지원");
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "JWT 사용");
+                context.applicationContext(), context, id(), "JWT 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         Set<Class<?>> targetClasses = discovery.targetClasses();
         boolean partial = discovery.partial();
@@ -106,22 +100,22 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
             String evidenceId = idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA,
                     "evidence|" + subjectKey);
             TreeMap<String, String> attributes = new TreeMap<>();
-            attributes.put("apiDescriptor", usage.apiDescriptor());
-            attributes.put("apiName", usage.apiName());
-            attributes.put("apiOwner", usage.apiOwner().replace('/', '.'));
-            attributes.put("apiType", usage.apiType());
-            attributes.put("codeLocation", usage.codeLocation());
-            attributes.put("operation", usage.operation());
-            attributes.put("occurrence", Integer.toString(usage.occurrence()));
+            attributes.put(MapInBootConstants.FactAttribute.API_DESCRIPTOR, usage.apiDescriptor());
+            attributes.put(MapInBootConstants.FactAttribute.API_NAME, usage.apiName());
+            attributes.put(MapInBootConstants.FactAttribute.API_OWNER, usage.apiOwner().replace('/', '.'));
+            attributes.put(MapInBootConstants.FactAttribute.API_TYPE, usage.apiType());
+            attributes.put(MapInBootConstants.FactAttribute.CODE_LOCATION, usage.codeLocation());
+            attributes.put(MapInBootConstants.FactAttribute.OPERATION, usage.operation());
+            attributes.put(MapInBootConstants.FactAttribute.OCCURRENCE, Integer.toString(usage.occurrence()));
             if (usage.claimName() != null) {
-                attributes.put("claimName", usage.claimName());
+                attributes.put(MapInBootConstants.FactAttribute.CLAIM_NAME, usage.claimName());
             }
             if (usage.verificationKind() != null) {
                 attributes.put("verificationKind", usage.verificationKind());
             }
             facts.add(new Fact(
                     idGenerator.generate(context.serviceId(), NodeType.SECURITY_DATA, "fact|" + subjectKey),
-                    TYPE,
+                    MapInBootConstants.FactType.JWT_USAGE,
                     subjectKey,
                     attributes,
                     List.of(evidenceId)));
@@ -152,10 +146,6 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
         }
     }
 
-    private CollectionResult unavailable(String summary) {
-        return new CollectionResult(id(), List.of(), List.of(), AnalysisStatus.UNKNOWN,
-                List.of(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE, summary)));
-    }
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
@@ -229,6 +219,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         @Override
         public void visitLdcInsn(Object value) {
+            // 상수 문자열만 Claim 이름 추적 대상으로 보존
             pushValue(value instanceof String string ? new StackValue(string, null) : StackValue.unknown(),
                     value instanceof Long || value instanceof Double ? 2 : 1);
         }
@@ -291,6 +282,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         @Override
         public void visitJumpInsn(int opcode, org.objectweb.asm.Label label) {
+            // 분기 이후 Stack 출처를 이어 붙이지 않아 동적 경로 Claim을 추정하지 않음
             stack.clear();
         }
 
@@ -323,6 +315,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         @Override
         public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+            // JWT API 호출과 Claims Map 접근을 호출 위치 기준으로 연결
             List<StackValue> arguments = arguments(descriptor);
             StackValue receiver = opcode == Opcodes.INVOKESTATIC ? null : peek();
             List<String> argumentLiterals = arguments.stream().map(StackValue::literal).toList();
@@ -335,7 +328,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
                 usages.add(new Usage(operation, apiType(owner), codeLocation, owner, name, descriptor,
                         claimName, verificationKind, occurrence++));
             }
-            if (JAVA_MAP.equals(owner) && "get".equals(name) && receiver != null
+            if (SecurityConstants.BytecodeType.JAVA_MAP.equals(owner) && "get".equals(name) && receiver != null
                     && receiver.jwtClaimsUsageIndex() != null && !argumentLiterals.isEmpty()) {
                 attachClaimName(receiver.jwtClaimsUsageIndex(), argumentLiterals.get(0));
             }
@@ -389,7 +382,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
 
         private boolean isJwtClaimsMap(String owner, String name, int usageIndex) {
             return usageIndex >= 0 && "getClaims".equals(name)
-                    && (SPRING_JWT.equals(owner) || JWT_CLAIMS_SET.equals(owner));
+                    && (SecurityConstants.BytecodeType.JWT.equals(owner) || JWT_CLAIMS_SET.equals(owner));
         }
 
         private void attachClaimName(int usageIndex, String claimName) {
@@ -412,7 +405,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
                     default -> null;
                 };
             }
-            if (SPRING_JWT.equals(owner) || JWT_CLAIMS_SET.equals(owner)) {
+            if (SecurityConstants.BytecodeType.JWT.equals(owner) || JWT_CLAIMS_SET.equals(owner)) {
                 if ("getSubject".equals(name)) {
                     return "sub";
                 }
@@ -428,7 +421,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
                     && Set.of("subject", "issuer", "audience", "claim").contains(name)) {
                 return "WRITE";
             }
-            if ((SPRING_JWT.equals(owner) || JWT_CLAIMS_SET.equals(owner))
+            if ((SecurityConstants.BytecodeType.JWT.equals(owner) || JWT_CLAIMS_SET.equals(owner))
                     && Set.of("getSubject", "getClaim", "getClaims").contains(name)) {
                 return "READ";
             }
@@ -438,25 +431,25 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
             if (SIGNED_JWT.equals(owner) && "verify".equals(name)) {
                 return "VERIFY";
             }
-            if (JWT_DECODER.equals(owner) && "decode".equals(name)) {
+            if (SecurityConstants.BytecodeType.JWT_DECODER.equals(owner) && "decode".equals(name)) {
                 return "VERIFY";
             }
-            if (NIMBUS_JWT_DECODER.equals(owner) && "decode".equals(name)) {
+            if (SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER.equals(owner) && "decode".equals(name)) {
                 return "VERIFY";
             }
-            if (NIMBUS_JWT_DECODER.equals(owner) && name.startsWith("with")) {
+            if (SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER.equals(owner) && name.startsWith("with")) {
                 return "VERIFY_CONFIGURATION";
             }
-            if (JWT_DECODERS.equals(owner) && name.startsWith("from")) {
+            if (SecurityConstants.BytecodeType.JWT_DECODERS.equals(owner) && name.startsWith("from")) {
                 return "VERIFY_CONFIGURATION";
             }
-            if (JWT_VALIDATORS.equals(owner) && name.startsWith("create")) {
+            if (SecurityConstants.BytecodeType.JWT_VALIDATORS.equals(owner) && name.startsWith("create")) {
                 return "VERIFY_CONFIGURATION";
             }
-            if (NIMBUS_JWT_DECODER.equals(owner) && "setJwtValidator".equals(name)) {
+            if (SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER.equals(owner) && "setJwtValidator".equals(name)) {
                 return "VERIFY_CONFIGURATION";
             }
-            if (owner.startsWith(NIMBUS_JWT_DECODER + "$") && "build".equals(name)) {
+            if (owner.startsWith(SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER + "$") && "build".equals(name)) {
                 return "VERIFY_CONFIGURATION";
             }
             if (JWS_OBJECT.equals(owner) && "verify".equals(name)) {
@@ -485,19 +478,19 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
             if (JWT_CLAIMS_SET.equals(owner)) {
                 return "NIMBUS_CLAIMS_SET";
             }
-            if (SPRING_JWT.equals(owner)) {
+            if (SecurityConstants.BytecodeType.JWT.equals(owner)) {
                 return "SPRING_SECURITY_JWT";
             }
             if (SIGNED_JWT.equals(owner)) {
                 return "NIMBUS_SIGNED_JWT";
             }
-            if (JWT_DECODER.equals(owner)) {
+            if (SecurityConstants.BytecodeType.JWT_DECODER.equals(owner)) {
                 return "SPRING_SECURITY_JWT_DECODER";
             }
-            if (NIMBUS_JWT_DECODER.equals(owner) || owner.startsWith(NIMBUS_JWT_DECODER + "$")) {
+            if (SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER.equals(owner) || owner.startsWith(SecurityConstants.BytecodeType.NIMBUS_JWT_DECODER + "$")) {
                 return "SPRING_SECURITY_NIMBUS_DECODER";
             }
-            if (JWT_DECODERS.equals(owner) || JWT_VALIDATORS.equals(owner)) {
+            if (SecurityConstants.BytecodeType.JWT_DECODERS.equals(owner) || SecurityConstants.BytecodeType.JWT_VALIDATORS.equals(owner)) {
                 return "SPRING_SECURITY_JWT_VALIDATION";
             }
             if (JWS_OBJECT.equals(owner) || NIMBUS_VERIFIERS.contains(owner)) {

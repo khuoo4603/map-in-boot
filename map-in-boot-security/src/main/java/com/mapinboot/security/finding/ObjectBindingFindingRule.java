@@ -1,5 +1,6 @@
 package com.mapinboot.security.finding;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
@@ -18,8 +19,8 @@ import java.util.stream.Collectors;
 
 // 독립 객체 인가 요구와 완결된 접근 경로의 불일치 평가
 public final class ObjectBindingFindingRule {
-    private static final String REQUIREMENT_TYPE = "OBJECT_AUTHORIZATION_REQUIREMENT";
-    private static final String PATH_TYPE = "OBJECT_ACCESS_PATH";
+    private static final String RULE_ID = "OBJECT_BINDING";
+
     private static final Set<String> POSITIVE_OUTCOMES = Set.of("UNGUARDED", "SOURCE_MISMATCH");
 
     private final FindingIdGenerator idGenerator = new FindingIdGenerator();
@@ -30,30 +31,31 @@ public final class ObjectBindingFindingRule {
         }
         Map<String, Evidence> evidenceById = evidenceById(report);
         Set<String> availableEvidence = evidenceById.keySet();
-        Map<String, Fact> requirements = factsBySubject(report, REQUIREMENT_TYPE);
-        Map<String, Fact> paths = factsBySubject(report, PATH_TYPE);
-        List<Fact> checks = facts(report, "OBJECT_AUTHORIZATION");
+        Map<String, Fact> requirements = factsBySubject(report, MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT);
+        Map<String, Fact> paths = factsBySubject(report, MapInBootConstants.FactType.OBJECT_ACCESS_PATH);
+        List<Fact> checks = FindingData.facts(report, MapInBootConstants.FactType.OBJECT_AUTHORIZATION);
         Map<String, Finding> findings = new LinkedHashMap<>();
 
         for (Fact requirement : requirements.values()) {
-            if (!hasEvidence(requirement, availableEvidence)) {
+            if (!FindingData.hasEvidence(requirement, availableEvidence)) {
                 continue;
             }
             for (Fact path : paths.values()) {
+                // 선언된 요구와 완전 지원 경로가 연결되고 Evidence가 유효한 경우만 확정 Finding
                 if (!matches(requirement, path)
-                        || !POSITIVE_OUTCOMES.contains(path.attributes().get("pathOutcome"))
-                        || !"COMPLETE_SUPPORTED_PATH".equals(path.attributes().get("coverage"))
-                        || !hasEvidence(path, availableEvidence)) {
+                        || !POSITIVE_OUTCOMES.contains(path.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))
+                        || !"COMPLETE_SUPPORTED_PATH".equals(path.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))
+                        || !FindingData.hasEvidence(path, availableEvidence)) {
                     continue;
                 }
                 Set<String> evidenceIds = new TreeSet<>(requirement.evidenceIds());
                 evidenceIds.addAll(path.evidenceIds());
                 Finding finding = new Finding(
-                        idGenerator.generate("OBJECT_BINDING", List.of(
+                        idGenerator.generate(RULE_ID, List.of(
                                 requirement.subjectKey(), path.subjectKey())),
-                        "OBJECT_BINDING",
+                        RULE_ID,
                         "객체 인가 요구와 접근 경로 불일치",
-                        path.attributes().get("pathOutcome") + " 경로에서 선언된 객체 인가 요구의 실효 보호가 확인되지 않았습니다.",
+                        path.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME) + " 경로에서 선언된 객체 인가 요구의 실효 보호가 확인되지 않았습니다.",
                         Confidence.CONFIRMED,
                         List.of(),
                         List.of(),
@@ -79,25 +81,25 @@ public final class ObjectBindingFindingRule {
             Map<String, Finding> findings
     ) {
         Map<String, List<Fact>> byHandler = checks.stream()
-                .filter(fact -> "ASSIGNMENT_DENY".equals(fact.attributes().get("checkKind")))
-                .filter(fact -> !isBlank(fact.attributes().get("handler")))
-                .filter(fact -> hasEvidence(fact, availableEvidence))
-                .collect(Collectors.groupingBy(fact -> fact.attributes().get("handler")));
-        Map<String, List<Fact>> requirementsByHandler = facts(report, REQUIREMENT_TYPE).stream()
-                .filter(fact -> !isBlank(fact.attributes().get("handler")))
-                .collect(Collectors.groupingBy(fact -> fact.attributes().get("handler")));
+                .filter(fact -> "ASSIGNMENT_DENY".equals(fact.attributes().get(MapInBootConstants.FactAttribute.CHECK_KIND)))
+                .filter(fact -> !isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
+                .filter(fact -> FindingData.hasEvidence(fact, availableEvidence))
+                .collect(Collectors.groupingBy(fact -> fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)));
+        Map<String, List<Fact>> requirementsByHandler = FindingData.facts(report, MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT).stream()
+                .filter(fact -> !isBlank(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
+                .collect(Collectors.groupingBy(fact -> fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)));
         Set<String> confirmedRequirements = new java.util.HashSet<>();
         for (Fact path : paths) {
-            if (POSITIVE_OUTCOMES.contains(path.attributes().get("pathOutcome"))
-                    && "COMPLETE_SUPPORTED_PATH".equals(path.attributes().get("coverage"))) {
-                confirmedRequirements.add(path.attributes().get("requirementKey"));
+            if (POSITIVE_OUTCOMES.contains(path.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))
+                    && "COMPLETE_SUPPORTED_PATH".equals(path.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))) {
+                confirmedRequirements.add(path.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KEY));
             }
         }
 
         for (Fact requirement : requirements) {
-            String handler = requirement.attributes().get("handler");
-            String expectedSource = requirement.attributes().get("principalSource");
-            if (!"ASSIGNMENT".equals(requirement.attributes().get("requirementKind"))
+            String handler = requirement.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+            String expectedSource = requirement.attributes().get(MapInBootConstants.FactAttribute.PRINCIPAL_SOURCE);
+            if (!"ASSIGNMENT".equals(requirement.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KIND))
                     || isBlank(handler) || isBlank(expectedSource)
                     || confirmedRequirements.contains(requirement.subjectKey())
                     || requirementsByHandler.getOrDefault(handler, List.of()).size() != 1
@@ -106,13 +108,13 @@ public final class ObjectBindingFindingRule {
             }
             List<Fact> handlerChecks = byHandler.getOrDefault(handler, List.of());
             if (handlerChecks.isEmpty() || handlerChecks.stream().anyMatch(check ->
-                    expectedSource.equals(check.attributes().get("credentialSource")))) {
+                    expectedSource.equals(check.attributes().get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE)))) {
                 continue;
             }
             List<Fact> mismatches = handlerChecks.stream()
-                    .filter(check -> !isBlank(check.attributes().get("credentialSource")))
-                    .filter(check -> !expectedSource.equals(check.attributes().get("credentialSource")))
-                    .filter(check -> isBlank(check.attributes().get("resourceType"))
+                    .filter(check -> !isBlank(check.attributes().get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE)))
+                    .filter(check -> !expectedSource.equals(check.attributes().get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE)))
+                    .filter(check -> isBlank(check.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE))
                             || expectedResourceMatches(requirement, check))
                     .filter(check -> hasCodeEvidence(evidenceById, check))
                     .toList();
@@ -122,12 +124,12 @@ public final class ObjectBindingFindingRule {
             Set<String> evidenceIds = new TreeSet<>(requirement.evidenceIds());
             mismatches.forEach(check -> evidenceIds.addAll(check.evidenceIds()));
             Finding finding = new Finding(
-                    idGenerator.generate("OBJECT_BINDING", List.of(requirement.subjectKey(), "source-mismatch")),
-                    "OBJECT_BINDING",
+                    idGenerator.generate(RULE_ID, List.of(requirement.subjectKey(), "source-mismatch")),
+                    RULE_ID,
                     "객체 인가 인증정보 출처 불일치 가능성",
                     "선언된 " + expectedSource + " 보호 요구와 동일 Handler의 ASSIGNMENT_DENY 검사에서 "
                             + String.join(", ", mismatches.stream()
-                                    .map(check -> check.attributes().get("credentialSource")).distinct().sorted().toList())
+                                    .map(check -> check.attributes().get(MapInBootConstants.FactAttribute.CREDENTIAL_SOURCE)).distinct().sorted().toList())
                             + " 출처가 확인되었습니다. 검사 대상 객체 동일성과 전체 거부 집행 경로는 확정되지 않아 검토가 필요합니다.",
                     Confidence.LIKELY,
                     List.of(),
@@ -142,7 +144,7 @@ public final class ObjectBindingFindingRule {
         Evidence declaration = evidenceById.values().stream()
                 .filter(evidence -> requirement.evidenceIds().contains(evidence.id()))
                 .filter(evidence -> evidence.source() == EvidenceSource.DECLARATION)
-                .filter(evidence -> same(requirement.attributes().get("declaringMethod"), evidence.location()))
+                .filter(evidence -> same(requirement.attributes().get(MapInBootConstants.FactAttribute.DECLARING_METHOD), evidence.location()))
                 .findFirst()
                 .orElse(null);
         return declaration != null;
@@ -152,24 +154,17 @@ public final class ObjectBindingFindingRule {
         return evidenceById.values().stream()
                 .anyMatch(evidence -> check.evidenceIds().contains(evidence.id())
                         && evidence.source() == EvidenceSource.CODE_PATTERN
-                        && same(check.attributes().get("codeLocation"), evidence.location()));
+                        && same(check.attributes().get(MapInBootConstants.FactAttribute.CODE_LOCATION), evidence.location()));
     }
 
     private boolean expectedResourceMatches(Fact requirement, Fact check) {
-        return same(requirement.attributes().get("resourceType"), check.attributes().get("resourceType"));
+        return same(requirement.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE), check.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE));
     }
 
-
-    private List<Fact> facts(AnalysisReport report, String type) {
-        return report.collectionReport().facts().stream()
-                .filter(fact -> fact != null && type.equals(fact.type()))
-                .sorted(Comparator.comparing(Fact::subjectKey).thenComparing(Fact::id))
-                .toList();
-    }
 
     private Map<String, Fact> factsBySubject(AnalysisReport report, String type) {
         Map<String, Fact> factsBySubject = new LinkedHashMap<>();
-        for (Fact fact : facts(report, type)) {
+        for (Fact fact : FindingData.facts(report, type)) {
             Fact existing = factsBySubject.putIfAbsent(fact.subjectKey(), fact);
             if (existing != null && !existing.equals(fact)) {
                 throw new MapInBootException(ErrorCode.INVALID_STATE,
@@ -180,15 +175,9 @@ public final class ObjectBindingFindingRule {
     }
 
     private boolean matches(Fact requirement, Fact path) {
-        return same(requirement.attributes().get("handler"), path.attributes().get("handler"))
-                && same(requirement.attributes().get("resourceType"), path.attributes().get("resourceType"))
-                && same(requirement.subjectKey(), path.attributes().get("requirementKey"));
-    }
-
-    private boolean hasEvidence(Fact fact, Set<String> availableEvidence) {
-        return fact != null && !fact.evidenceIds().isEmpty()
-                && fact.evidenceIds().stream().allMatch(id -> !isBlank(id))
-                && availableEvidence.containsAll(fact.evidenceIds());
+        return same(requirement.attributes().get(MapInBootConstants.FactAttribute.HANDLER), path.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                && same(requirement.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE), path.attributes().get(MapInBootConstants.FactAttribute.RESOURCE_TYPE))
+                && same(requirement.subjectKey(), path.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KEY));
     }
 
     private Map<String, Evidence> evidenceById(AnalysisReport report) {

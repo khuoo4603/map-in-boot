@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
   const tabs = [
     { id: "properties", label: "속성" },
@@ -287,6 +289,7 @@
   }
 
   function relatedFindings(snapshot, selection, controllerGroups = [], graph = null, displayModel = null, overviewRouting = null) {
+    // 복합 표시 항목 선택을 원본 Node·Edge ID로 펼쳐 연결 Finding 확인
     const findings = snapshot && Array.isArray(snapshot.findings) ? snapshot.findings : [];
     if (!selection) return [];
     if (graph && displayModel && overviewRouting) {
@@ -333,6 +336,7 @@
   }
 
   function directRelations(graph, selection, controllerGroups = [], snapshot = null, displayModel = null, overviewRouting = null) {
+    // 선택 표시 항목과 원본 Graph 관계의 참조를 함께 보존해 상세 관계 구성
     if (!graph || !selection) return [];
     if (displayModel && overviewRouting) {
       const scope = resolveOverviewSelection(graph, selection, controllerGroups, snapshot, displayModel, overviewRouting);
@@ -364,6 +368,7 @@
   }
 
   function resolveOverviewSelection(graph, selection, controllerGroups, snapshot, displayModel, overviewRouting) {
+    // Overview 표시 인스턴스·복합 카드 선택을 실제 Graph 식별자와 경로로 환원
     const nodeIds = new Set();
     const edgeIds = new Set();
     const displayItemIds = new Set();
@@ -418,13 +423,13 @@
     } else if (selection.kind === "node") {
       seedNodeIds.add(selection.id);
       const node = graphNodeById.get(selection.id);
-      if (node && node.type === "ENDPOINT" && window.MapInBootFlow) {
+      if (node && node.type === GRAPH_NODE_TYPE.ENDPOINT && window.MapInBootFlow) {
         const index = window.MapInBootFlow.createIndex(graph);
         const mapping = index.handlerFor(node.id);
         if (mapping.status === "CONFIRMED") nodeIds.add(mapping.node.id);
         const chain = index.firstMatchedChain(node.id);
         if (chain.status === "CONFIRMED") nodeIds.add(chain.chain.id);
-      } else if (node && node.type === "HANDLER" && window.MapInBootFlow) {
+      } else if (node && node.type === GRAPH_NODE_TYPE.HANDLER && window.MapInBootFlow) {
         window.MapInBootFlow.createIndex(graph).endpointsForHandler(node.id)
           .forEach((mapping) => nodeIds.add(mapping.endpoint.id));
       }
@@ -549,6 +554,7 @@
   }
 
   function related(graph, selection, controllerGroups = [], snapshot = null, displayModel = null, overviewRouting = null) {
+    // 현재 View 모델의 직접 이웃과 묶음 항목을 Inspector 기준으로 계산
     if (displayModel && overviewRouting) {
       return resolveOverviewSelection(graph, selection, controllerGroups, snapshot, displayModel, overviewRouting);
     }
@@ -583,7 +589,7 @@
       return { nodeIds, edgeIds };
     }
     const selectedNode = selection.kind === "node" && graph.nodes.find((node) => node.id === selection.id);
-    if (selectedNode && selectedNode.type === "ENDPOINT" && window.MapInBootFlow
+    if (selectedNode && selectedNode.type === GRAPH_NODE_TYPE.ENDPOINT && window.MapInBootFlow
       && typeof window.MapInBootFlow.deriveEndpointGraph === "function") {
       const detail = window.MapInBootFlow.deriveEndpointGraph(graph, selection.id);
       detail.nodes.forEach((node) => nodeIds.add(node.id));
@@ -716,24 +722,24 @@
       if (selection.kind === "node") {
         const attributes = item.attributes || {};
         const display = nodeDisplay(item);
-        if (item.type === "ENDPOINT") {
+        if (item.type === GRAPH_NODE_TYPE.ENDPOINT) {
           return [attributes.httpMethod, attributes.path].filter(Boolean).join(" ") || display.primary;
         }
-        if (item.type === "APPLICATION") return attributes.applicationName || attributes.applicationClass || display.primary || item.label;
-        if (item.type === "SERVLET") return attributes.servletName || attributes.servletClass || display.primary || item.label;
-        if (item.type === "HANDLER") return shortHandlerSignature(attributes.handler || item.label || display.primary);
-        if (item.type === "SECURITY_CHAIN") return attributes.proxyBeanName || attributes.chainKey || attributes.matcherCondition || display.primary || item.label;
-        if (item.type === "FILTER") return attributes.registrationName || attributes.filterClass || display.primary || item.label;
-        if (item.type === "AUTHENTICATION" && attributes.authenticationKind) {
+        if (item.type === GRAPH_NODE_TYPE.APPLICATION) return attributes.applicationName || attributes.applicationClass || display.primary || item.label;
+        if (item.type === GRAPH_NODE_TYPE.SERVLET) return attributes.servletName || attributes.servletClass || display.primary || item.label;
+        if (item.type === GRAPH_NODE_TYPE.HANDLER) return shortHandlerSignature(attributes.handler || item.label || display.primary);
+        if (item.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return attributes.proxyBeanName || attributes.chainKey || attributes.matcherCondition || display.primary || item.label;
+        if (item.type === GRAPH_NODE_TYPE.FILTER) return attributes.registrationName || attributes.filterClass || display.primary || item.label;
+        if (item.type === GRAPH_NODE_TYPE.AUTHENTICATION && attributes.authenticationKind) {
           return attributeValue("authenticationKind", attributes.authenticationKind);
         }
-        if (item.type === "AUTHORIZATION") {
+        if (item.type === GRAPH_NODE_TYPE.AUTHORIZATION) {
           if (attributes.factType === "OBJECT_AUTHORIZATION_REQUIREMENT" || attributes.factType === "OBJECT_ACCESS_PATH") {
             return attributeValue("factType", attributes.factType);
           }
           if (attributes.policyKind) return attributeValue("policyKind", attributes.policyKind);
         }
-        if (item.type === "BUSINESS_SECURITY_STATE") return attributes.stateName || display.primary || item.label;
+        if (item.type === GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE) return attributes.stateName || display.primary || item.label;
         return display.primary || item.label;
       }
       return displayId("edge", item.id);
@@ -741,18 +747,18 @@
 
     function headerAttributeKeys(item) {
       const attributes = item.attributes || {};
-      if (item.type === "APPLICATION") return attributes.applicationName ? ["applicationName"] : attributes.applicationClass ? ["applicationClass"] : [];
-      if (item.type === "SERVLET") return attributes.servletName ? ["servletName"] : attributes.servletClass ? ["servletClass"] : [];
-      if (item.type === "ENDPOINT") return ["httpMethod", "path", "handler"];
-      if (item.type === "HANDLER") return [];
-      if (item.type === "SECURITY_CHAIN") return attributes.proxyBeanName ? ["proxyBeanName"]
+      if (item.type === GRAPH_NODE_TYPE.APPLICATION) return attributes.applicationName ? ["applicationName"] : attributes.applicationClass ? ["applicationClass"] : [];
+      if (item.type === GRAPH_NODE_TYPE.SERVLET) return attributes.servletName ? ["servletName"] : attributes.servletClass ? ["servletClass"] : [];
+      if (item.type === GRAPH_NODE_TYPE.ENDPOINT) return ["httpMethod", "path", "handler"];
+      if (item.type === GRAPH_NODE_TYPE.HANDLER) return [];
+      if (item.type === GRAPH_NODE_TYPE.SECURITY_CHAIN) return attributes.proxyBeanName ? ["proxyBeanName"]
         : attributes.chainKey ? ["chainKey"] : attributes.matcherCondition ? ["matcherCondition"] : [];
-      if (item.type === "FILTER") return attributes.registrationName ? ["registrationName"]
+      if (item.type === GRAPH_NODE_TYPE.FILTER) return attributes.registrationName ? ["registrationName"]
         : attributes.filterClass ? ["filterClass"] : [];
-      if (item.type === "AUTHENTICATION") return attributes.authenticationKind ? ["authenticationKind"] : [];
-      if (item.type === "AUTHORIZATION") return attributes.factType === "OBJECT_AUTHORIZATION_REQUIREMENT"
+      if (item.type === GRAPH_NODE_TYPE.AUTHENTICATION) return attributes.authenticationKind ? ["authenticationKind"] : [];
+      if (item.type === GRAPH_NODE_TYPE.AUTHORIZATION) return attributes.factType === "OBJECT_AUTHORIZATION_REQUIREMENT"
         || attributes.factType === "OBJECT_ACCESS_PATH" ? ["factType"] : attributes.policyKind ? ["policyKind"] : [];
-      if (item.type === "SECURITY_DATA") {
+      if (item.type === GRAPH_NODE_TYPE.SECURITY_DATA) {
         if (attributes.dataKind) return ["dataKind"];
         if (attributes.operation === "VERIFY_CONFIGURATION" || attributes.verificationKind === "CONFIGURATION") {
           return ["operation", "verificationKind"];
@@ -764,12 +770,13 @@
         if (attributes.apiType === "PRINCIPAL") return ["apiType"];
         return attributes.dataType ? ["dataType"] : attributes.securityKind ? ["securityKind"] : [];
       }
-      if (item.type === "BUSINESS_SECURITY_STATE") return attributes.stateName ? ["stateName"]
+      if (item.type === GRAPH_NODE_TYPE.BUSINESS_SECURITY_STATE) return attributes.stateName ? ["stateName"]
         : ["factType", "stateAction"];
       return [];
     }
 
     function appendEvidence(parent, snapshot, ids, showRawIds = false, heading = "근거") {
+      // Snapshot에 실제 등록된 Evidence만 렌더링하고 누락 참조는 별도 상태로 표시
       if (heading) appendHeading(parent, heading);
       const evidenceIds = Array.from(new Set(copyIds(ids)));
       if (evidenceIds.length === 0) {
@@ -914,7 +921,7 @@
       if (!mappings.length) return;
       const architecture = snapshot && snapshot.runtimeArchitecture || {};
       const components = architecture.components || [];
-      const graphFilters = (current.graph && current.graph.nodes || []).filter((node) => node.type === "FILTER");
+      const graphFilters = (current.graph && current.graph.nodes || []).filter((node) => node.type === GRAPH_NODE_TYPE.FILTER);
       const contextTargets = targets.filter((target) => ["SERVLET_CONTEXT", "TOMCAT_CONTEXT"].includes(target.kind));
       const scopedMappings = contextTargets.length ? mappings.filter((mapping) => contextTargets.some((target) =>
         mapping.contextId === target.contextId && (target.kind !== "TOMCAT_CONTEXT" || mapping.parentId === target.id))) : mappings;
@@ -940,13 +947,15 @@
         && adapterIds.includes(component.parentId));
       if (!entries.length) return;
       appendHeading(parent, "등록된 MVC 처리 구성");
-      entries.forEach((component) => {
-        const block = appendElement(parent, "div", "inspector-relation");
-        appendRow(block, "구성 유형", component.kind);
-        appendRow(block, "구현 클래스", component.className || "확인 불가");
-        appendAttributes(block, component.attributes);
-        appendRuntimeEvidence(block, snapshot, component.evidenceIds);
-      });
+      entries.forEach((component) => appendComponentDetails(parent, snapshot, component));
+    }
+
+    function appendComponentDetails(parent, snapshot, component) {
+      const block = appendElement(parent, "div", "inspector-relation");
+      appendRow(block, "구성 유형", component.kind);
+      appendRow(block, "구현 클래스", component.className || "확인 불가");
+      appendAttributes(block, component.attributes);
+      appendRuntimeEvidence(block, snapshot, component.evidenceIds);
     }
 
     function appendHostConfigurationDetails(parent, snapshot, item) {
@@ -956,13 +965,7 @@
         && (!item.contextId || component.contextId === item.contextId));
       if (!related.length) return;
       appendHeading(parent, "웹 서버 내부 구성");
-      related.forEach((component) => {
-        const block = appendElement(parent, "div", "inspector-relation");
-        appendRow(block, "구성 유형", component.kind);
-        appendRow(block, "구현 클래스", component.className || "확인 불가");
-        appendAttributes(block, component.attributes);
-        appendRuntimeEvidence(block, snapshot, component.evidenceIds);
-      });
+      related.forEach((component) => appendComponentDetails(parent, snapshot, component));
     }
 
     function appendNodeButton(parent, node, direction) {
@@ -989,7 +992,7 @@
         const componentById = new Map(components.map((component) => [component.id, component]));
         const areaFor = (kind) => {
           if (kind === "APPLICATION_CONTEXT" || kind === "WEB_SERVER" || String(kind).startsWith("TOMCAT_")) return "WEB_SERVER";
-          if (String(kind).startsWith("SERVLET")) return "SERVLET";
+          if (String(kind).startsWith(GRAPH_NODE_TYPE.SERVLET)) return GRAPH_NODE_TYPE.SERVLET;
           if (String(kind).startsWith("HANDLER_") || ["ARGUMENT_RESOLVER", "MESSAGE_CONVERTER", "MVC_INTERCEPTOR", "EXCEPTION_RESOLVER"].includes(kind)) return "MVC";
           return "SECURITY";
         };
@@ -1067,7 +1070,7 @@
           const architecture = snapshot?.runtimeArchitecture || {};
           const components = (item.runtimeComponentIds || []).map((id) =>
             (architecture.components || []).find((component) => component.id === id)).filter(Boolean);
-          const filterTargets = [...nodes.filter((node) => node.type === "FILTER"),
+          const filterTargets = [...nodes.filter((node) => node.type === GRAPH_NODE_TYPE.FILTER),
             ...components.filter((component) => component.kind === "SERVLET_FILTER_REGISTRATION")];
           const mappings = filterMapComponents(snapshot).filter((mapping) => filterTargets.some((target) =>
             filterMapMatches(mapping, target, architecture.components || [])));
@@ -1094,7 +1097,7 @@
           if (item.subtitle || item.detail) appendRow(parent, "상태", item.subtitle || item.detail);
           if (item.controllerFqcn) appendRow(parent, "전체 클래스 경로", item.controllerFqcn);
           if (item.isCompositeCard && item.kind === "CONTROLLER_HANDLER") {
-            nodes.filter((node) => node.type === "HANDLER").forEach((node) => {
+            nodes.filter((node) => node.type === GRAPH_NODE_TYPE.HANDLER).forEach((node) => {
               const signature = (node.attributes && node.attributes.handler) || node.label || "";
               appendElement(parent, "p", "inspector-handler-method-summary", shortHandlerSignature(signature));
             });
@@ -1120,7 +1123,7 @@
           const originals = appendElement(parent, "details", "inspector-composite-entry");
           appendElement(originals, "summary", "inspector-composite-entry-title", `원본 데이터 · Node ${nodeIds.length}개 · Edge ${edgeIds.length}개`);
           if (item.kind === "CONTROLLER_HANDLER") {
-            const signatures = nodes.filter((node) => node.type === "HANDLER")
+            const signatures = nodes.filter((node) => node.type === GRAPH_NODE_TYPE.HANDLER)
               .map((node) => (node.attributes && node.attributes.handler) || node.label || "");
             const signatureSection = appendElement(originals, "details", "inspector-original-signatures");
             appendElement(signatureSection, "summary", "inspector-original-signatures-title", "전체 원문 서명");
@@ -1145,8 +1148,8 @@
           }
           return;
         }
-        if (item.type === "AUTHORIZATION" || item.type === "SECURITY_DATA") {
-          appendRow(parent, "유형", item.type === "AUTHORIZATION" ? "인가 근거" : "보안정보 사용");
+        if (item.type === GRAPH_NODE_TYPE.AUTHORIZATION || item.type === GRAPH_NODE_TYPE.SECURITY_DATA) {
+          appendRow(parent, "유형", item.type === GRAPH_NODE_TYPE.AUTHORIZATION ? "인가 근거" : "보안정보 사용");
           const summary = graphDisplay.securityGroupDisplay
             ? graphDisplay.securityGroupDisplay(item, graph, current.displayIds)
             : { context: item.controllerName };
@@ -1154,7 +1157,7 @@
           appendRow(parent, "원본 Fact", (item.nodeIds || []).length);
           appendHeading(parent, "포함된 원본 Fact");
           const nodes = (item.nodeIds || []).map((id) => graph.nodes.find((candidate) => candidate.id === id)).filter(Boolean);
-          if (item.type === "AUTHORIZATION") {
+          if (item.type === GRAPH_NODE_TYPE.AUTHORIZATION) {
             nodes.sort((left, right) => {
               const leftValue = valueOf(left.attributes && left.attributes.policyOrder, "");
               const rightValue = valueOf(right.attributes && right.attributes.policyOrder, "");
@@ -1206,15 +1209,15 @@
       if (selection.kind === "node") {
         appendRow(parent, "노드 ID", displayId("node", item.id));
         appendRow(parent, "서비스 ID", item.serviceId);
-        if (item.type === "ENDPOINT" && item.attributes && item.attributes.handler) {
+        if (item.type === GRAPH_NODE_TYPE.ENDPOINT && item.attributes && item.attributes.handler) {
           appendRow(parent, "핸들러 원문 서명", item.attributes.handler, "handler");
         }
-        const attributeOrder = item.type === "ENDPOINT" ? ["httpMethod", "path", "handler"]
-          : item.type === "SECURITY_CHAIN" ? ["chainOrder", "matcherCondition", "chainKey"]
-            : item.type === "FILTER" ? ["registrationKind", "filterOrder", "filterClass"]
-              : item.type === "SECURITY_DATA" ? ["dataType", "securityKind", "usage"] : [];
+        const attributeOrder = item.type === GRAPH_NODE_TYPE.ENDPOINT ? ["httpMethod", "path", "handler"]
+          : item.type === GRAPH_NODE_TYPE.SECURITY_CHAIN ? ["chainOrder", "matcherCondition", "chainKey"]
+            : item.type === GRAPH_NODE_TYPE.FILTER ? ["registrationKind", "filterOrder", "filterClass"]
+              : item.type === GRAPH_NODE_TYPE.SECURITY_DATA ? ["dataType", "securityKind", "usage"] : [];
         appendAttributes(parent, item.attributes, attributeOrder, headerAttributeKeys(item));
-        if (item.type === "FILTER") appendFilterMapDetails(parent, snapshot, [item]);
+        if (item.type === GRAPH_NODE_TYPE.FILTER) appendFilterMapDetails(parent, snapshot, [item]);
         appendFindings(parent, snapshot, selection, current.controllerGroups);
         appendEvidence(parent, snapshot, item.evidenceIds);
         return;
@@ -1262,7 +1265,7 @@
         current.endpointChainId
       );
       const statusByFqcn = new Map(statusEntries.map((entry) => [entry.fqcn, entry]));
-      const selectedNodeFqcn = selection && selection.kind === "node" && item && item.type === "FILTER"
+      const selectedNodeFqcn = selection && selection.kind === "node" && item && item.type === GRAPH_NODE_TYPE.FILTER
         ? item.attributes && item.attributes.filterClass
         : null;
       const selectedReference = standardFilters.find((reference) => reference.fqcn === selectedFilterFqcn)
@@ -1329,7 +1332,7 @@
         const ids = scope ? Array.from(scope.nodeIds) : displayGroupNodeIds(item);
         ids.forEach((id) => {
           const node = nodes.get(id);
-          if (node) appendNodeButton(parent, node, node.type === "ENDPOINT" ? "API" : node.type === "HANDLER" ? "Handler" : "원본");
+          if (node) appendNodeButton(parent, node, node.type === GRAPH_NODE_TYPE.ENDPOINT ? "API" : node.type === GRAPH_NODE_TYPE.HANDLER ? "Handler" : "원본");
         });
         if (ids.length === 0) appendEmpty(parent, "연결 노드 없음");
         const relations = directRelations(graph, selection, current.controllerGroups, current.snapshot,
@@ -1388,6 +1391,7 @@
     }
 
     function renderRelations(parent, graph, item, selection, snapshot) {
+      // 원본 Edge 방향·관계명·Evidence를 유지한 선택 대상 관계 표시
       appendHeading(parent, "연결 관계");
       const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
       const relations = directRelations(graph, selection, current.controllerGroups, current.snapshot,
@@ -1429,14 +1433,14 @@
         return;
       }
       nodes.forEach((node) => {
-        const label = node.type === "ENDPOINT"
+        const label = node.type === GRAPH_NODE_TYPE.ENDPOINT
           ? [node.attributes.httpMethod, node.attributes.path].filter(Boolean).join(" ") || nodeDisplay(node).primary
           : nodeDisplay(node).primary || node.label;
         const button = appendElement(parent, "button", "inspector-link", `${displayId("node", node.id)} · ${nodeTypeLabel(node.type)} · ${label}`);
         button.setAttribute("type", "button");
         button.setAttribute("data-node-id", node.id);
         button.addEventListener("click", () => onSelect("node", node.id));
-        if (node.type === "ENDPOINT") {
+        if (node.type === GRAPH_NODE_TYPE.ENDPOINT) {
           const detail = appendElement(parent, "button", "inspector-detail-action", "기능별 상세 보기");
           detail.setAttribute("type", "button");
           detail.setAttribute("data-endpoint-id", node.id);
@@ -1542,7 +1546,7 @@
       controllerGroups = [], displayModel = null, overviewRouting = null, displayIds = null,
       detailedFlow = false, endpointChainId = null }) {
       const item = selectedItem(graph, selection, controllerGroups, snapshot);
-      const selectedFilter = selection && selection.kind === "node" && item && item.type === "FILTER"
+      const selectedFilter = selection && selection.kind === "node" && item && item.type === GRAPH_NODE_TYPE.FILTER
         ? standardFilters.find((reference) => reference.fqcn === (item.attributes || {}).filterClass)
         : null;
       current = {
@@ -1580,8 +1584,8 @@
       }
 
       const header = appendElement(inspector, "div", "inspector-header");
-      const groupType = item.type === "AUTHORIZATION" ? "인가 근거"
-        : item.type === "SECURITY_DATA" ? "보안정보 사용" : "Controller";
+      const groupType = item.type === GRAPH_NODE_TYPE.AUTHORIZATION ? "인가 근거"
+        : item.type === GRAPH_NODE_TYPE.SECURITY_DATA ? "보안정보 사용" : "Controller";
       const badge = selection.kind === "node" ? nodeTypeLabel(item.type)
         : selection.kind === "controller-group" ? (item.isCompositeCard
           ? item.kind === "CONTROLLER_HANDLER" ? "Controller" : "복합 카드"
@@ -1593,7 +1597,7 @@
       closeButton.setAttribute("type", "button");
       closeButton.setAttribute("aria-label", "Inspector 닫기");
       closeButton.addEventListener("click", onClear);
-      if (selection.kind === "node" && item.type === "ENDPOINT" && view !== "feature-flow") {
+      if (selection.kind === "node" && item.type === GRAPH_NODE_TYPE.ENDPOINT && view !== "feature-flow") {
         const detailAction = appendElement(header, "button", "inspector-detail-action", "기능별 상세 보기");
         detailAction.setAttribute("type", "button");
         detailAction.setAttribute("data-endpoint-id", item.id);

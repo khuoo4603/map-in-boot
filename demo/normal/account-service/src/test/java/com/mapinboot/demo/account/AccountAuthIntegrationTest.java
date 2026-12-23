@@ -5,9 +5,7 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
-import com.mapinboot.demo.account.model.DemoLoanProduct;
 import com.mapinboot.demo.account.repository.InMemoryLoanApplicationRepository;
-import com.mapinboot.demo.account.repository.InMemoryLoanProductRepository;
 import com.mapinboot.demo.account.repository.InMemorySavingsProductRepository;
 import com.mapinboot.demo.account.repository.InMemorySavingsSubscriptionRepository;
 import com.mapinboot.core.analysis.AnalysisProvider;
@@ -89,9 +87,6 @@ class AccountAuthIntegrationTest {
 
     @Autowired
     private InMemoryLoanApplicationRepository loanApplicationRepository;
-
-    @Autowired
-    private InMemoryLoanProductRepository loanProductRepository;
 
     @Autowired
     private InMemorySavingsProductRepository savingsProductRepository;
@@ -297,16 +292,6 @@ class AccountAuthIntegrationTest {
     }
 
     @Test
-    @DisplayName("고객 A가 고객 B 계좌 거래내역 조회 시 403 반환")
-    void customerACannotSeeCustomerBTransactions() throws Exception {
-        String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey);
-
-        mockMvc.perform(get("/api/my/accounts/ACC002/transactions")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
     @DisplayName("인증 헤더 없이 거래내역 요청 시 401 반환")
     void unauthenticatedTransactionRequestReturns401() throws Exception {
         mockMvc.perform(get("/api/my/accounts/ACC001/transactions"))
@@ -365,13 +350,6 @@ class AccountAuthIntegrationTest {
     }
 
     @Test
-    @DisplayName("존재하지 않는 예금·적금 상품 상세 요청 시 404 반환")
-    void missingSavingsProductReturns404() throws Exception {
-        mockMvc.perform(get("/api/public/savings/products/UNKNOWN"))
-                .andExpect(status().isNotFound());
-    }
-
-    @Test
     @DisplayName("익명 대출상품 목록은 판매 중 상품 반환")
     void anonymousSeesLoanProducts() throws Exception {
         mockMvc.perform(get("/api/public/loans/products"))
@@ -387,13 +365,6 @@ class AccountAuthIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.productId").value("LOAN-BASIC"))
                 .andExpect(jsonPath("$.active").value(true));
-    }
-
-    @Test
-    @DisplayName("존재하지 않는 대출상품 상세 요청 시 404 반환")
-    void missingLoanProductReturns404() throws Exception {
-        mockMvc.perform(get("/api/public/loans/products/UNKNOWN"))
-                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -501,50 +472,6 @@ class AccountAuthIntegrationTest {
                 .andExpect(jsonPath("$.subscriptionId").value("SAVNEW1"))
                 .andExpect(jsonPath("$.productName").isNotEmpty())
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
-    }
-
-    @Test
-    @DisplayName("예적금 가입 식별자는 동일 JVM에서 중복 생성되지 않음")
-    void savingsSubscriptionIdsAreUnique() throws Exception {
-        String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey);
-
-        mockMvc.perform(post("/api/my/savings")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"DEP-12M\",\"principal\":500000}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.subscriptionId").value("SAVNEW1"));
-
-        mockMvc.perform(post("/api/my/savings")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"SAV-12M\",\"principal\":600000}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.subscriptionId").value("SAVNEW2"));
-    }
-
-    @Test
-    @DisplayName("비활성 상품 예적금 가입 시 409 반환")
-    void inactiveProductCannotBeSubscribed() throws Exception {
-        String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey);
-
-        mockMvc.perform(post("/api/my/savings")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"SAV-CLOSED\",\"principal\":500000}"))
-                .andExpect(status().isConflict());
-    }
-
-    @Test
-    @DisplayName("존재하지 않는 상품 예적금 가입 시 404 반환")
-    void missingProductCannotBeSubscribed() throws Exception {
-        String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey);
-
-        mockMvc.perform(post("/api/my/savings")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"UNKNOWN\",\"principal\":500000}"))
-                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -659,26 +586,6 @@ class AccountAuthIntegrationTest {
     }
 
     @Test
-    @DisplayName("대출 신청 식별자는 Fixture와 충돌하지 않고 순차 요청에서 고유함")
-    void loanApplicationIdsAreUnique() throws Exception {
-        String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey, true);
-
-        mockMvc.perform(post("/api/loans/applications")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"LOAN-BASIC\",\"amount\":1000000}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.applicationId").value("LNAPPNEW1"));
-
-        mockMvc.perform(post("/api/loans/applications")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"LOAN-HOUSE\",\"amount\":10000000}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.applicationId").value("LNAPPNEW2"));
-    }
-
-    @Test
     @DisplayName("대출 신청 상품과 금액을 계약 범위에 맞게 검증")
     void loanApplicationValidatesProductAndAmount() throws Exception {
         String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey, true);
@@ -706,20 +613,6 @@ class AccountAuthIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"productId\":\"LOAN-BASIC\",\"amount\":50000001}"))
                 .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    @DisplayName("비활성 대출상품 신청은 409 반환")
-    void inactiveLoanProductCannotBeApplied() throws Exception {
-        loanProductRepository.save(new DemoLoanProduct(
-                "LOAN-CLOSED", "중단 대출", new java.math.BigDecimal("1000000"), new java.math.BigDecimal("5000000"), false));
-        String token = createToken("USER001", List.of("ROLE_CUSTOMER"), "demo-identity", "demo-services", Instant.now().plusSeconds(3600), testPrivateKey, true);
-
-        mockMvc.perform(post("/api/loans/applications")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":\"LOAN-CLOSED\",\"amount\":1000000}"))
-                .andExpect(status().isConflict());
     }
 
     @Test

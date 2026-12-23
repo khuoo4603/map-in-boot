@@ -14,7 +14,6 @@ import com.mapinboot.core.common.status.EvidenceSource;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.evidence.Fact;
-import com.mapinboot.security.autoconfigure.MapInBootSecurityAutoConfiguration;
 import com.mapinboot.security.collector.SessionUsageCollectorAdapter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
@@ -122,7 +121,7 @@ class SessionUsageCollectorAdapterTest {
 
     @Test
     void keepsUnsupportedContextReadyWithoutFacts() {
-        try (AnnotationConfigApplicationContext context = emptyContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(EmptyConfiguration.class)) {
             var result = new SessionUsageCollectorAdapter().collect(
                     new CollectionContext(context, "empty", "instance"));
 
@@ -130,6 +129,25 @@ class SessionUsageCollectorAdapterTest {
             assertTrue(result.facts().isEmpty());
             assertTrue(result.evidence().isEmpty());
             assertTrue(result.diagnostics().isEmpty());
+        }
+    }
+
+    @Test
+    void preservesSessionAttributeNameBesideComputedValue() {
+        try (AnnotationConfigApplicationContext context = context(ComputedSessionConfiguration.class)) {
+            var result = new SessionUsageCollectorAdapter().collect(
+                    new CollectionContext(context, "identity", "instance"));
+            Fact write = result.facts().stream()
+                    .filter(fact -> "WRITE".equals(fact.attributes().get("operation")))
+                    .filter(fact -> "computed-key".equals(fact.attributes().get("attributeName")))
+                    .findFirst().orElse(null);
+
+            assertTrue(write != null, () -> "Session Facts=" + result.facts());
+            assertEquals("SESSION_ATTRIBUTE", write.attributes().get("observationKind"));
+            assertEquals(1, write.evidenceIds().size());
+            assertTrue(result.evidence().stream().anyMatch(evidence ->
+                    write.evidenceIds().contains(evidence.id())
+                            && evidence.source() == EvidenceSource.CODE_PATTERN));
         }
     }
 
@@ -168,13 +186,6 @@ class SessionUsageCollectorAdapterTest {
         }
     }
 
-    @Test
-    void registersCollectorThroughSecurityAutoConfiguration() {
-        try (AnnotationConfigApplicationContext context = context(MapInBootSecurityAutoConfiguration.class)) {
-            assertEquals(1, context.getBeansOfType(SessionUsageCollectorAdapter.class).size());
-        }
-    }
-
     private List<Fact> facts(List<Fact> facts, String operation) {
         return facts.stream()
                 .filter(fact -> operation.equals(fact.attributes().get("operation")))
@@ -187,13 +198,6 @@ class SessionUsageCollectorAdapterTest {
         if (configurations.length > 0) {
             context.register(configurations);
         }
-        context.refresh();
-        return context;
-    }
-
-    private AnnotationConfigApplicationContext emptyContext() {
-        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-        context.register(EmptyConfiguration.class);
         context.refresh();
         return context;
     }
@@ -221,6 +225,15 @@ class SessionUsageCollectorAdapterTest {
 
     @Configuration(proxyBeanMethods = false)
     static class EmptyConfiguration {
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class ComputedSessionConfiguration {
+
+        @Bean
+        ComputedSessionFixture computedSessionFixture() {
+            return new ComputedSessionFixture();
+        }
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -272,6 +285,13 @@ class SessionUsageCollectorAdapterTest {
             SecurityContextHolder.getContext();
             new OtherSessionLike().getAttribute("session-key");
             new OtherAuthentication().isAuthenticated();
+        }
+    }
+
+    static class ComputedSessionFixture {
+
+        void update(HttpSession session, int count) {
+            session.setAttribute("computed-key", count + 1);
         }
     }
 

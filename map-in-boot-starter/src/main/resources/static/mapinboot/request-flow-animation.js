@@ -1,5 +1,7 @@
 (() => {
   "use strict";
+  const GRAPH_NODE_TYPE = window.MapInBootFlow.nodeTypes;
+  const GRAPH_EDGE_TYPE = window.MapInBootFlow.edgeTypes;
 
   function text(value) {
     return value === null || value === undefined ? "" : String(value);
@@ -96,10 +98,11 @@
   function endpointFor(graph, endpointId) {
     const nodes = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
     const candidateId = endpointId || graph && graph.endpointId;
-    return candidateId ? nodes.find((node) => node.id === candidateId && node.type === "ENDPOINT") || null : null;
+    return candidateId ? nodes.find((node) => node.id === candidateId && node.type === GRAPH_NODE_TYPE.ENDPOINT) || null : null;
   }
 
   function transitionBetween(source, target, graph, projection, displayModel) {
+    // 실제 관계 또는 같은 복합 카드의 명시 Timeline이 확인된 전이만 표시
     if (!source.anchorId || !target.anchorId || source.anchorId === target.anchorId) return null;
     const itemFor = (step) => {
       if (!displayModel || !step) return null;
@@ -133,6 +136,7 @@
   }
 
   function connectSteps(steps, graph, projection, displayModel, chainId) {
+    // 비확정 무위치 단계는 인접 안내에 보존하고 연결·표시 위치가 확인된 단계만 이동 경로로 사용
     const anchoredSteps = [];
     const notesByStep = new Map();
     steps.forEach((step, index) => {
@@ -188,15 +192,15 @@
       const component = displayModel?.runtimeComponents?.find((candidate) => candidate.id === step.anchorId);
       const data = attributes(node || component);
       const className = data.filterClass || component?.className;
-      if (node?.type === "FILTER" || component?.kind === "SERVLET_FILTER_REGISTRATION") {
+      if (node?.type === GRAPH_NODE_TYPE.FILTER || component?.kind === "SERVLET_FILTER_REGISTRATION") {
         const name = text(className || item?.label || step.label).split("|").pop().split(".").pop();
         if (name) step.label = name;
         if (!step.filterEducation) step.description = "요청과 응답을 다음 처리 단계로 전달하기 전에 필터의 등록된 처리를 수행합니다. 조건에 따라 이후 처리가 제한될 수 있습니다.";
-      } else if (node?.type === "HANDLER") {
+      } else if (node?.type === GRAPH_NODE_TYPE.HANDLER) {
         const handler = text(data.handler || item?.label || step.label).replace(/\([^)]*\)/g, "");
         const parts = handler.split("#");
         step.label = parts.length > 1 ? `${parts[0].split(".").pop()}.${parts[1]}` : handler.split(".").pop();
-      } else if (node?.type === "AUTHORIZATION" && item?.label) step.label = item.label;
+      } else if (node?.type === GRAPH_NODE_TYPE.AUTHORIZATION && item?.label) step.label = item.label;
       else if (item?.label && !text(item.label).includes("|") && !step.id.startsWith("education-")) step.label = item.label;
       if (text(step.label).includes("|")) step.label = text(step.label).split("|").filter(Boolean).pop() || "처리 단계";
       step.label = text(step.label).replace(/\b(?:[a-z_$][\w$]*\.)+([A-Z_$][\w$]*)/g, "$1");
@@ -218,18 +222,18 @@
     const nodes = nodeMap(graph);
     const edges = edgeMap(graph);
     const chainRelations = (graph.edges || []).filter((edge) => edge.sourceId === chainId
-      && edge.type === "FILTERED_BY");
+      && edge.type === GRAPH_EDGE_TYPE.FILTERED_BY);
     const hasUnconfirmedOrder = chainRelations.some((edge) => {
       const filter = nodes.get(edge.targetId);
       const order = positiveInteger(attributes(edge).filterOrder || attributes(filter).filterOrder);
-      return edge.confidence !== "CONFIRMED" || !filter || filter.type !== "FILTER" || !order;
+      return edge.confidence !== "CONFIRMED" || !filter || filter.type !== GRAPH_NODE_TYPE.FILTER || !order;
     });
     const relationshipsByNode = new Map((result.edges || []).filter((edge) => {
       const filter = nodes.get(edge.targetId);
       return edges.has(edge.id)
         && edge.sourceId === chainId
         && filter
-        && filter.type === "FILTER"
+        && filter.type === GRAPH_NODE_TYPE.FILTER
         && attributes(filter).registrationKind === "SECURITY";
     }).map((edge) => [edge.targetId, edge]));
     const filters = (result.filters || []).map((filter) => nodes.get(filter.id)).filter(Boolean);
@@ -311,7 +315,7 @@
     } else if (servletOrderConfirmed && servletExecution.source === "GRAPH_FLOW") {
       orderedGraphFilterIds = (servletExecution.orderedGraphNodeIds || []).slice();
     } else if (servletRegistrations.length === 0 && runtimeComponents.length === 0) {
-      const servlets = sourceNodes.filter((node) => node.type === "SERVLET");
+      const servlets = sourceNodes.filter((node) => node.type === GRAPH_NODE_TYPE.SERVLET);
       const servlet = servlets.length === 1 ? servlets[0] : null;
       const servletOrder = servlet && flowIndex && typeof flowIndex.servletFiltersForServlet === "function"
         ? flowIndex.servletFiltersForServlet(servlet.id) : { orderStatus: "UNKNOWN", filters: [] };
@@ -326,7 +330,7 @@
         const graphNode = nodes.get(id);
         const matches = registrationByGraphNode.get(id) || [];
         if (matches.length === 1) addServletFilterStep(matches[0], graphNode, index);
-        else if (matches.length === 0 && graphNode && graphNode.type === "FILTER") addServletFilterStep(null, graphNode, index);
+        else if (matches.length === 0 && graphNode && graphNode.type === GRAPH_NODE_TYPE.FILTER) addServletFilterStep(null, graphNode, index);
       });
     }
     if (!servletOrderConfirmed) {
@@ -336,7 +340,7 @@
     servletFilterSteps.forEach((step) => steps.push(step));
     const securityFlowAllowed = runtimeComponents.length === 0 && servletRegistrations.length === 0
       || (servletOrderConfirmed && delegationIndex >= 0);
-    const securityEvidencePresent = sourceNodes.some((node) => node.type === "SECURITY_CHAIN")
+    const securityEvidencePresent = sourceNodes.some((node) => node.type === GRAPH_NODE_TYPE.SECURITY_CHAIN)
       || runtimeComponents.some((component) => component.kind === "FILTER_CHAIN_PROXY");
     if (securityEvidencePresent && servletRegistrations.length && servletOrderConfirmed && delegationIndex < 0) appendStep(steps, {
       id: "security-delegation-uncertain",
@@ -458,13 +462,13 @@
     });
     const runtimeDispatchers = runtimeComponents.filter((component) => ["SERVLET", "DISPATCHER_SERVLET"].includes(component.kind)
       && /DispatcherServlet/.test(`${component.className || ""} ${attributes(component).servletClass || ""}`));
-    const graphDispatchers = sourceNodes.filter((node) => node.type === "SERVLET"
+    const graphDispatchers = sourceNodes.filter((node) => node.type === GRAPH_NODE_TYPE.SERVLET
       && (attributes(node).servletKind === "DISPATCHER"
         || /DispatcherServlet/.test(text(attributes(node).servletClass))
         || text(attributes(node).servletName).toLowerCase() === "dispatcherservlet"));
     const runtimeDispatcher = runtimeDispatchers.length === 1 ? runtimeDispatchers[0] : null;
     const mappedDispatcher = runtimeDispatcher && (runtimeDispatcher.graphNodeIds || []).map((id) => nodes.get(id))
-      .find((node) => node && node.type === "SERVLET");
+      .find((node) => node && node.type === GRAPH_NODE_TYPE.SERVLET);
     if (mappedDispatcher) actualStep(steps, "dispatcher-servlet", "확인된 DispatcherServlet",
       mappedDispatcher, positions, "Runtime DispatcherServlet과 연결된 Graph Node를 표시합니다.");
     else if (runtimeDispatcher) runtimeStep(steps, "dispatcher-servlet", "확인된 DispatcherServlet",
@@ -527,6 +531,7 @@
   }
 
   function pathPointAt(path, progress, cachedLength, targetFrame) {
+    // SVG Path 길이 비율을 대상 Frame 좌표로 변환해 재생 점과 화면 좌표 일치
     if (Array.isArray(path)) {
       const measured = path.map((item) => {
         try {
@@ -630,6 +635,7 @@
     }
 
     function scheduleFrame() {
+      // 실행 중인 재생 프레임을 하나만 유지해 상태 변경마다 중복 예약 방지
       if (frameId !== null || status !== "running" || destroyed) return;
       frameId = clock.requestFrame(frame);
     }

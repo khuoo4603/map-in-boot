@@ -1,5 +1,6 @@
 package com.mapinboot.core.graph;
 
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
@@ -26,32 +27,56 @@ import java.util.TreeSet;
 // Fact·Relation 기반 SecurityGraph 조립
 public class GraphBuilder {
     private static final Set<String> IDENTITY_ATTRIBUTES = Set.of(
-            "flowKind", "securityKind", "policySource", "stateAction");
+            MapInBootConstants.RelationAttribute.FLOW_KIND, MapInBootConstants.RelationAttribute.SECURITY_KIND,
+            MapInBootConstants.FactAttribute.POLICY_SOURCE, MapInBootConstants.FactAttribute.STATE_ACTION);
     private static final Set<String> MATCHER_IDENTITY_ATTRIBUTES = Set.of(
-            "matcherType", "matcherCondition", "chainKey", "chainOrder");
+            MapInBootConstants.FactAttribute.MATCHER_TYPE, MapInBootConstants.FactAttribute.MATCHER_CONDITION,
+            MapInBootConstants.FactAttribute.CHAIN_KEY, MapInBootConstants.FactAttribute.CHAIN_ORDER);
     private static final Set<String> FILTER_IDENTITY_ATTRIBUTES = Set.of(
-            "filterClass", "registrationKind", "filterOrder");
+            MapInBootConstants.FactAttribute.FILTER_CLASS, MapInBootConstants.FactAttribute.REGISTRATION_KIND,
+            MapInBootConstants.FactAttribute.FILTER_ORDER);
     private static final Map<String, List<String>> REQUIRED_FACT_ATTRIBUTES = Map.ofEntries(
-            Map.entry("ENDPOINT_MAPPING", List.of("httpMethod", "path", "handler")),
-            Map.entry("SERVLET_REGISTRATION", List.of("servletName", "urlPattern")),
-            Map.entry("FILTER_REGISTRATION", List.of("filterClass", "registrationKind")),
-            Map.entry("SECURITY_CHAIN", List.of("chainKey", "matcherType")),
-            Map.entry("URL_AUTHORIZATION", List.of("chainKey", "policyKind")),
-            Map.entry("METHOD_AUTHORIZATION", List.of("handler", "declarationKind")),
-            Map.entry("JWT_USAGE", List.of("operation", "codeLocation")),
-            Map.entry("SESSION_USAGE", List.of("operation", "codeLocation")),
-            Map.entry("HEADER_USAGE", List.of("headerName", "codeLocation")),
-            Map.entry("PRINCIPAL_USAGE", List.of("principalType", "codeLocation")),
-            Map.entry("AUTHORITY_MAPPING", List.of("codeLocation", "mappingKind")),
-            Map.entry("OBJECT_AUTHORIZATION", List.of("codeLocation", "checkKind")),
-            Map.entry("OBJECT_AUTHORIZATION_REQUIREMENT", List.of(
-                    "handler", "declaringMethod", "requirementKind", "resourceType", "principalSource")),
-            Map.entry("OBJECT_ACCESS_PATH", List.of(
-                    "handler", "codeLocation", "resourceType", "requirementKey", "pathOutcome", "coverage", "principalSource")),
-            Map.entry("BUSINESS_SECURITY_STATE", List.of("stateName", "stateAction", "declaringMethod")),
-            Map.entry("BUSINESS_STATE_EVALUATION", List.of(
-                    "handler", "requirementKey", "stateName", "claimName", "codeLocation",
-                    "pathOutcome", "coverage", "evaluationScope")));
+            Map.entry(MapInBootConstants.FactType.ENDPOINT_MAPPING, List.of(
+                    MapInBootConstants.FactAttribute.HTTP_METHOD, MapInBootConstants.FactAttribute.PATH,
+                    MapInBootConstants.FactAttribute.HANDLER)),
+            Map.entry(MapInBootConstants.FactType.SERVLET_REGISTRATION, List.of(
+                    MapInBootConstants.FactAttribute.SERVLET_NAME, MapInBootConstants.FactAttribute.URL_PATTERN)),
+            Map.entry(MapInBootConstants.FactType.FILTER_REGISTRATION, List.of(
+                    MapInBootConstants.FactAttribute.FILTER_CLASS, MapInBootConstants.FactAttribute.REGISTRATION_KIND)),
+            Map.entry(MapInBootConstants.FactType.SECURITY_CHAIN, List.of(
+                    MapInBootConstants.FactAttribute.CHAIN_KEY, MapInBootConstants.FactAttribute.MATCHER_TYPE)),
+            Map.entry(MapInBootConstants.FactType.URL_AUTHORIZATION, List.of(
+                    MapInBootConstants.FactAttribute.CHAIN_KEY, MapInBootConstants.FactAttribute.POLICY_KIND)),
+            Map.entry(MapInBootConstants.FactType.METHOD_AUTHORIZATION, List.of(
+                    MapInBootConstants.FactAttribute.HANDLER, MapInBootConstants.FactAttribute.DECLARATION_KIND)),
+            Map.entry(MapInBootConstants.FactType.JWT_USAGE, List.of(
+                    MapInBootConstants.FactAttribute.OPERATION, MapInBootConstants.FactAttribute.CODE_LOCATION)),
+            Map.entry(MapInBootConstants.FactType.SESSION_USAGE, List.of(
+                    MapInBootConstants.FactAttribute.OPERATION, MapInBootConstants.FactAttribute.CODE_LOCATION)),
+            Map.entry(MapInBootConstants.FactType.HEADER_USAGE, List.of(
+                    MapInBootConstants.FactAttribute.HEADER_NAME, MapInBootConstants.FactAttribute.CODE_LOCATION)),
+            Map.entry(MapInBootConstants.FactType.PRINCIPAL_USAGE, List.of(
+                    MapInBootConstants.FactAttribute.PRINCIPAL_TYPE, MapInBootConstants.FactAttribute.CODE_LOCATION)),
+            Map.entry(MapInBootConstants.FactType.AUTHORITY_MAPPING, List.of(
+                    MapInBootConstants.FactAttribute.CODE_LOCATION, MapInBootConstants.FactAttribute.MAPPING_KIND)),
+            Map.entry(MapInBootConstants.FactType.OBJECT_AUTHORIZATION, List.of(
+                    MapInBootConstants.FactAttribute.CODE_LOCATION, MapInBootConstants.FactAttribute.CHECK_KIND)),
+            Map.entry(MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT, List.of(
+                    MapInBootConstants.FactAttribute.HANDLER, MapInBootConstants.FactAttribute.DECLARING_METHOD,
+                    MapInBootConstants.FactAttribute.REQUIREMENT_KIND, MapInBootConstants.FactAttribute.RESOURCE_TYPE, MapInBootConstants.FactAttribute.PRINCIPAL_SOURCE)),
+            Map.entry(MapInBootConstants.FactType.OBJECT_ACCESS_PATH, List.of(
+                    MapInBootConstants.FactAttribute.HANDLER, MapInBootConstants.FactAttribute.CODE_LOCATION,
+                    MapInBootConstants.FactAttribute.RESOURCE_TYPE, MapInBootConstants.FactAttribute.REQUIREMENT_KEY,
+                    MapInBootConstants.FactAttribute.PATH_OUTCOME, MapInBootConstants.FactAttribute.COVERAGE,
+                    MapInBootConstants.FactAttribute.PRINCIPAL_SOURCE)),
+            Map.entry(MapInBootConstants.FactType.BUSINESS_SECURITY_STATE, List.of(
+                    MapInBootConstants.FactAttribute.STATE_NAME, MapInBootConstants.FactAttribute.STATE_ACTION,
+                    MapInBootConstants.FactAttribute.DECLARING_METHOD)),
+            Map.entry(MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION, List.of(
+                    MapInBootConstants.FactAttribute.HANDLER, MapInBootConstants.FactAttribute.REQUIREMENT_KEY,
+                    MapInBootConstants.FactAttribute.STATE_NAME, MapInBootConstants.FactAttribute.CLAIM_NAME,
+                    MapInBootConstants.FactAttribute.CODE_LOCATION, MapInBootConstants.FactAttribute.PATH_OUTCOME,
+                    MapInBootConstants.FactAttribute.COVERAGE, "evaluationScope")));
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
@@ -76,8 +101,8 @@ public class GraphBuilder {
             addRelation(relation, evidenceById, nodesById, nodeIdsByStructuralKey, edgesById);
         }
         for (Fact fact : report.collectionReport().facts()) {
-            if (fact != null && "ENDPOINT_MAPPING".equals(fact.type())) {
-                String handler = fact.attributes().get("handler");
+            if (fact != null && MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())) {
+                String handler = fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
                 String endpointId = resolvedNodeId(fact.subjectKey(), nodeIdsByStructuralKey);
                 String handlerId = resolvedNodeId(handler, nodeIdsByStructuralKey);
                 boolean explicitMapping = edgesById.values().stream().anyMatch(edge ->
@@ -85,7 +110,9 @@ public class GraphBuilder {
                                 && handlerId.equals(edge.targetId()));
                 if (explicitMapping) continue;
                 addRelation(new Relation("endpoint-handler|" + fact.id(), fact.subjectKey(), handler,
-                                EdgeType.FLOWS_TO, Map.of("flowKind", "HANDLER"), Confidence.CONFIRMED,
+                                EdgeType.FLOWS_TO,
+                                Map.of(MapInBootConstants.RelationAttribute.FLOW_KIND,
+                                        MapInBootConstants.RelationFlowKind.HANDLER), Confidence.CONFIRMED,
                                 fact.evidenceIds()), evidenceById, nodesById, nodeIdsByStructuralKey, edgesById);
             }
         }
@@ -98,24 +125,24 @@ public class GraphBuilder {
         validateFact(fact);
         validateEvidenceIds(fact.evidenceIds(), evidenceById);
         switch (fact.type()) {
-            case "ENDPOINT_MAPPING" -> {
+            case MapInBootConstants.FactType.ENDPOINT_MAPPING -> {
                 addNode(serviceId, NodeType.ENDPOINT, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(),
                         nodesById, nodeIdsByStructuralKey);
-                String handler = fact.attributes().get("handler");
+                String handler = fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
                 // Endpoint와 Handler의 독립 구조 표현
-                addNode(serviceId, NodeType.HANDLER, handler, handler, Map.of("handler", handler), fact.evidenceIds(),
+                addNode(serviceId, NodeType.HANDLER, handler, handler, Map.of(MapInBootConstants.FactAttribute.HANDLER, handler), fact.evidenceIds(),
                         nodesById, nodeIdsByStructuralKey);
             }
-            case "SERVLET_REGISTRATION" -> addNode(serviceId, NodeType.SERVLET, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "FILTER_REGISTRATION" -> addNode(serviceId, NodeType.FILTER, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "SECURITY_CHAIN" -> addNode(serviceId, NodeType.SECURITY_CHAIN, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "URL_AUTHORIZATION", "METHOD_AUTHORIZATION", "OBJECT_AUTHORIZATION" -> addNode(serviceId, NodeType.AUTHORIZATION, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "OBJECT_AUTHORIZATION_REQUIREMENT", "OBJECT_ACCESS_PATH" -> addNode(
+            case MapInBootConstants.FactType.SERVLET_REGISTRATION -> addNode(serviceId, NodeType.SERVLET, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.FILTER_REGISTRATION -> addNode(serviceId, NodeType.FILTER, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.SECURITY_CHAIN -> addNode(serviceId, NodeType.SECURITY_CHAIN, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.URL_AUTHORIZATION, MapInBootConstants.FactType.METHOD_AUTHORIZATION, MapInBootConstants.FactType.OBJECT_AUTHORIZATION -> addNode(serviceId, NodeType.AUTHORIZATION, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT, MapInBootConstants.FactType.OBJECT_ACCESS_PATH -> addNode(
                     serviceId, NodeType.AUTHORIZATION, fact.subjectKey(), fact.subjectKey(),
                     withFactType(fact), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "JWT_USAGE", "SESSION_USAGE", "HEADER_USAGE", "PRINCIPAL_USAGE", "AUTHORITY_MAPPING" -> addNode(serviceId, NodeType.SECURITY_DATA, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "BUSINESS_SECURITY_STATE" -> addNode(serviceId, NodeType.BUSINESS_SECURITY_STATE, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
-            case "BUSINESS_STATE_EVALUATION" -> addNode(
+            case MapInBootConstants.FactType.JWT_USAGE, MapInBootConstants.FactType.SESSION_USAGE, MapInBootConstants.FactType.HEADER_USAGE, MapInBootConstants.FactType.PRINCIPAL_USAGE, MapInBootConstants.FactType.AUTHORITY_MAPPING -> addNode(serviceId, NodeType.SECURITY_DATA, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.BUSINESS_SECURITY_STATE -> addNode(serviceId, NodeType.BUSINESS_SECURITY_STATE, fact.subjectKey(), fact.subjectKey(), fact.attributes(), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION -> addNode(
                     serviceId, NodeType.BUSINESS_SECURITY_STATE, fact.subjectKey(), fact.subjectKey(),
                     withFactType(fact), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
             default -> invalidGraph("지원하지 않는 Fact 유형");
@@ -181,43 +208,47 @@ public class GraphBuilder {
                 invalidGraph("Fact 필수 속성 누락");
             }
         }
-        if ("FILTER_REGISTRATION".equals(fact.type()) && !Set.of("SERVLET", "SECURITY").contains(fact.attributes().get("registrationKind"))) {
+        if (MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
+                && !Set.of(MapInBootConstants.RegistrationKind.SERVLET, MapInBootConstants.RegistrationKind.SECURITY)
+                        .contains(fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND))) {
             invalidGraph("Filter 등록 유형 오류");
         }
-        if ("BUSINESS_SECURITY_STATE".equals(fact.type()) && !Set.of("PRODUCES", "REQUIRES").contains(fact.attributes().get("stateAction"))) {
+        if (MapInBootConstants.FactType.BUSINESS_SECURITY_STATE.equals(fact.type())
+                && !Set.of(MapInBootConstants.StateAction.PRODUCES, MapInBootConstants.StateAction.REQUIRES)
+                        .contains(fact.attributes().get(MapInBootConstants.FactAttribute.STATE_ACTION))) {
             invalidGraph("업무 보안 상태 동작 오류");
         }
-        if ("OBJECT_AUTHORIZATION_REQUIREMENT".equals(fact.type())
-                && !Set.of("OWNER", "ASSIGNMENT").contains(fact.attributes().get("requirementKind"))) {
+        if (MapInBootConstants.FactType.OBJECT_AUTHORIZATION_REQUIREMENT.equals(fact.type())
+                && !Set.of("OWNER", "ASSIGNMENT").contains(fact.attributes().get(MapInBootConstants.FactAttribute.REQUIREMENT_KIND))) {
             invalidGraph("객체 인가 요구 유형 오류");
         }
-        if ("OBJECT_ACCESS_PATH".equals(fact.type())
+        if (MapInBootConstants.FactType.OBJECT_ACCESS_PATH.equals(fact.type())
                 && !Set.of("GUARDED", "UNGUARDED", "SOURCE_MISMATCH", "UNRESOLVED")
-                .contains(fact.attributes().get("pathOutcome"))) {
+                .contains(fact.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))) {
             invalidGraph("객체 접근 경로 결과 오류");
         }
-        if ("OBJECT_ACCESS_PATH".equals(fact.type())
-                && !Set.of("COMPLETE_SUPPORTED_PATH", "INCOMPLETE").contains(fact.attributes().get("coverage"))) {
+        if (MapInBootConstants.FactType.OBJECT_ACCESS_PATH.equals(fact.type())
+                && !Set.of("COMPLETE_SUPPORTED_PATH", "INCOMPLETE").contains(fact.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))) {
             invalidGraph("객체 접근 경로 범위 오류");
         }
-        if ("BUSINESS_STATE_EVALUATION".equals(fact.type())
+        if (MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION.equals(fact.type())
                 && !Set.of("ENFORCED", "BYPASS_PATH", "UNRESOLVED")
-                .contains(fact.attributes().get("pathOutcome"))) {
+                .contains(fact.attributes().get(MapInBootConstants.FactAttribute.PATH_OUTCOME))) {
             invalidGraph("업무 상태 평가 결과 오류");
         }
-        if ("BUSINESS_STATE_EVALUATION".equals(fact.type())
+        if (MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION.equals(fact.type())
                 && !Set.of("COMPLETE_SUPPORTED_PATH", "INCOMPLETE")
-                .contains(fact.attributes().get("coverage"))) {
+                .contains(fact.attributes().get(MapInBootConstants.FactAttribute.COVERAGE))) {
             invalidGraph("업무 상태 평가 범위 오류");
         }
-        if ("ENDPOINT_MAPPING".equals(fact.type()) && !fact.attributes().get("httpMethod").equals(fact.attributes().get("httpMethod").toUpperCase(Locale.ROOT))) {
+        if (MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type()) && !fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD).equals(fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD).toUpperCase(Locale.ROOT))) {
             invalidGraph("HTTP Method 형식 오류");
         }
     }
 
     private Map<String, String> withFactType(Fact fact) {
         Map<String, String> attributes = new TreeMap<>(fact.attributes());
-        attributes.put("factType", fact.type());
+        attributes.put(MapInBootConstants.GraphAttribute.FACT_TYPE, fact.type());
         return Map.copyOf(attributes);
     }
 
