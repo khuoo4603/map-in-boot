@@ -912,7 +912,8 @@ class Run:
         if "application/json" not in headers.get("Content-Type", ""):
             raise VerificationError("REST 응답 Content-Type 불일치")
         view_status, view, view_headers = self.wait_for_http(base + "/host/view")
-        if "BOOT-COMPATIBILITY-HOST-READY" not in view or "${marker}" in view:
+        if ("BOOT-COMPATIBILITY-HOST-READY" not in view or "${marker}" in view
+                or "BOOT-COMPATIBILITY-JSP-USEBEAN-READY" not in view):
             raise VerificationError("JSP 모델 표식 렌더링 불일치")
         if "text/html" not in view_headers.get("Content-Type", ""):
             raise VerificationError("JSP 응답 Content-Type 불일치")
