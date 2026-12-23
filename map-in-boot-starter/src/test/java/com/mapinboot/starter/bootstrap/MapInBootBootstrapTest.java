@@ -473,6 +473,9 @@ class MapInBootBootstrapTest {
 
             assertEquals(1, collector.enabledCalls());
             assertEquals("COMPLETED", bootstrap.executionPhase());
+            context.close();
+            assertEquals("COMPLETED", bootstrap.executionPhase());
+            assertNull(bootstrap.failureCode());
         }
     }
 
@@ -654,6 +657,71 @@ class MapInBootBootstrapTest {
     }
 
     @Test
+    void closedContextDoesNotAcceptLateReadyEvent() {
+        try (AnnotationConfigApplicationContext context = context(Map.of(), AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            TestCollector collector = context.getBean(TestCollector.class);
+
+            context.close();
+            bootstrap.onApplicationEvent(readyEvent(context));
+
+            assertEquals("NOT_STARTED", bootstrap.executionPhase());
+            assertEquals(0, collector.calls());
+        }
+    }
+
+    @Test
+    void acceptedReadyTaskQueuedAcrossCloseDoesNotStartAnalysis() throws Exception {
+        CountDownLatch executeEntered = new CountDownLatch(1);
+        CountDownLatch releaseSubmission = new CountDownLatch(1);
+        AtomicReference<Runnable> queuedTask = new AtomicReference<>();
+        Executor blockingSubmission = command -> {
+            queuedTask.set(command);
+            executeEntered.countDown();
+            try {
+                if (!releaseSubmission.await(2, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Executor 등록 장벽 대기 시간 초과");
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Executor 등록 장벽 대기 중단", exception);
+            }
+        };
+
+        try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
+             AnnotationConfigApplicationContext context = context(
+                     Map.of("mapinboot.web.enabled", "false"), blockingSubmission, AdapterConfiguration.class)) {
+            MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+            TestCollector collector = context.getBean(TestCollector.class);
+            AtomicReference<RuntimeException> eventFailure = new AtomicReference<>();
+            Thread readyThread = new Thread(() -> {
+                try {
+                    bootstrap.onApplicationEvent(readyEvent(context));
+                } catch (RuntimeException exception) {
+                    eventFailure.set(exception);
+                }
+            }, "ready-submission-race-test");
+
+            readyThread.start();
+            assertTrue(executeEntered.await(2, TimeUnit.SECONDS));
+            context.close();
+            releaseSubmission.countDown();
+            readyThread.join(1_000);
+
+            assertFalse(readyThread.isAlive());
+            assertNull(eventFailure.get());
+            assertNotNull(queuedTask.get());
+            queuedTask.get().run();
+            assertEquals(0, collector.calls());
+            assertNull(bootstrap.snapshot());
+            assertTrue(logs.events().stream().noneMatch(event ->
+                    event.getFormattedMessage().contains("분석 완료")));
+        } finally {
+            releaseSubmission.countDown();
+        }
+    }
+
+    @Test
     void rejectedReadyEventSubmissionBecomesTerminalWithoutRunningAdapters() {
         Executor rejectingExecutor = command -> {
             throw new RejectedExecutionException();
@@ -802,11 +870,12 @@ class MapInBootBootstrapTest {
     }
 
     @Test
-    void logsOneSeparateCoverageSummaryForSkippedRules() {
+    void includesCoverageInFiveGroupWarningLimit() {
         try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
              AnnotationConfigApplicationContext context = context(
                      Map.of("mapinboot.web.enabled", "false", "spring.application.name", "test-service"),
-                     ReadyAdapterConfiguration.class, ManyCoverageFindingConfiguration.class)) {
+                     ReadyAdapterConfiguration.class, ManyFailureCollectorConfiguration.class,
+                     ManyCoverageFindingConfiguration.class)) {
             context.publishEvent(readyEvent(context));
             await(() -> logs.events().stream().anyMatch(event ->
                     event.getFormattedMessage().contains("분석 완료")
@@ -815,17 +884,19 @@ class MapInBootBootstrapTest {
             List<ILoggingEvent> warnings = logs.events().stream()
                     .filter(event -> event.getLevel() == Level.WARN)
                     .toList();
-            assertEquals(2, warnings.size(), warnings.stream()
+            assertEquals(6, warnings.size(), warnings.stream()
                     .map(ILoggingEvent::getFormattedMessage).toList().toString());
+            assertEquals(5, warnings.stream()
+                    .filter(event -> !event.getFormattedMessage().contains("추가 진단")).count());
+            assertEquals(1, warnings.stream()
+                    .filter(event -> event.getFormattedMessage().contains("추가 진단")).count());
             List<ILoggingEvent> coverageWarnings = warnings.stream()
                     .filter(event -> event.getFormattedMessage().contains("Finding Rule 평가 범위 불완전"))
                     .toList();
             assertEquals(1, coverageWarnings.size());
             assertTrue(coverageWarnings.get(0).getFormattedMessage().contains("CHAIN_MISSING"));
             assertFalse(coverageWarnings.get(0).getFormattedMessage().contains("COVERAGE-SUMMARY-CANARY"));
-            assertEquals(1, warnings.stream()
-                    .filter(event -> event.getFormattedMessage().contains("Collector 부분 실패"))
-                    .count());
+            assertTrue(warnings.stream().anyMatch(event -> event.getFormattedMessage().contains("Collector 부분 실패")));
         }
     }
 
@@ -1268,7 +1339,8 @@ class MapInBootBootstrapTest {
 
     private long fileCount(Path directory) throws java.io.IOException {
         try (java.util.stream.Stream<Path> paths = Files.list(directory)) {
-            return paths.count();
+            return paths.filter(path -> path.getFileName().toString()
+                    .matches("snapshot-[0-9a-fA-F-]{36}\\.json")).count();
         }
     }
 

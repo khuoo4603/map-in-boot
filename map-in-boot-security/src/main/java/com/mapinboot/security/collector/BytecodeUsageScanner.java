@@ -16,10 +16,10 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
+import org.springframework.context.ApplicationContext;
 
 // Class Resource 기반 JVM Method Invocation·정적 문자열 추적
 final class BytecodeUsageScanner {
-
     private BytecodeUsageScanner() {
     }
 
@@ -56,6 +56,13 @@ final class BytecodeUsageScanner {
         } catch (IOException exception) {
             return new ScanResult(List.of(), "Class 바이트코드 읽기 실패: " + targetClass.getName());
         }
+    }
+
+    static ScanResult scan(Class<?> targetClass, ApplicationContext applicationContext, Object executionScope) {
+        ApplicationClassDiscovery.Cached<ScanResult> cached = ApplicationClassDiscovery.cachedScan(
+                applicationContext, executionScope, List.of("asm", targetClass),
+                () -> scan(targetClass));
+        return cached.value();
     }
 
     record ScanResult(List<MethodCall> calls, String diagnostic) {

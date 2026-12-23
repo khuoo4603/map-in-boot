@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ApplicationContext;
@@ -34,7 +35,8 @@ final class ApplicationClassDiscovery {
     private ApplicationClassDiscovery() {
     }
 
-    static Discovery discover(ApplicationContext applicationContext, String adapterId, String subjectLabel) {
+    static Discovery discover(
+            ApplicationContext applicationContext, Object executionScope, String adapterId, String subjectLabel) {
         ConfigurableApplicationContext configurableContext = (ConfigurableApplicationContext) applicationContext;
         ConfigurableListableBeanFactory beanFactory = configurableContext.getBeanFactory();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
@@ -98,7 +100,38 @@ final class ApplicationClassDiscovery {
             return new Discovery(targetClasses, candidateClassNames, diagnostics, partial, metrics);
         }
 
+        Cached<DiscoveryScan> cachedScan = cachedScan(applicationContext, executionScope,
+                new ScanInput(classLoader, acceptedPackages, candidateClassNames), () -> scanCandidates(
+                        classLoader, targetClasses, candidateClassNames, acceptedPackages));
+        DiscoveryScan scan = cachedScan.value();
+        targetClasses.addAll(scan.targetClasses());
+        candidateClassNames.addAll(scan.candidateClassNames());
+        acceptedPackages.addAll(scan.acceptedPackages());
+        partial |= scan.partial();
+        for (ScanIssue issue : scan.issues()) {
+            String message = issue.candidateName() == null
+                    ? subjectLabel + " ClassGraph 후보 탐색 실패"
+                    : subjectLabel + " 후보 Class 로딩 불가: " + issue.candidateName();
+            diagnostics.add(new AdapterDiagnostic(adapterId, issue.errorCode(), message));
+        }
+        long scanDurationMillis = cachedScan.hit() ? 0 : scan.scanDurationNanos() / 1_000_000;
+        metrics = new ScanMetrics(
+                acceptedPackages, beanStartPoints, handlerStartPoints, scan.metadataClassCount(),
+                scan.metadataCandidateCount(), scan.loadedCandidateCount(), scanDurationMillis);
+        return new Discovery(targetClasses, candidateClassNames, diagnostics, partial, metrics);
+    }
+
+    private static DiscoveryScan scanCandidates(
+            ClassLoader classLoader,
+            Set<Class<?>> initialTargetClasses,
+            Set<String> initialCandidateClassNames,
+            Set<String> initialAcceptedPackages) {
         long startedAt = System.nanoTime();
+        Set<Class<?>> targetClasses = new LinkedHashSet<>(initialTargetClasses);
+        Set<String> candidateClassNames = new TreeSet<>(initialCandidateClassNames);
+        Set<String> acceptedPackages = new TreeSet<>(initialAcceptedPackages);
+        List<ScanIssue> issues = new ArrayList<>();
+        boolean partial = false;
         int metadataClassCount = 0;
         int metadataCandidateCount = 0;
         int loadedCandidateCount = 0;
@@ -110,7 +143,7 @@ final class ApplicationClassDiscovery {
                 .acceptPackages(acceptedPackages.toArray(String[]::new))
                 .scan()) {
             metadataClassCount = scanResult.getAllClasses().size();
-            for (String candidateClassName : candidateClassNames) {
+            for (String candidateClassName : initialCandidateClassNames) {
                 ClassInfo classInfo = scanResult.getClassInfo(candidateClassName);
                 if (classInfo == null) {
                     continue;
@@ -119,8 +152,7 @@ final class ApplicationClassDiscovery {
                 Class<?> candidateClass = loadWithoutInitialization(classInfo.getName(), classLoader);
                 if (candidateClass == null) {
                     partial = true;
-                    diagnostics.add(new AdapterDiagnostic(adapterId, ErrorCode.INVALID_STATE,
-                            subjectLabel + " 후보 Class 로딩 불가: " + candidateClassName));
+                    issues.add(new ScanIssue(ErrorCode.INVALID_STATE, candidateClassName));
                     continue;
                 }
                 if (candidateClass.isSynthetic()) {
@@ -131,14 +163,83 @@ final class ApplicationClassDiscovery {
             }
         } catch (RuntimeException | LinkageError exception) {
             partial = true;
-            diagnostics.add(new AdapterDiagnostic(adapterId, ErrorCode.ADAPTER_FAILED,
-                    subjectLabel + " ClassGraph 후보 탐색 실패"));
+            issues.add(new ScanIssue(ErrorCode.ADAPTER_FAILED, null));
         }
-        long scanDurationMillis = (System.nanoTime() - startedAt) / 1_000_000;
-        metrics = new ScanMetrics(
-                acceptedPackages, beanStartPoints, handlerStartPoints, metadataClassCount,
-                metadataCandidateCount, loadedCandidateCount, scanDurationMillis);
-        return new Discovery(targetClasses, candidateClassNames, diagnostics, partial, metrics);
+        return new DiscoveryScan(
+                targetClasses, candidateClassNames, acceptedPackages,
+                issues, partial, metadataClassCount, metadataCandidateCount, loadedCandidateCount,
+                System.nanoTime() - startedAt);
+    }
+
+    @SuppressWarnings("unchecked")
+    static <T> Cached<T> cachedScan(
+            ApplicationContext applicationContext, Object executionScope, Object cacheKey, Supplier<T> scan) {
+        if (applicationContext == null || executionScope == null
+                || !applicationContext.containsLocalBean("mapInBootDiscoveryScanCache")) {
+            return new Cached<>(scan.get(), false);
+        }
+        Map<Object, Object> cache = (Map<Object, Object>) applicationContext.getBean(
+                "mapInBootDiscoveryScanCache", Map.class);
+        synchronized (cache) {
+            if (cache.get("execution") != executionScope) {
+                cache.clear();
+                cache.put("execution", executionScope);
+            }
+            Object existing = cache.get(cacheKey);
+            if (existing != null) {
+                return new Cached<>((T) existing, true);
+            }
+            T result = scan.get();
+            cache.put(cacheKey, result);
+            return new Cached<>(result, false);
+        }
+    }
+
+    record Cached<T>(T value, boolean hit) {
+    }
+
+    private record ScanInput(
+            ClassLoader classLoader, Set<String> packageNames, Set<String> candidateNames) {
+        private ScanInput {
+            packageNames = Set.copyOf(packageNames);
+            candidateNames = Set.copyOf(candidateNames);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ScanInput input
+                    && classLoader == input.classLoader
+                    && packageNames.equals(input.packageNames)
+                    && candidateNames.equals(input.candidateNames);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = System.identityHashCode(classLoader);
+            result = 31 * result + packageNames.hashCode();
+            return 31 * result + candidateNames.hashCode();
+        }
+    }
+
+    private record ScanIssue(ErrorCode errorCode, String candidateName) {
+    }
+
+    private record DiscoveryScan(
+            Set<Class<?>> targetClasses,
+            Set<String> candidateClassNames,
+            Set<String> acceptedPackages,
+            List<ScanIssue> issues,
+            boolean partial,
+            int metadataClassCount,
+            int metadataCandidateCount,
+            int loadedCandidateCount,
+            long scanDurationNanos) {
+        private DiscoveryScan {
+            targetClasses = Set.copyOf(targetClasses);
+            candidateClassNames = Set.copyOf(candidateClassNames);
+            acceptedPackages = Set.copyOf(acceptedPackages);
+            issues = List.copyOf(issues);
+        }
     }
 
     static List<Class<?>> sortedClasses(Set<Class<?>> targetClasses) {

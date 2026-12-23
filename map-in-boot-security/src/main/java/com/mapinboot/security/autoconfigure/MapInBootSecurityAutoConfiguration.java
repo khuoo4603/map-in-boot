@@ -17,11 +17,15 @@ import com.mapinboot.security.collector.ObjectAuthorizationCollectorAdapter;
 import com.mapinboot.security.collector.BusinessStateCollectorAdapter;
 import com.mapinboot.security.finding.SecurityRuleEngine;
 import com.mapinboot.core.finding.FindingEvaluator;
+import com.mapinboot.core.common.SdkLoggingPolicy;
+import java.util.HashMap;
+import java.util.Map;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.Environment;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.web.FilterChainProxy;
 
@@ -30,6 +34,12 @@ import org.springframework.security.web.FilterChainProxy;
 @ConditionalOnClass(FilterChainProxy.class)
 @ConditionalOnProperty(prefix = "mapinboot", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class MapInBootSecurityAutoConfiguration {
+
+    @Bean(name = "mapInBootDiscoveryScanCache")
+    @ConditionalOnMissingBean(name = "mapInBootDiscoveryScanCache")
+    Map<Object, Object> discoveryScanCache() {
+        return new HashMap<>();
+    }
 
     @Bean
     @ConditionalOnMissingBean(SecurityRuntimeArchitectureCollector.class)
@@ -123,7 +133,7 @@ public class MapInBootSecurityAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(FindingEvaluator.class)
-    SecurityRuleEngine securityRuleEngine() {
-        return new SecurityRuleEngine();
+    SecurityRuleEngine securityRuleEngine(Environment environment) {
+        return new SecurityRuleEngine(SdkLoggingPolicy.isDetailedDebugEnabled(environment));
     }
 }

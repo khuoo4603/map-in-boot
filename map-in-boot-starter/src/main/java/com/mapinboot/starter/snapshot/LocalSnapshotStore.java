@@ -2,9 +2,15 @@ package com.mapinboot.starter.snapshot;
 
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.snapshot.Snapshot;
 import java.io.IOException;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.FileLockInterruptionException;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
@@ -25,6 +31,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -35,29 +45,41 @@ import org.apache.commons.logging.LogFactory;
 public class LocalSnapshotStore {
     private static final Log log = LogFactory.getLog(LocalSnapshotStore.class);
     private static final String SUPPORTED_SCHEMA_VERSION = "2";
+    private static final String TRANSACTION_LOCK_FILE = ".mapinboot-snapshot-store.lock";
     private static final Pattern MANAGED_FILE = Pattern.compile("snapshot-[0-9a-fA-F-]{36}\\.json");
+    private static final ConcurrentMap<Path, DirectoryLock> DIRECTORY_LOCKS = new ConcurrentHashMap<>();
 
     private final Path directory;
     private final int retentionDays;
     private final SnapshotJsonCodec codec;
+    private final boolean detailedDebugEnabled;
     private final ThreadLocal<BiConsumer<ErrorCode, Integer>> diagnosticSink = new ThreadLocal<>();
 
     public LocalSnapshotStore(Path directory, int retentionDays, SnapshotJsonCodec codec) {
+        this(directory, retentionDays, codec, false);
+    }
+
+    public LocalSnapshotStore(
+            Path directory, int retentionDays, SnapshotJsonCodec codec, boolean detailedDebugEnabled) {
         if (directory == null || codec == null || retentionDays < 1 || retentionDays > 90) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Snapshot 저장 설정이 올바르지 않습니다.");
         }
         this.directory = directory.normalize();
         this.retentionDays = retentionDays;
         this.codec = codec;
+        this.detailedDebugEnabled = detailedDebugEnabled;
     }
 
     public Optional<Snapshot> loadLatest(String serviceId) {
         if (isBlank(serviceId)) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Snapshot 복원 serviceId가 비어 있습니다.");
         }
-        return readSnapshots(serviceId, true, diagnosticSink.get(), true).stream()
+        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        return withDirectoryLock(() -> readSnapshots(serviceId, true, diagnosticSink.get(), true).stream()
                 .max(Comparator.comparing(stored -> stored.snapshot().capturedAt()))
-                .map(StoredSnapshot::snapshot);
+                .map(StoredSnapshot::snapshot), false);
     }
 
     /**
@@ -89,7 +111,11 @@ public class LocalSnapshotStore {
             return Optional.empty();
         }
         prepareDirectoryForWrite();
+        return withDirectoryLock(() -> saveTransaction(snapshot, json, analysisComplete), true);
+    }
 
+    private Optional<Snapshot> saveTransaction(
+            Snapshot snapshot, String json, boolean analysisComplete) {
         List<StoredSnapshot> existing = readSnapshots(snapshot.serviceId(), false, diagnosticSink.get(), true);
         Optional<StoredSnapshot> latestAny = latest(existing);
         Optional<StoredSnapshot> latestComplete = existing.stream()
@@ -113,7 +139,7 @@ public class LocalSnapshotStore {
             }
             Path target = newTarget();
             writeAtomically(target, json);
-            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), snapshot);
+            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), existing, target);
         }
 
         if (isComplete(snapshot) && latestComplete.isPresent()
@@ -123,8 +149,9 @@ public class LocalSnapshotStore {
                 return Optional.of(previous);
             }
             Snapshot updated = withSnapshotId(snapshot, previous.snapshotId());
-            writeAtomically(newTarget(), codec.encode(updated));
-            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), updated);
+            Path target = newTarget();
+            writeAtomically(target, codec.encode(updated));
+            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), existing, target);
         }
 
         if (!isComplete(snapshot) && latestAny.isPresent()
@@ -135,13 +162,100 @@ public class LocalSnapshotStore {
                 return Optional.of(previous);
             }
             Snapshot updated = withSnapshotId(snapshot, previous.snapshotId());
-            writeAtomically(newTarget(), codec.encode(updated));
-            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), updated);
+            Path target = newTarget();
+            writeAtomically(target, codec.encode(updated));
+            return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), existing, target);
         }
 
         Path target = newTarget();
         writeAtomically(target, json);
-        return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), snapshot);
+        return cleanupAfterSaveSafely(snapshot.serviceId(), diagnosticSink.get(), existing, target);
+    }
+
+    private <T> T withDirectoryLock(Supplier<T> operation, boolean writing) {
+        DirectoryLock lock = DIRECTORY_LOCKS.compute(directory, (path, current) -> {
+            DirectoryLock selected = current == null ? new DirectoryLock() : current;
+            selected.references++;
+            return selected;
+        });
+        lock.lock.lock();
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+                        if (writing) {
+                            throw snapshotWriteFailed(null);
+                        }
+                        return operation.get();
+                    }
+                    if (Files.isSymbolicLink(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                        throw writing ? snapshotWriteFailed(null) : snapshotReadFailed(null);
+                    }
+                    Path lockFile = directory.resolve(TRANSACTION_LOCK_FILE);
+                    if (Files.isSymbolicLink(lockFile)) {
+                        throw writing ? snapshotWriteFailed(null) : snapshotReadFailed(null);
+                    }
+                    try (FileChannel channel = FileChannel.open(
+                            lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                        if (Files.isSymbolicLink(lockFile)
+                                || !Files.isRegularFile(lockFile, LinkOption.NOFOLLOW_LINKS)) {
+                            throw writing ? snapshotWriteFailed(null) : snapshotReadFailed(null);
+                        }
+                        try (FileLock fileLock = acquireFileLock(channel)) {
+                            return operation.get();
+                        }
+                    }
+                } catch (FileLockInterruptionException | ClosedByInterruptException exception) {
+                    interrupted = true;
+                    Thread.interrupted();
+                } catch (IOException exception) {
+                    logSafeTrace("Snapshot 저장소 잠금", exception);
+                    throw writing ? snapshotWriteFailed(exception) : snapshotReadFailed(exception);
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            lock.lock.unlock();
+            DIRECTORY_LOCKS.compute(directory, (path, current) -> {
+                if (current != lock) {
+                    return current;
+                }
+                lock.references--;
+                return lock.references == 0 ? null : lock;
+            });
+        }
+    }
+
+    private FileLock acquireFileLock(FileChannel channel) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            while (true) {
+                try {
+                    FileLock acquired = channel.tryLock();
+                    if (acquired != null) {
+                        return acquired;
+                    }
+                } catch (OverlappingFileLockException ignored) {
+                    // 다른 Snapshot 저장소 인스턴스의 잠금 해제 주기 대기
+                }
+                if (Thread.interrupted()) {
+                    interrupted = true;
+                }
+                LockSupport.parkNanos(10_000_000L);
+            }
+        } finally {
+            if (interrupted || Thread.interrupted()) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static final class DirectoryLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int references;
     }
 
     /**
@@ -278,8 +392,10 @@ public class LocalSnapshotStore {
         }
     }
 
-    private Optional<Snapshot> cleanupAfterSave(String serviceId) {
-        List<StoredSnapshot> snapshots = readSnapshots(serviceId, false, null, false);
+    private Optional<Snapshot> cleanupAfterSave(
+            String serviceId, List<StoredSnapshot> existing, Path savedPath) {
+        List<StoredSnapshot> snapshots = new ArrayList<>(existing);
+        readSavedSnapshot(serviceId, savedPath).ifPresent(snapshots::add);
         if (snapshots.isEmpty()) {
             return Optional.empty();
         }
@@ -316,10 +432,33 @@ public class LocalSnapshotStore {
         return latestAny.map(StoredSnapshot::snapshot);
     }
 
-    private Optional<Snapshot> cleanupAfterSaveSafely(
-            String serviceId, BiConsumer<ErrorCode, Integer> diagnostics, Snapshot savedSnapshot) {
+    private Optional<StoredSnapshot> readSavedSnapshot(String serviceId, Path path) {
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
         try {
-            return cleanupAfterSave(serviceId).or(() -> Optional.of(savedSnapshot));
+            Snapshot snapshot = codec.decode(Files.readString(path, StandardCharsets.UTF_8));
+            if (!serviceId.equals(snapshot.serviceId())
+                    || !SUPPORTED_SCHEMA_VERSION.equals(snapshot.schemaVersion())) {
+                return Optional.empty();
+            }
+            return Optional.of(new StoredSnapshot(path, snapshot));
+        } catch (MapInBootException exception) {
+            logSafeTrace("Snapshot 저장 검증", exception);
+            return Optional.empty();
+        } catch (IOException exception) {
+            logSafeTrace("Snapshot 저장 검증", exception);
+            return Optional.empty();
+        }
+    }
+
+    private Optional<Snapshot> cleanupAfterSaveSafely(
+            String serviceId,
+            BiConsumer<ErrorCode, Integer> diagnostics,
+            List<StoredSnapshot> existing,
+            Path savedPath) {
+        try {
+            return cleanupAfterSave(serviceId, existing, savedPath);
         } catch (RuntimeException exception) {
             logSafeTrace("Snapshot 보존기간 정리", exception);
             ErrorCode code = exception instanceof MapInBootException mapInBootException
@@ -330,7 +469,7 @@ public class LocalSnapshotStore {
             } else {
                 diagnostics.accept(code == null ? ErrorCode.SNAPSHOT_WRITE_FAILED : code, 1);
             }
-            return Optional.of(savedSnapshot);
+            return Optional.empty();
         }
     }
 
@@ -347,21 +486,10 @@ public class LocalSnapshotStore {
     }
 
     private void logSafeTrace(String phase, Throwable cause) {
-        if (!log.isDebugEnabled()) {
+        if (!detailedDebugEnabled || !log.isDebugEnabled()) {
             return;
         }
-        StringBuilder trace = new StringBuilder("[Map in Boot] ").append(phase).append(" 안전 진단 상세 | 원인 ")
-                .append(cause.getClass().getSimpleName());
-        StackTraceElement[] frames = cause.getStackTrace();
-        int frameCount = Math.min(frames.length, 20);
-        for (int index = 0; index < frameCount; index++) {
-            StackTraceElement frame = frames[index];
-            trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
-        }
-        if (frames.length > frameCount) {
-            trace.append("\n  나머지 Stack Frame 생략");
-        }
-        log.debug(trace.toString());
+        log.debug(SafeStackTraceFormatter.format(phase, cause));
     }
 
     private boolean isManagedTarget(Path path) {

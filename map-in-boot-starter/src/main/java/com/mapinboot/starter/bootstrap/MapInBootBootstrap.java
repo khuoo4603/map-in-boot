@@ -14,6 +14,8 @@ import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.status.AnalysisStatus;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
+import com.mapinboot.core.common.SdkLoggingPolicy;
 import com.mapinboot.core.snapshot.Snapshot;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitecture;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
@@ -22,8 +24,7 @@ import com.mapinboot.starter.snapshot.LocalSnapshotStore;
 import com.mapinboot.starter.snapshot.SnapshotAssembler;
 import com.mapinboot.starter.snapshot.SnapshotJsonCodec;
 import com.mapinboot.starter.web.MapInBootWebPaths;
-import java.util.Collections;
-import java.util.IdentityHashMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -297,8 +298,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             if (shouldStop()) {
                 return;
             }
-            logRecoverableDiagnostics(recoverableDiagnostics);
-            logRuleCoverage(coverageDiagnostics);
+            logRecoverableDiagnostics(recoverableDiagnostics, coverageDiagnostics);
             logCompletion(assembled, complete && !persistenceSkipped.get());
             logWebAccessPath();
         } catch (RuntimeException exception) {
@@ -315,8 +315,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             if (shouldStop()) {
                 return;
             }
-            logRecoverableDiagnostics(recoverableDiagnostics);
-            logRuleCoverage(coverageDiagnostics);
+            logRecoverableDiagnostics(recoverableDiagnostics, coverageDiagnostics);
             logTerminalFailure("분석", exception);
         } finally {
             logStageTiming(restoreNanos, collectionNanos, analysisNanos, runtimeArchitectureNanos,
@@ -334,7 +333,8 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             long validationEncodeNanos,
             long persistenceNanos,
             long totalNanos) {
-        if (!log.isDebugEnabled()) {
+        if (!SdkLoggingPolicy.isDetailedDebugEnabled(applicationContext.getEnvironment())
+                || !log.isDebugEnabled()) {
             return;
         }
         log.debug("[Map in Boot] 실행 단계 시간(ms) | restore=" + millis(restoreNanos)
@@ -359,8 +359,12 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 return false;
             }
             if (Thread.currentThread().isInterrupted()) {
-                failureCode.compareAndSet(null, ErrorCode.ADAPTER_FAILED);
-                logInterruption = interruptionRecorded.compareAndSet(false, true);
+                if (!persistenceComplete.get()) {
+                    failureCode.compareAndSet(null, ErrorCode.ADAPTER_FAILED);
+                    logInterruption = interruptionRecorded.compareAndSet(false, true);
+                } else {
+                    logInterruption = false;
+                }
             } else {
                 publication.run();
                 return true;
@@ -376,12 +380,15 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         if (contextClosing.get()) {
             return true;
         }
+        if (persistenceComplete.get()) {
+            return false;
+        }
         if (!Thread.currentThread().isInterrupted()) {
             return false;
         }
         boolean recordInterruption = false;
         synchronized (stateLock) {
-            if (!contextClosing.get()) {
+            if (!contextClosing.get() && !persistenceComplete.get()) {
                 failureCode.compareAndSet(null, ErrorCode.ADAPTER_FAILED);
                 recordInterruption = interruptionRecorded.compareAndSet(false, true);
             }
@@ -401,7 +408,9 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         ErrorCode code = exception instanceof MapInBootException mapInBootException
                 ? mapInBootException.getErrorCode() : ErrorCode.ADAPTER_FAILED;
         synchronized (stateLock) {
-            failureCode.set(code == null ? ErrorCode.ADAPTER_FAILED : code);
+            if (!persistenceComplete.get()) {
+                failureCode.set(code == null ? ErrorCode.ADAPTER_FAILED : code);
+            }
         }
     }
 
@@ -414,9 +423,23 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         logSafeTrace(exception);
     }
 
-    private void logRecoverableDiagnostics(List<SafeDiagnostic> diagnostics) {
+    private void logRecoverableDiagnostics(
+            List<SafeDiagnostic> diagnostics, List<AdapterDiagnostic> coverageDiagnostics) {
+        List<SafeDiagnostic> allDiagnostics = new ArrayList<>(diagnostics);
+        if (!coverageDiagnostics.isEmpty()) {
+            List<String> rules = coverageDiagnostics.stream()
+                    .filter(this::isCoverageDiagnostic)
+                    .map(AdapterDiagnostic::adapterId)
+                    .map(id -> id.substring("finding-coverage:".length()))
+                    .map(this::safeIdentifier)
+                    .distinct()
+                    .limit(7)
+                    .toList();
+            allDiagnostics.add(0, new SafeDiagnostic("Finding Rule", "finding-coverage:" + String.join(",", rules),
+                    ErrorCode.INVALID_STATE, causeCategory(ErrorCode.INVALID_STATE), rules.size()));
+        }
         Map<String, SafeDiagnostic> groups = new LinkedHashMap<>();
-        for (SafeDiagnostic diagnostic : diagnostics) {
+        for (SafeDiagnostic diagnostic : allDiagnostics) {
             String phaseKey = "snapshot-store".equals(diagnostic.target()) ? "" : diagnostic.phase();
             String key = phaseKey + "|" + diagnostic.target() + "|" + diagnostic.errorCode().getCode();
             groups.merge(key, diagnostic, (first, next) -> first.withCount(first.count() + next.count()));
@@ -430,10 +453,16 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 overflowItems += diagnostic.count();
                 continue;
             }
-            log.warn("[Map in Boot] " + diagnostic.phase() + " 부분 실패 | 대상 " + diagnostic.target()
-                    + " | 오류 " + diagnostic.errorCode().getCode() + " (" + diagnostic.causeCategory() + ")"
-                    + (diagnostic.count() > 1 ? " | " + diagnostic.count() + "건" : "")
-                    + " | 영향: 해당 범위 미확인 | 조치: 상태와 설정을 점검하세요.");
+            if (diagnostic.target().startsWith("finding-coverage:")) {
+                log.warn("[Map in Boot] Finding Rule 평가 범위 불완전 | Rule "
+                        + diagnostic.target().substring("finding-coverage:".length())
+                        + " | 영향: 일부 보안 결론 미평가 | 조치: 수집 범위와 진단을 확인하세요.");
+            } else {
+                log.warn("[Map in Boot] " + diagnostic.phase() + " 부분 실패 | 대상 " + diagnostic.target()
+                        + " | 오류 " + diagnostic.errorCode().getCode() + " (" + diagnostic.causeCategory() + ")"
+                        + (diagnostic.count() > 1 ? " | " + diagnostic.count() + "건" : "")
+                        + " | 영향: 해당 범위 미확인 | 조치: 상태와 설정을 점검하세요.");
+            }
             emitted++;
         }
         if (overflowGroups > 0) {
@@ -457,22 +486,6 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                         diagnostic.errorCode().getDescription()
                                 + (diagnostic.count() > 1 ? " (" + diagnostic.count() + "건)" : "")))
                 .toList();
-    }
-
-    private void logRuleCoverage(List<AdapterDiagnostic> diagnostics) {
-        if (diagnostics.isEmpty()) {
-            return;
-        }
-        List<String> rules = diagnostics.stream()
-                .map(AdapterDiagnostic::adapterId)
-                .filter(java.util.Objects::nonNull)
-                .map(id -> id.substring("finding-coverage:".length()))
-                .map(this::safeIdentifier)
-                .distinct()
-                .limit(7)
-                .toList();
-        log.warn("[Map in Boot] Finding Rule 평가 범위 불완전 | Rule " + String.join(", ", rules)
-                + " | 영향: 일부 보안 결론 미평가 | 조치: 수집 범위와 진단을 확인하세요.");
     }
 
     private void addDiagnostics(List<SafeDiagnostic> target, String phase, List<AdapterDiagnostic> diagnostics) {
@@ -583,43 +596,11 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
 
     private void logSafeTrace(RuntimeException exception) {
         Environment environment = applicationContext.getEnvironment();
-        if (!"DEBUG".equalsIgnoreCase(environment.getProperty("logging.level.com.mapinboot"))
+        if (!SdkLoggingPolicy.isDetailedDebugEnabled(environment)
                 || !log.isDebugEnabled()) {
             return;
         }
-        StringBuilder trace = new StringBuilder("[Map in Boot] 안전 진단 상세");
-        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        Throwable current = exception;
-        int frames = 0;
-        int lines = 1;
-        while (current != null && seen.add(current) && lines < 40) {
-            if (current != exception) {
-                trace.append("\n원인: ").append(safeIdentifier(current.getClass().getSimpleName()));
-                lines++;
-            }
-            for (StackTraceElement frame : current.getStackTrace()) {
-                if (frames == 20 || lines == 39) {
-                    trace.append("\n나머지 Stack Frame 생략");
-                    lines++;
-                    current = null;
-                    break;
-                }
-                trace.append("\n  at ").append(safeIdentifier(frame.getClassName()))
-                        .append('.').append(safeIdentifier(frame.getMethodName()));
-                String file = frame.getFileName();
-                if (file != null) {
-                    int separator = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
-                    String fileName = separator < 0 ? file : file.substring(separator + 1);
-                    trace.append('(').append(safeIdentifier(fileName)).append(':').append(frame.getLineNumber()).append(')');
-                }
-                frames++;
-                lines++;
-            }
-            if (current != null) {
-                current = current.getCause();
-            }
-        }
-        log.debug(trace.toString());
+        log.debug(SafeStackTraceFormatter.format("실행", exception));
     }
 
     private String serviceId(ApplicationReadyEvent event) {

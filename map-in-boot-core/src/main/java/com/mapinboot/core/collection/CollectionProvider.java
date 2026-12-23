@@ -6,6 +6,7 @@ import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
@@ -24,12 +25,24 @@ import org.apache.commons.logging.LogFactory;
 // 의존성 순서에 따라 수집을 실행하고 실패 상태를 Collector 단위로 격리 집계
 public class CollectionProvider {
     private static final Log log = LogFactory.getLog(CollectionProvider.class);
+    private final boolean detailedDebugEnabled;
+
+    public CollectionProvider() {
+        this(false);
+    }
+
+    public CollectionProvider(boolean detailedDebugEnabled) {
+        this.detailedDebugEnabled = detailedDebugEnabled;
+    }
 
     // 활성 상태와 선행 완료 여부를 확인하며 Fact·Evidence·진단을 누적
     public CollectionReport execute(CollectionContext context, Collection<CollectorAdapter> adapters) {
         if (context == null || adapters == null) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Collection 실행 입력이 올바르지 않습니다.");
         }
+        // 한 Provider 실행 안에서는 공유하고 다음 실행과는 분리하는 컨텍스트 정체성
+        CollectionContext executionContext = new CollectionContext(
+                context.applicationContext(), context.serviceId(), context.instanceId());
 
         // Adapter ID 중복 검증 및 등록 순서 보존
         Map<String, CollectorAdapter> registered = register(adapters);
@@ -102,7 +115,7 @@ public class CollectionProvider {
                     fail(adapterId, ErrorCode.INVALID_CONFIG, "선행 Collector 의존성 미충족", statusByAdapter, diagnostics);
                     continue;
                 }
-                collect(context, adapter, adapterId, facts, evidence, statusByAdapter, diagnostics);
+                collect(executionContext, adapter, adapterId, facts, evidence, statusByAdapter, diagnostics);
             }
 
             if (executed) {
@@ -167,21 +180,10 @@ public class CollectionProvider {
     }
 
     private void logSafeTrace(String phase, Exception exception) {
-        if (!log.isDebugEnabled()) {
+        if (!detailedDebugEnabled || !log.isDebugEnabled()) {
             return;
         }
-        StringBuilder trace = new StringBuilder("[Map in Boot] ").append(phase).append(" 안전 진단 상세 | 원인 ")
-                .append(exception.getClass().getSimpleName());
-        StackTraceElement[] frames = exception.getStackTrace();
-        int frameCount = Math.min(frames.length, 20);
-        for (int index = 0; index < frameCount; index++) {
-            StackTraceElement frame = frames[index];
-            trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
-        }
-        if (frames.length > frameCount) {
-            trace.append("\n  나머지 Stack Frame 생략");
-        }
-        log.debug(trace.toString());
+        log.debug(SafeStackTraceFormatter.format(phase, exception));
     }
 
     // 실패 Adapter의 UNKNOWN 상태 및 Diagnostic 기록

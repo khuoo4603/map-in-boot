@@ -60,7 +60,7 @@ public class JwtUsageCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "JWT 사용");
+                context.applicationContext(), context, id(), "JWT 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         Set<Class<?>> targetClasses = discovery.targetClasses();
         boolean partial = discovery.partial();

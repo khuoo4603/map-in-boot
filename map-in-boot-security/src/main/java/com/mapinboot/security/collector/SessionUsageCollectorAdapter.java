@@ -47,7 +47,7 @@ public class SessionUsageCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                context.applicationContext(), id(), "Session 사용");
+                context.applicationContext(), context, id(), "Session 사용");
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
         boolean partial = discovery.partial();
         List<Usage> usages = new ArrayList<>();
@@ -56,7 +56,8 @@ public class SessionUsageCollectorAdapter extends AbstractCollectorAdapter {
                 continue;
             }
             try {
-                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(targetClass);
+                BytecodeUsageScanner.ScanResult result = BytecodeUsageScanner.scan(
+                        targetClass, context.applicationContext(), context);
                 if (result.diagnostic() != null) {
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,

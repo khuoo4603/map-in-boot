@@ -5,6 +5,7 @@ import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.analysis.model.AnalysisReport;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.type.NodeType;
@@ -46,6 +47,10 @@ public class SecurityRuleEngine implements FindingEvaluator {
     private final Rules rules;
 
     public SecurityRuleEngine() {
+        this(false);
+    }
+
+    public SecurityRuleEngine(boolean detailedDebugEnabled) {
         ChainMissingFindingRule chainMissingRule = new ChainMissingFindingRule();
         ChainOrderFindingRule chainOrderRule = new ChainOrderFindingRule();
         PublicEndpointFindingRule publicEndpointRule = new PublicEndpointFindingRule();
@@ -64,13 +69,17 @@ public class SecurityRuleEngine implements FindingEvaluator {
                 new FindingRule("STATE_BYPASS", 7, stateBypassRule::evaluate));
         this.rulesEngine = new DefaultRulesEngine(parameters());
         this.rules = rules(registeredRules);
-        this.rulesEngine.registerRuleListener(new FindingRuleListener());
+        this.rulesEngine.registerRuleListener(new FindingRuleListener(detailedDebugEnabled));
     }
 
     SecurityRuleEngine(List<Rule> registeredRules) {
+        this(registeredRules, false);
+    }
+
+    private SecurityRuleEngine(List<Rule> registeredRules, boolean detailedDebugEnabled) {
         this.rulesEngine = new DefaultRulesEngine(parameters());
         this.rules = rules(registeredRules);
-        this.rulesEngine.registerRuleListener(new FindingRuleListener());
+        this.rulesEngine.registerRuleListener(new FindingRuleListener(detailedDebugEnabled));
     }
 
     @Override
@@ -499,6 +508,12 @@ public class SecurityRuleEngine implements FindingEvaluator {
     }
 
     private static final class FindingRuleListener implements RuleListener {
+        private final boolean detailedDebugEnabled;
+
+        private FindingRuleListener(boolean detailedDebugEnabled) {
+            this.detailedDebugEnabled = detailedDebugEnabled;
+        }
+
         @Override
         public void onEvaluationError(Rule rule, Facts facts, Exception exception) {
             logSafeTrace(exception);
@@ -512,21 +527,10 @@ public class SecurityRuleEngine implements FindingEvaluator {
         }
 
         private void logSafeTrace(Exception exception) {
-            if (!log.isDebugEnabled()) {
+            if (!detailedDebugEnabled || !log.isDebugEnabled()) {
                 return;
             }
-            StringBuilder trace = new StringBuilder("[Map in Boot] Finding Rule 안전 진단 상세 | 원인 ")
-                    .append(exception.getClass().getSimpleName());
-            StackTraceElement[] frames = exception.getStackTrace();
-            int frameCount = Math.min(frames.length, 20);
-            for (int index = 0; index < frameCount; index++) {
-                StackTraceElement frame = frames[index];
-                trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
-            }
-            if (frames.length > frameCount) {
-                trace.append("\n  나머지 Stack Frame 생략");
-            }
-            log.debug(trace.toString());
+            log.debug(SafeStackTraceFormatter.format("Finding Rule", exception));
         }
 
         private void addDiagnostic(Rule rule, Facts facts) {

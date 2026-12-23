@@ -7,6 +7,7 @@ import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.evidence.Fact;
@@ -25,6 +26,15 @@ import org.apache.commons.logging.LogFactory;
 // 등록 순서에 따라 분석을 실행하고 실패 상태를 Adapter 단위로 격리 집계
 public class AnalysisProvider {
     private static final Log log = LogFactory.getLog(AnalysisProvider.class);
+    private final boolean detailedDebugEnabled;
+
+    public AnalysisProvider() {
+        this(false);
+    }
+
+    public AnalysisProvider(boolean detailedDebugEnabled) {
+        this.detailedDebugEnabled = detailedDebugEnabled;
+    }
 
     // 필수 Fact와 수집 상태를 확인한 뒤 각 Analyzer 결과를 기존 보고서에 합산
     public AnalysisReport execute(AnalysisContext context, Collection<AnalysisAdapter> adapters) {
@@ -154,21 +164,10 @@ public class AnalysisProvider {
     }
 
     private void logSafeTrace(String phase, Exception exception) {
-        if (!log.isDebugEnabled()) {
+        if (!detailedDebugEnabled || !log.isDebugEnabled()) {
             return;
         }
-        StringBuilder trace = new StringBuilder("[Map in Boot] ").append(phase).append(" 안전 진단 상세 | 원인 ")
-                .append(exception.getClass().getSimpleName());
-        StackTraceElement[] frames = exception.getStackTrace();
-        int frameCount = Math.min(frames.length, 20);
-        for (int index = 0; index < frameCount; index++) {
-            StackTraceElement frame = frames[index];
-            trace.append("\n  at ").append(frame.getClassName()).append('.').append(frame.getMethodName());
-        }
-        if (frames.length > frameCount) {
-            trace.append("\n  나머지 Stack Frame 생략");
-        }
-        log.debug(trace.toString());
+        log.debug(SafeStackTraceFormatter.format(phase, exception));
     }
 
     // 실패 Analyzer의 UNKNOWN 상태 및 Diagnostic 기록

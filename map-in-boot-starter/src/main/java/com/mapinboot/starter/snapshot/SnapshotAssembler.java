@@ -6,6 +6,7 @@ import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.FindingEvaluationException;
 import com.mapinboot.core.common.error.MapInBootException;
+import com.mapinboot.core.common.SafeStackTraceFormatter;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Evidence;
 import com.mapinboot.core.finding.Finding;
@@ -41,17 +42,28 @@ public class SnapshotAssembler {
     private final EvidenceDisplayCodeResolver evidenceDisplayCodeResolver = new EvidenceDisplayCodeResolver();
     private final List<FindingEvaluator> findingEvaluators;
     private final String sdkVersion;
+    private final boolean detailedDebugEnabled;
 
     public SnapshotAssembler(List<FindingEvaluator> findingEvaluators) {
-        this(findingEvaluators, loadSdkVersion());
+        this(findingEvaluators, loadSdkVersion(), false);
+    }
+
+    public SnapshotAssembler(List<FindingEvaluator> findingEvaluators, boolean detailedDebugEnabled) {
+        this(findingEvaluators, loadSdkVersion(), detailedDebugEnabled);
     }
 
     SnapshotAssembler(List<FindingEvaluator> findingEvaluators, String sdkVersion) {
+        this(findingEvaluators, sdkVersion, false);
+    }
+
+    private SnapshotAssembler(
+            List<FindingEvaluator> findingEvaluators, String sdkVersion, boolean detailedDebugEnabled) {
         if (findingEvaluators == null || sdkVersion == null || sdkVersion.isBlank()) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Snapshot 조립 설정이 올바르지 않습니다.");
         }
         this.findingEvaluators = List.copyOf(findingEvaluators);
         this.sdkVersion = sdkVersion;
+        this.detailedDebugEnabled = detailedDebugEnabled;
     }
 
     public Snapshot assemble(AnalysisReport report, String serviceId, String instanceId, String applicationVersion,
@@ -124,8 +136,8 @@ public class SnapshotAssembler {
         return new SnapshotAssemblyResult(snapshot, evaluation.diagnostics());
     }
 
-    private static void logStageTiming(String stage, long elapsedNanos) {
-        if (log.isDebugEnabled()) {
+    private void logStageTiming(String stage, long elapsedNanos) {
+        if (detailedDebugEnabled && log.isDebugEnabled()) {
             log.debug("[Map in Boot] 조립 단계 시간(ms) | " + stage + "="
                     + Math.max(0L, elapsedNanos) / 1_000_000);
         }
@@ -163,9 +175,7 @@ public class SnapshotAssembler {
         String calculatedFingerprint = knownGraphFingerprint;
         if (calculatedFingerprint == null) {
             GraphFingerprintGenerator fingerprintGenerator = new GraphFingerprintGenerator();
-            long fingerprintStartedAt = System.nanoTime();
             calculatedFingerprint = fingerprintGenerator.generate(graph);
-            logStageTiming("snapshotFingerprintValidation", System.nanoTime() - fingerprintStartedAt);
         }
         if (!snapshot.graphFingerprint().equals(calculatedFingerprint)) {
             invalidSnapshot("Snapshot Graph Fingerprint가 일치하지 않습니다.");

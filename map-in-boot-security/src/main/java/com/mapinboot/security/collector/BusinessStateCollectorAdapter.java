@@ -60,7 +60,7 @@ public class BusinessStateCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ApplicationClassDiscovery.Discovery discovery = ApplicationClassDiscovery.discover(
-                applicationContext, id(), "업무 보안 상태");
+                applicationContext, context, id(), "업무 보안 상태");
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>(discovery.diagnostics());
