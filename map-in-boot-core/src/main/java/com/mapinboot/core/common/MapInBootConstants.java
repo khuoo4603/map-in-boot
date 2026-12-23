@@ -151,6 +151,59 @@ public final class MapInBootConstants {
         }
     }
 
+    public static final class FrameworkObjectAttribute {
+        private FrameworkObjectAttribute() {
+        }
+
+        public static final String OWNER_CONTEXT_ID = "ownerContextId";
+        public static final String OWNER_KEY = "ownerKey";
+        public static final String REGISTRATION_NAME = "registrationName";
+        public static final String ACTUAL_REGISTRATION_NAME = "actualRegistrationName";
+        public static final String REGISTRATION_ROLE = "registrationRole";
+        public static final String ALIAS_COUNT = "aliasCount";
+        public static final String ALIAS_PREFIX = "alias.";
+        public static final String DECLARED_TYPE = "declaredType";
+        public static final String DEPENDENCY_TYPE = "dependencyType";
+        public static final String TYPE_COUNT = "typeCount";
+        public static final String TYPE_PREFIX = "type.";
+        public static final String EXPOSED_TYPE = "exposedType";
+        public static final String TARGET_TYPE = "targetType";
+        public static final String FACTORY_METHOD = "factoryMethod";
+        public static final String FACTORY_METHOD_NAME = "factoryMethodName";
+        public static final String FACTORY_BEAN_NAME = "factoryBeanName";
+        public static final String PRODUCT_TYPE = "productType";
+        public static final String SCOPE = "scope";
+        public static final String PRIMARY = "primary";
+        public static final String AUTOWIRE_CANDIDATE = "autowireCandidate";
+        public static final String LAZY = "lazy";
+        public static final String SYNTHETIC = "synthetic";
+        public static final String INSTANTIATED = "instantiated";
+        public static final String FACTORY_BEAN = "factoryBean";
+        public static final String INFRASTRUCTURE_KIND = "infrastructureKind";
+        public static final String DEPENDS_ON_COUNT = "dependsOnCount";
+        public static final String DEPENDS_ON_PREFIX = "dependsOn.";
+        public static final String DEPENDENCY_COUNT = "dependencyCount";
+        public static final String DEPENDENCY_PREFIX = "dependency.";
+        public static final String PARENT_OWNER_COUNT = "parentOwnerCount";
+        public static final String PARENT_OWNER_PREFIX = "parentOwner.";
+        public static final String SITE_KIND = "siteKind";
+        public static final String DECLARING_CLASS = "declaringClass";
+        public static final String MEMBER_NAME = "memberName";
+        public static final String MEMBER_DESCRIPTOR = "memberDescriptor";
+        public static final String PARAMETER_INDEX = "parameterIndex";
+        public static final String GENERIC_TYPE = "genericType";
+        public static final String REQUIRED = "required";
+        public static final String QUALIFIER_COUNT = "qualifierCount";
+        public static final String QUALIFIER_PREFIX = "qualifier.";
+        public static final String DEFERRED = "deferred";
+        public static final String PROXY_KIND = "proxyKind";
+        public static final String PROXY_INTERFACE_COUNT = "proxyInterfaceCount";
+        public static final String PROXY_INTERFACE_PREFIX = "proxyInterface.";
+        public static final String PROXY_TARGET_TYPE = "proxyTargetType";
+        public static final String PROXY_TARGET_BEAN_NAME = "proxyTargetBeanName";
+        public static final String ADVICE_EXECUTION = "adviceExecution";
+    }
+
     public static final class AdapterId {
         private AdapterId() {
         }
@@ -158,6 +211,8 @@ public final class MapInBootConstants {
         public static final String STARTER_ENDPOINT_MAPPING = "starter-endpoint-mapping";
         public static final String STARTER_SERVLET_FILTER = "starter-servlet-filter";
         public static final String STARTER_SERVLET_REGISTRATION = "starter-servlet-registration";
+        public static final String STARTER_BEAN_REGISTRATION = "starter-bean-registration";
+        public static final String STARTER_BEAN_DEPENDENCY = "starter-bean-dependency";
     }
 
     public static final class GraphAttribute {

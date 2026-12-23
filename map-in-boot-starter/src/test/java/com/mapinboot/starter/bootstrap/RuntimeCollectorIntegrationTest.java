@@ -11,6 +11,7 @@ import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.collection.model.CollectionResult;
 import com.mapinboot.core.common.status.AnalysisStatus;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.type.NodeType;
@@ -20,6 +21,7 @@ import com.mapinboot.core.graph.model.SecurityGraph;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureContribution;
 import com.mapinboot.starter.autoconfigure.MapInBootProperties;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
+import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
 import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
@@ -321,6 +323,8 @@ class RuntimeCollectorIntegrationTest {
                 CollectionContext collectionContext = collectionContext(context, servletContext);
                 EndpointMappingCollectorAdapter endpointCollector = context.getBean(EndpointMappingCollectorAdapter.class);
                 CollectionReport report = new CollectionProvider().execute(collectionContext, List.of(endpointCollector));
+                CollectionResult beans = new BeanRegistrationCollectorAdapter().collect(collectionContext);
+                CollectionResult repeatedBeans = new BeanRegistrationCollectorAdapter().collect(collectionContext);
                 CollectionReport repeatedReport = new CollectionProvider().execute(
                         collectionContext, List.of(endpointCollector));
                 RuntimeArchitectureContribution runtime = new MvcRuntimeArchitectureCollector(
@@ -329,6 +333,21 @@ class RuntimeCollectorIntegrationTest {
                         collectionContext.applicationContext()).collect("runtime-host", repeatedReport);
 
                 assertEquals(report, repeatedReport);
+                var beanFacts = beans.facts().stream()
+                        .filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type()))
+                        .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                                fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                        .filter(fact -> "firstCollisionController".equals(fact.attributes()
+                                .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                        .toList();
+                assertEquals(1, beanFacts.size());
+                assertEquals(beanFacts.stream().map(fact -> fact.id()).sorted().toList(),
+                        repeatedBeans.facts().stream()
+                                .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                                        fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                                .filter(fact -> "firstCollisionController".equals(fact.attributes()
+                                        .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                                .map(fact -> fact.id()).sorted().toList());
                 assertEquals(1, report.facts().stream()
                         .filter(fact -> fact.attributes().get("path").equals("/collision/first")).count());
                 var handlers = runtime.components().stream()
@@ -540,7 +559,8 @@ class RuntimeCollectorIntegrationTest {
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
-            assertTrue(bootstrap.analysisReport().statusByAdapter().isEmpty());
+            assertEquals(Map.of(MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY, AnalysisStatus.READY),
+                    bootstrap.analysisReport().statusByAdapter());
             assertNotNull(bootstrap.snapshot());
             assertNotNull(bootstrap.persistedSnapshot());
             starterOnlySnapshotId = bootstrap.persistedSnapshot().snapshotId();

@@ -357,7 +357,7 @@ class MapInBootBootstrapTest {
                             && newerBootstrap.persistedSnapshot() != null
                             && !"ANALYZING".equals(newerBootstrap.executionPhase()));
                     Snapshot newerSnapshot = newerBootstrap.snapshot();
-                    assertEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
+                    assertNotEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
                     assertEquals(olderSnapshot.runtimeArchitecture().architectureFingerprint(),
                             newerSnapshot.runtimeArchitecture().architectureFingerprint());
 
@@ -480,7 +480,7 @@ class MapInBootBootstrapTest {
     }
 
     @Test
-    void bootstrapRunsOnceAfterReadyEventAndPreservesReportsWithoutAdapters() {
+    void bootstrapRunsOnceAfterReadyEventAndCollectsGeneralBeansWithoutWebAdapters() {
         try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
              AnnotationConfigApplicationContext context = context(Map.of())) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
@@ -489,16 +489,20 @@ class MapInBootBootstrapTest {
             context.publishEvent(event);
             context.publishEvent(event);
 
-            await(() -> "PARTIAL".equals(bootstrap.executionPhase()) || bootstrap.failure() != null);
+            await(() -> bootstrap.persistedSnapshot() != null || bootstrap.failure() != null);
 
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
             assertNotNull(bootstrap.snapshot());
-            assertTrue(bootstrap.collectionReport().facts().isEmpty());
-            assertTrue(bootstrap.analysisReport().relations().isEmpty());
+            assertTrue(bootstrap.collectionReport().facts().stream()
+                    .anyMatch(fact -> "FRAMEWORK_OBJECT".equals(fact.type())));
+            assertEquals(AnalysisStatus.READY, bootstrap.collectionReport().statusByAdapter()
+                    .get("starter-bean-registration"));
+            assertEquals(AnalysisStatus.READY, bootstrap.analysisReport().statusByAdapter()
+                    .get("starter-bean-dependency"));
             assertTrue(bootstrap.snapshot().findings().isEmpty());
-            assertEquals("PARTIAL", bootstrap.executionPhase());
+            assertEquals("COMPLETED", bootstrap.executionPhase());
             assertTrue(logs.events().stream()
                     .noneMatch(entry -> entry.getFormattedMessage().contains(ErrorCode.INVALID_CONFIG.getCode())));
         }
@@ -576,11 +580,15 @@ class MapInBootBootstrapTest {
             assertNull(bootstrap.failure());
             assertEquals(1, collector.calls());
             assertEquals(1, analyzer.calls());
-            assertEquals(1, bootstrap.collectionReport().facts().size());
+            assertTrue(bootstrap.collectionReport().facts().stream()
+                    .anyMatch(fact -> "ENDPOINT_MAPPING".equals(fact.type()) && "endpoint".equals(fact.subjectKey())));
+            assertTrue(bootstrap.collectionReport().facts().stream()
+                    .anyMatch(fact -> "FRAMEWORK_OBJECT".equals(fact.type())));
             assertEquals(1, bootstrap.collectionReport().diagnostics().size());
             assertEquals(AnalysisStatus.READY,
                     bootstrap.collectionReport().statusByAdapter().get("collector"));
-            assertEquals(1, bootstrap.analysisReport().relations().size());
+            assertTrue(bootstrap.analysisReport().relations().stream()
+                    .anyMatch(relation -> "relation".equals(relation.id())));
             assertEquals(AnalysisStatus.PARTIAL,
                     bootstrap.analysisReport().statusByAdapter().get("analyzer"));
             assertNotNull(bootstrap.snapshot());

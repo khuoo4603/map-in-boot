@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.aop.TargetSource;
 import org.springframework.beans.factory.ObjectFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
@@ -57,12 +58,55 @@ final class EducationFixtureConfiguration {
             "org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterAutoConfiguration",
             "org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration"
     })
-    @Import({Beans.class, StereotypeBean.class})
+    @Import({Beans.class, StereotypeBean.class, ConstructorInjectedConsumer.class,
+            ImplicitConstructorConsumer.class, OverloadedInjectionConsumer.class})
     static class Application {
     }
 
     @org.springframework.stereotype.Component("fixtureStereotype")
     static final class StereotypeBean {
+    }
+
+    @org.springframework.stereotype.Component("fixtureConstructorInjected")
+    static final class ConstructorInjectedConsumer {
+        private final FixtureDependency dependency;
+
+        @org.springframework.beans.factory.annotation.Autowired
+        ConstructorInjectedConsumer(FixtureDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        FixtureDependency dependency() {
+            return dependency;
+        }
+    }
+
+    @org.springframework.stereotype.Component("fixtureImplicitConstructor")
+    static final class ImplicitConstructorConsumer {
+        private final FixtureService service;
+
+        ImplicitConstructorConsumer(FixtureService service) {
+            this.service = service;
+        }
+
+        FixtureService service() {
+            return service;
+        }
+    }
+
+    @org.springframework.stereotype.Component("fixtureOverloadedInjection")
+    static final class OverloadedInjectionConsumer {
+        @org.springframework.beans.factory.annotation.Autowired(required = false)
+        void configure(FixtureDependency dependency) {
+        }
+
+        @org.springframework.beans.factory.annotation.Autowired(required = false)
+        void configure(FixtureService dependency) {
+        }
+    }
+
+    @org.springframework.stereotype.Component("fixtureUnregisteredStereotype")
+    static final class UnregisteredStereotypeBean {
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -117,6 +161,20 @@ final class EducationFixtureConfiguration {
             return new AmbiguousDependency("two");
         }
 
+        @Bean("fixtureAmbiguousConsumer")
+        @Lazy
+        AmbiguousConsumer ambiguousConsumer(AmbiguousDependency dependency) {
+            return new AmbiguousConsumer(dependency);
+        }
+
+        @Bean("fixtureQualifierConflict")
+        @Lazy
+        AmbiguousConsumer qualifierConflict(
+                @org.springframework.beans.factory.annotation.Qualifier("fixtureMissingQualifier")
+                FixtureDependency dependency) {
+            return new AmbiguousConsumer(new AmbiguousDependency(dependency.name()));
+        }
+
         @Bean("fixtureFoundation")
         Foundation fixtureFoundation() {
             return new Foundation();
@@ -164,6 +222,34 @@ final class EducationFixtureConfiguration {
             ProxyFactory factory = new ProxyFactory(new ProxyTarget());
             factory.setProxyTargetClass(true);
             return (ProxyTarget) factory.getProxy();
+        }
+
+        @Bean("fixtureCountingProxy")
+        ProxyContract countingProxy() {
+            ProxyFactory factory = new ProxyFactory();
+            factory.setInterfaces(ProxyContract.class);
+            factory.setTargetSource(new TargetSource() {
+                @Override
+                public Class<?> getTargetClass() {
+                    return ProxyTarget.class;
+                }
+
+                @Override
+                public boolean isStatic() {
+                    return false;
+                }
+
+                @Override
+                public Object getTarget() {
+                    Counters.proxyTargetAccesses.incrementAndGet();
+                    return new ProxyTarget();
+                }
+
+                @Override
+                public void releaseTarget(Object target) {
+                }
+            });
+            return (ProxyContract) factory.getProxy();
         }
 
         @Bean("fixtureRequestScoped")
@@ -342,6 +428,8 @@ final class EducationFixtureConfiguration {
         static final AtomicInteger prototypeDestructions = new AtomicInteger();
         static final AtomicInteger factoryBeans = new AtomicInteger();
         static final AtomicInteger factoryProducts = new AtomicInteger();
+        static final AtomicInteger unknownFactories = new AtomicInteger();
+        static final AtomicInteger unknownFactoryProducts = new AtomicInteger();
         static final AtomicInteger handlers = new AtomicInteger();
         static final AtomicInteger terminatingFilterHandlers = new AtomicInteger();
         static final AtomicInteger contextInitialized = new AtomicInteger();
@@ -350,6 +438,8 @@ final class EducationFixtureConfiguration {
         static final AtomicInteger sessionsCreated = new AtomicInteger();
         static final AtomicInteger sessionsDestroyed = new AtomicInteger();
         static final AtomicInteger unregisteredListenerCallbacks = new AtomicInteger();
+        static final AtomicInteger proxyTargetAccesses = new AtomicInteger();
+        static final AtomicInteger scopedTargets = new AtomicInteger();
         static final List<String> filterOrder = java.util.Collections.synchronizedList(new ArrayList<>());
 
         private Counters() {
@@ -361,6 +451,8 @@ final class EducationFixtureConfiguration {
             prototypeDestructions.set(0);
             factoryBeans.set(0);
             factoryProducts.set(0);
+            unknownFactories.set(0);
+            unknownFactoryProducts.set(0);
             handlers.set(0);
             terminatingFilterHandlers.set(0);
             contextInitialized.set(0);
@@ -369,6 +461,8 @@ final class EducationFixtureConfiguration {
             sessionsCreated.set(0);
             sessionsDestroyed.set(0);
             unregisteredListenerCallbacks.set(0);
+            proxyTargetAccesses.set(0);
+            scopedTargets.set(0);
             filterOrder.clear();
         }
     }
@@ -400,6 +494,7 @@ final class EducationFixtureConfiguration {
     static final class FieldConsumer {
         @org.springframework.beans.factory.annotation.Autowired
         private FixtureDependency fixturePrimary;
+        private MissingDependency ignoredUnannotatedField;
 
         FixtureDependency dependency() {
             return fixturePrimary;
@@ -468,6 +563,18 @@ final class EducationFixtureConfiguration {
         }
     }
 
+    static final class AmbiguousConsumer {
+        private final Object dependency;
+
+        AmbiguousConsumer(Object dependency) {
+            this.dependency = dependency;
+        }
+
+        Object dependency() {
+            return dependency;
+        }
+    }
+
     static final class MissingDependency {
     }
 
@@ -517,6 +624,23 @@ final class EducationFixtureConfiguration {
     static final class FactoryProduct {
     }
 
+    static final class UnknownFactoryBean implements org.springframework.beans.factory.FactoryBean<Object> {
+        UnknownFactoryBean() {
+            Counters.unknownFactories.incrementAndGet();
+        }
+
+        @Override
+        public Object getObject() {
+            Counters.unknownFactoryProducts.incrementAndGet();
+            return new Object();
+        }
+
+        @Override
+        public Class<?> getObjectType() {
+            return null;
+        }
+    }
+
     interface ProxyContract {
         String marker();
     }
@@ -532,6 +656,7 @@ final class EducationFixtureConfiguration {
         private final String scope;
 
         ScopedBean(String scope) {
+            Counters.scopedTargets.incrementAndGet();
             this.scope = scope;
         }
 
@@ -545,6 +670,7 @@ final class EducationFixtureConfiguration {
         private final String scopeName;
 
         ScopedAttribute(String attributeName, String scopeName) {
+            Counters.scopedTargets.incrementAndGet();
             this.attributeName = attributeName;
             this.scopeName = scopeName;
         }

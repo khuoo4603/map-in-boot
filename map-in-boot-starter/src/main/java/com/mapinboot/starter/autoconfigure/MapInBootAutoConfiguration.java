@@ -8,6 +8,8 @@ import com.mapinboot.core.common.SdkLoggingPolicy;
 import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
+import com.mapinboot.starter.analyzer.BeanDependencyAnalysisAdapter;
+import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
 import com.mapinboot.starter.collector.HostRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
@@ -88,6 +90,18 @@ public class MapInBootAutoConfiguration {
         @ConditionalOnMissingBean
         RuntimeArchitectureAssembler runtimeArchitectureAssembler() {
             return new RuntimeArchitectureAssembler();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(BeanRegistrationCollectorAdapter.class)
+        BeanRegistrationCollectorAdapter beanRegistrationCollectorAdapter() {
+            return new BeanRegistrationCollectorAdapter();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(BeanDependencyAnalysisAdapter.class)
+        BeanDependencyAnalysisAdapter beanDependencyAnalysisAdapter() {
+            return new BeanDependencyAnalysisAdapter();
         }
 
         @Bean

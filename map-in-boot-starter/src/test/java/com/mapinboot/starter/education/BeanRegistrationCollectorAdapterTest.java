@@ -1,0 +1,557 @@
+package com.mapinboot.starter.education;
+
+import static com.mapinboot.starter.education.EducationFixtureConfiguration.Counters;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mapinboot.core.analysis.AnalysisProvider;
+import com.mapinboot.core.analysis.model.AnalysisContext;
+import com.mapinboot.core.analysis.model.AnalysisReport;
+import com.mapinboot.core.collection.CollectionProvider;
+import com.mapinboot.core.collection.model.CollectionContext;
+import com.mapinboot.core.collection.model.CollectionResult;
+import com.mapinboot.core.common.MapInBootConstants;
+import com.mapinboot.core.common.status.AnalysisStatus;
+import com.mapinboot.core.evidence.Fact;
+import com.mapinboot.core.evidence.Relation;
+import com.mapinboot.core.graph.GraphBuilder;
+import com.mapinboot.starter.analyzer.BeanDependencyAnalysisAdapter;
+import com.mapinboot.starter.autoconfigure.MapInBootAutoConfiguration;
+import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
+import org.springframework.aop.framework.ProxyFactory;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.RootBeanDefinition;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.core.env.MapPropertySource;
+
+class BeanRegistrationCollectorAdapterTest {
+    @TempDir
+    Path temporaryDirectory;
+
+    @Test
+    void capturesBeanDeclarationsAndOnlyEvidenceBackedDependencyRelations() {
+        Counters.reset();
+        try (ConfigurableApplicationContext context = startFixture()) {
+            assertEquals(0, context.getBeanFactory().getBeanNamesForType(
+                    BeanRegistrationCollectorAdapter.class, false, false).length);
+            context.getBeanFactory().registerSingleton("fixtureManualSingleton", new Marker("manual"));
+            Counters.scopedTargets.set(0);
+            Counters.proxyTargetAccesses.set(0);
+
+            BeanRegistrationCollectorAdapter collector = new BeanRegistrationCollectorAdapter();
+            CollectionContext collectionContext = new CollectionContext(context, "education-bean-fixture", "test-instance");
+            CollectionResult first = collector.collect(collectionContext);
+            CollectionResult repeated = collector.collect(collectionContext);
+            assertEquals(new TreeSet<>(first.facts().stream().map(Fact::id).toList()),
+                    new TreeSet<>(repeated.facts().stream().map(Fact::id).toList()));
+
+            Fact primary = registration(first, "fixturePrimary", "BEAN");
+            Fact secondary = registration(first, "fixtureSecondary", "BEAN");
+            assertNotNull(primary);
+            assertNotNull(secondary);
+            assertFalse(primary.subjectKey().equals(secondary.subjectKey()));
+            assertEquals("true", primary.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PRIMARY));
+            assertEquals(List.of("fixturePrimaryAlias"), values(primary,
+                    MapInBootConstants.FrameworkObjectAttribute.ALIAS_COUNT,
+                    MapInBootConstants.FrameworkObjectAttribute.ALIAS_PREFIX));
+
+            Fact factory = registration(first, "fixtureLazyFactory", "FACTORY");
+            Fact product = registration(first, "fixtureLazyFactory", "FACTORY_PRODUCT");
+            assertNotNull(factory);
+            assertNotNull(product);
+            assertEquals("true", factory.attributes().get(MapInBootConstants.FrameworkObjectAttribute.LAZY));
+            assertEquals("singleton", factory.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE));
+            assertNotNull(factory.attributes().get(MapInBootConstants.FrameworkObjectAttribute.FACTORY_BEAN_NAME));
+            assertTrue(factory.attributes().get(MapInBootConstants.FrameworkObjectAttribute.FACTORY_METHOD)
+                    .contains("lazyFactory"));
+            assertEquals(EducationFixtureConfiguration.FactoryProduct.class.getName(),
+                    product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PRODUCT_TYPE));
+            assertNull(registration(first, "fixtureUnregisteredStereotype", "BEAN"));
+            Fact disconnected = registration(first, "fixtureDisconnected", "BEAN");
+            assertNotNull(disconnected);
+            assertEquals("APPLICATION", disconnected.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND));
+            assertTrue(first.facts().stream()
+                    .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                            fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                    .anyMatch(fact -> "FRAMEWORK".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND))));
+            assertNotNull(registration(first, "fixtureManualSingleton", "BEAN"));
+
+            Fact constructorSite = site(first, "fixtureConstructorInjected", "CONSTRUCTOR_PARAMETER", "0");
+            Fact implicitConstructorSite = site(first, "fixtureImplicitConstructor", "CONSTRUCTOR_PARAMETER", "0");
+            Fact fieldSite = site(first, "fixtureFieldConsumer", "FIELD", "-1");
+            Fact setterSite = site(first, "fixtureSetterConsumer", "METHOD_PARAMETER", "0");
+            Fact qualifiedSite = site(first, "fixtureFactoryConsumer", "FACTORY_PARAMETER", "0");
+            assertNotNull(constructorSite);
+            assertNotNull(implicitConstructorSite);
+            assertNotNull(fieldSite);
+            assertNotNull(setterSite);
+            assertNotNull(qualifiedSite);
+            assertEquals(1, sites(first, "fixtureFieldConsumer").size(),
+                    "unannotated field must not become an injection declaration");
+            assertEquals(List.of("fixtureSecondary"), values(qualifiedSite,
+                    MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_COUNT,
+                    MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_PREFIX));
+
+            List<Fact> aggregateSites = sites(first, "fixtureAggregateConsumer");
+            assertTrue(aggregateSites.stream().anyMatch(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.GENERIC_TYPE).startsWith("java.util.List<")));
+            assertTrue(aggregateSites.stream().anyMatch(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.GENERIC_TYPE).startsWith("java.util.Optional<")
+                            && "false".equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REQUIRED))));
+            assertTrue(aggregateSites.stream().anyMatch(fact -> "true".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.DEFERRED))));
+            Fact optionalSite = aggregateSites.stream().filter(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.GENERIC_TYPE).startsWith("java.util.Optional<"))
+                    .findFirst().orElseThrow();
+            Fact deferredSite = aggregateSites.stream().filter(fact -> "true".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.DEFERRED))).findFirst().orElseThrow();
+
+            List<Fact> overloadedSites = sites(first, "fixtureOverloadedInjection").stream()
+                    .filter(fact -> "configure".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.MEMBER_NAME))).toList();
+            assertEquals(2, overloadedSites.size());
+            assertEquals(2, overloadedSites.stream().map(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.MEMBER_DESCRIPTOR)).distinct().count());
+
+            Fact jdkProxy = proxy(first, "fixtureJdkProxy");
+            Fact cglibProxy = proxy(first, "fixtureCglibProxy");
+            Fact countingProxy = proxy(first, "fixtureCountingProxy");
+            Fact scopedProxy = proxy(first, "fixtureRequestScoped");
+            assertEquals("JDK", jdkProxy.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PROXY_KIND));
+            assertEquals("CGLIB", cglibProxy.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PROXY_KIND));
+            assertEquals(EducationFixtureConfiguration.ProxyTarget.class.getName(), jdkProxy.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.PROXY_TARGET_TYPE));
+            assertTrue(values(jdkProxy, MapInBootConstants.FrameworkObjectAttribute.PROXY_INTERFACE_COUNT,
+                    MapInBootConstants.FrameworkObjectAttribute.PROXY_INTERFACE_PREFIX)
+                    .contains(EducationFixtureConfiguration.ProxyContract.class.getName()));
+            assertTrue(values(countingProxy, MapInBootConstants.FrameworkObjectAttribute.PROXY_INTERFACE_COUNT,
+                    MapInBootConstants.FrameworkObjectAttribute.PROXY_INTERFACE_PREFIX)
+                    .contains(EducationFixtureConfiguration.ProxyContract.class.getName()));
+            assertEquals("NOT_OBSERVED", countingProxy.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.ADVICE_EXECUTION));
+            assertEquals(0, Counters.proxyTargetAccesses.get());
+            assertEquals(0, Counters.scopedTargets.get());
+
+            AnalysisReport analysis = analyze(collectionContext, collector);
+            assertEquals(AnalysisStatus.READY, analysis.statusByAdapter()
+                    .get(MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY), () -> analysis.diagnostics()
+                            + " collectionStatuses=" + analysis.collectionReport().statusByAdapter()
+                            + " collectionDiagnostics=" + analysis.collectionReport().diagnostics()
+                            + " dependencyFacts=" + analysis.collectionReport().facts().stream()
+                                    .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                                            fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                                    .filter(fact -> !values(fact,
+                                            MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_COUNT,
+                                            MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_PREFIX).isEmpty())
+                                    .map(fact -> fact.attributes().get(
+                                                    MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)
+                                            + "=" + values(fact, MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_COUNT,
+                                                    MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_PREFIX))
+                                    .toList());
+            Fact constructorTarget = registration(first, "fixturePrimary", "BEAN");
+            assertRelation(analysis, constructorSite, constructorTarget, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            assertRelation(analysis, implicitConstructorSite, registration(first, "fixtureService", "BEAN"),
+                    MapInBootConstants.FrameworkRelationKind.INJECTS);
+            assertRelation(analysis, fieldSite, constructorTarget, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            assertRelation(analysis, setterSite, constructorTarget, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            assertRelation(analysis, qualifiedSite, secondary, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            assertFalse(hasRelation(analysis, qualifiedSite, primary, MapInBootConstants.FrameworkRelationKind.INJECTS));
+            assertRelation(analysis, registration(first, "fixtureFactoryConsumer", "BEAN"), secondary,
+                    MapInBootConstants.FrameworkRelationKind.MANAGES);
+            assertRelation(analysis, factory, product, MapInBootConstants.FrameworkRelationKind.MANAGES);
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    List.of(optionalSite.subjectKey(), deferredSite.subjectKey()).contains(relation.sourceKey())
+                            && List.of(MapInBootConstants.FrameworkRelationKind.INJECTS,
+                                    MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET)
+                                    .contains(relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+
+            Fact ambiguousSite = site(first, "fixtureAmbiguousConsumer", "FACTORY_PARAMETER", "0");
+            List<Fact> ambiguousTargets = first.facts().stream()
+                    .filter(fact -> "fixtureAmbiguousOne".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME))
+                            || "fixtureAmbiguousTwo".equals(fact.attributes()
+                                    .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                    .toList();
+            assertEquals(2, ambiguousTargets.size());
+            assertTrue(ambiguousTargets.stream().allMatch(target -> hasRelation(analysis, ambiguousSite, target,
+                    MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET)));
+            assertTrue(ambiguousTargets.stream().noneMatch(target -> hasRelation(analysis, ambiguousSite, target,
+                    MapInBootConstants.FrameworkRelationKind.INJECTS)));
+
+            Fact conflictSite = site(first, "fixtureQualifierConflict", "FACTORY_PARAMETER", "0");
+            assertFalse(first.facts().stream().anyMatch(fact -> "fixtureMissingQualifier".equals(
+                    fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME))));
+            assertFalse(analysis.relations().stream().anyMatch(relation -> relation.sourceKey()
+                    .equals(conflictSite.subjectKey()) && MapInBootConstants.FrameworkRelationKind.INJECTS.equals(
+                            relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+
+            Fact scopedTarget = registration(first, "fixtureRequestScoped", "SCOPED_TARGET");
+            assertNotNull(scopedTarget);
+            assertRelation(analysis, scopedProxy, scopedTarget, MapInBootConstants.FrameworkRelationKind.PROXY_EXPOSES);
+            List<Fact> collectionTargets = first.facts().stream()
+                    .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                            fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                    .filter(fact -> List.of("fixturePrimary", "fixtureSecondary").contains(
+                            fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                    .toList();
+            Fact collectionSite = aggregateSites.stream().filter(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.GENERIC_TYPE).startsWith("java.util.List<"))
+                    .findFirst().orElseThrow();
+            for (Fact target : collectionTargets) {
+                assertRelation(analysis, collectionSite, target, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            }
+            Fact dependsOnOnly = registration(first, "fixtureDependsOnOnly", "BEAN");
+            assertTrue(analysis.relations().stream().anyMatch(relation -> relation.sourceKey()
+                    .equals(dependsOnOnly.subjectKey()) && MapInBootConstants.FrameworkRelationKind.DEPENDS_ON.equals(
+                            relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertFalse(analysis.relations().stream().anyMatch(relation -> relation.sourceKey()
+                    .equals(dependsOnOnly.subjectKey()) && MapInBootConstants.FrameworkRelationKind.INJECTS.equals(
+                            relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            Fact controller = registration(first, "frameworkFixtureController", "BEAN");
+            assertRelation(analysis, controller, registration(first, "fixtureMapper", "BEAN"),
+                    MapInBootConstants.FrameworkRelationKind.MANAGES);
+            assertRelation(analysis, controller, registration(first, "fixtureRepository", "BEAN"),
+                    MapInBootConstants.FrameworkRelationKind.MANAGES);
+            assertEquals(0, Counters.lazyBeans.get());
+            assertEquals(0, Counters.prototypes.get());
+            assertEquals(0, Counters.factoryBeans.get());
+            assertEquals(0, Counters.factoryProducts.get());
+            assertTrue(analysis.relations().stream().allMatch(relation -> !relation.evidenceIds().isEmpty()));
+            var graph = new GraphBuilder().build(collectionContext.serviceId(), analysis);
+            assertEquals(analysis.relations().size(), graph.edges().size());
+            assertTrue(graph.nodes().stream().anyMatch(node -> node.id()
+                    .equals(registration(first, "fixtureDisconnected", "BEAN").id())));
+        }
+    }
+
+    @Test
+    void keepsUnknownFactoryProductTypeUnresolvedWithoutCreatingFactoryOrProduct() {
+        Counters.unknownFactories.set(0);
+        Counters.unknownFactoryProducts.set(0);
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.setId("education-unknown-factory");
+            RootBeanDefinition definition = new RootBeanDefinition(EducationFixtureConfiguration.UnknownFactoryBean.class);
+            definition.setLazyInit(true);
+            context.registerBeanDefinition("fixtureUnknownFactory", definition);
+            context.refresh();
+
+            CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
+                    new CollectionContext(context, "education-unknown-factory", "instance"));
+            Fact product = registration(result, "fixtureUnknownFactory", "FACTORY_PRODUCT");
+            assertNotNull(product);
+            assertEquals("UNKNOWN", product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.EXPOSED_TYPE));
+            assertFalse(EducationFixtureConfiguration.UnknownFactoryBean.class.getName().equals(
+                    product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)));
+            assertEquals(0, Counters.unknownFactories.get());
+            assertEquals(0, Counters.unknownFactoryProducts.get());
+        }
+    }
+
+    @Test
+    void preservesParentOwnershipAndSingletonRegistrationWithoutDuplicateTraversal() {
+        try (AnnotationConfigApplicationContext parent = new AnnotationConfigApplicationContext()) {
+            parent.setId("education-parent");
+            parent.registerBean("fixtureCollision", Marker.class, () -> new Marker("parent"));
+            parent.registerBean("fixtureShared", Marker.class, () -> new Marker("shared"));
+            parent.registerBean("fixtureParentOnly", ParentOnlyMarker.class, ParentOnlyMarker::new);
+            parent.getDefaultListableBeanFactory().registerAlias("fixtureCollision", "fixtureParentAlias");
+            parent.refresh();
+
+            try (AnnotationConfigApplicationContext child = new AnnotationConfigApplicationContext()) {
+                child.setId("education-child");
+                child.setParent(parent);
+                child.registerBean("fixtureCollision", Marker.class, () -> new Marker("child"));
+                child.registerBean("fixtureParentConsumer", ParentConsumer.class);
+                child.refresh();
+
+                BeanRegistrationCollectorAdapter collector = new BeanRegistrationCollectorAdapter();
+                CollectionContext collectionContext = new CollectionContext(child, "education-parent-child", "instance");
+                CollectionResult result = collector.collect(collectionContext);
+                List<Fact> collisions = registration(result.facts(), "fixtureCollision", "BEAN");
+                Fact parentBean = collisions.stream()
+                        .filter(fact -> values(fact, MapInBootConstants.FrameworkObjectAttribute.ALIAS_COUNT,
+                                MapInBootConstants.FrameworkObjectAttribute.ALIAS_PREFIX)
+                                .contains("fixtureParentAlias"))
+                        .findFirst().orElseThrow();
+                Fact childBean = collisions.stream()
+                        .filter(fact -> !fact.subjectKey().equals(parentBean.subjectKey())).findFirst().orElseThrow();
+                assertFalse(parentBean.subjectKey().equals(childBean.subjectKey()));
+                assertEquals(List.of("fixtureParentAlias"), values(parentBean,
+                        MapInBootConstants.FrameworkObjectAttribute.ALIAS_COUNT,
+                        MapInBootConstants.FrameworkObjectAttribute.ALIAS_PREFIX));
+                assertEquals(1, registration(result.facts(), "fixtureShared", "BEAN").size());
+                assertSame(parent.getBean("fixtureParentOnly"), child.getBean(ParentConsumer.class).dependency());
+                Fact parentSite = site(result, "fixtureParentConsumer", "FIELD", "-1");
+                Fact parentDependency = registration(result, "fixtureParentOnly", "BEAN");
+                AnalysisReport analysis = analyze(collectionContext, collector);
+                assertRelation(analysis, parentSite, parentDependency,
+                        MapInBootConstants.FrameworkRelationKind.INJECTS);
+            }
+        }
+    }
+
+    @Test
+    void isolatesBrokenMetadataAndKeepsOtherRegistrations() {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.setId("education-broken-metadata");
+            context.registerBean("fixtureKept", Marker.class, () -> new Marker("kept"));
+            context.refresh();
+            context.getDefaultListableBeanFactory().registerBeanDefinition("fixtureBroken", new BrokenDefinition());
+
+            CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
+                    new CollectionContext(context, "education-broken-metadata", "instance"));
+            assertEquals(AnalysisStatus.PARTIAL, result.status());
+            assertNotNull(registration(result, "fixtureKept", "BEAN"));
+            assertTrue(result.diagnostics().stream().anyMatch(diagnostic -> diagnostic.summary()
+                    .contains("fixtureBroken")));
+        }
+    }
+
+    @Test
+    void keepsStableIdsAcrossReorderedAndRepeatedRegistries() {
+        try (AnnotationConfigApplicationContext first = stableContext(false);
+                AnnotationConfigApplicationContext second = stableContext(true)) {
+            BeanRegistrationCollectorAdapter collector = new BeanRegistrationCollectorAdapter();
+            List<String> firstIds = collector.collect(new CollectionContext(first, "education-stable", "one"))
+                    .facts().stream().map(Fact::id).sorted().toList();
+            List<String> repeatedIds = collector.collect(new CollectionContext(first, "education-stable", "one"))
+                    .facts().stream().map(Fact::id).sorted().toList();
+            List<String> reorderedIds = collector.collect(new CollectionContext(second, "education-stable", "two"))
+                    .facts().stream().map(Fact::id).sorted().toList();
+            assertEquals(firstIds, repeatedIds);
+            assertEquals(firstIds, reorderedIds);
+        }
+    }
+
+    @Test
+    void keepsRegistrationAndProxyIdentityStableWhenProxyClassChanges() {
+        try (GenericApplicationContext jdkContext = proxyContext(false);
+                GenericApplicationContext cglibContext = proxyContext(true)) {
+            BeanRegistrationCollectorAdapter collector = new BeanRegistrationCollectorAdapter();
+            CollectionResult jdk = collector.collect(new CollectionContext(jdkContext, "education-proxy-stable", "one"));
+            CollectionResult cglib = collector.collect(new CollectionContext(cglibContext, "education-proxy-stable", "two"));
+            Fact jdkRegistration = registration(jdk, "fixtureProxy", "BEAN");
+            Fact cglibRegistration = registration(cglib, "fixtureProxy", "BEAN");
+            Fact jdkProxy = proxy(jdk, "fixtureProxy");
+            Fact cglibProxy = proxy(cglib, "fixtureProxy");
+            assertEquals(jdkRegistration.id(), cglibRegistration.id());
+            assertEquals(jdkProxy.id(), cglibProxy.id());
+            assertEquals("JDK", jdkProxy.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PROXY_KIND));
+            assertEquals("CGLIB", cglibProxy.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PROXY_KIND));
+        }
+    }
+
+    @Test
+    void keepsDifferentMethodNamesDistinctWhenTheirParameterDescriptorsMatch() {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.setId("education-same-descriptor-sites");
+            context.getDefaultListableBeanFactory().registerSingleton(
+                    "fixtureSameDescriptorSites", new SameDescriptorSiteConsumer());
+            context.refresh();
+
+            CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
+                    new CollectionContext(context, "education-same-descriptor-sites", "instance"));
+            List<Fact> sites = sites(result, "fixtureSameDescriptorSites");
+
+            assertEquals(2, sites.size());
+            assertEquals(1, sites.stream().map(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.MEMBER_DESCRIPTOR)).distinct().count());
+            assertEquals(2, sites.stream().map(Fact::subjectKey).distinct().count());
+            assertEquals(Set.of("configurePrimary", "configureSecondary"), sites.stream().map(fact -> fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.MEMBER_NAME))
+                    .collect(java.util.stream.Collectors.toSet()));
+        }
+    }
+
+    @Test
+    void registersAdaptersOnceForNonWebContextsAndHonorsSdkDisablement() {
+        try (AnnotationConfigApplicationContext context = autoConfigured(true)) {
+            assertEquals(1, context.getBeanFactory().getBeanNamesForType(
+                    BeanRegistrationCollectorAdapter.class, false, false).length);
+            assertEquals(1, context.getBeanFactory().getBeanNamesForType(
+                    BeanDependencyAnalysisAdapter.class, false, false).length);
+            CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
+                    new CollectionContext(context, "education-non-web", "instance"));
+            Fact bootstrap = registration(result, "mapInBootBootstrap", "BEAN");
+            assertNotNull(bootstrap);
+            assertEquals("SDK", bootstrap.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND));
+        }
+        try (AnnotationConfigApplicationContext context = autoConfigured(false)) {
+            assertEquals(0, context.getBeanFactory().getBeanNamesForType(
+                    BeanRegistrationCollectorAdapter.class, false, false).length);
+            assertEquals(0, context.getBeanFactory().getBeanNamesForType(
+                    BeanDependencyAnalysisAdapter.class, false, false).length);
+        }
+    }
+
+    private ConfigurableApplicationContext startFixture() {
+        SpringApplication application = new SpringApplication(EducationFixtureConfiguration.Application.class);
+        application.setWebApplicationType(WebApplicationType.SERVLET);
+        application.setDefaultProperties(Map.of(
+                "spring.application.name", "education-bean-fixture",
+                "spring.main.banner-mode", "off",
+                "server.port", "0",
+                "server.servlet.context-path", "/fixture-app",
+                "mapinboot.enabled", "false",
+                "mapinboot.snapshot.directory", temporaryDirectory.resolve("snapshots").toString(),
+                "logging.level.root", "OFF"));
+        return application.run();
+    }
+
+    private AnnotationConfigApplicationContext autoConfigured(boolean enabled) {
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.setId("education-auto-configured");
+        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("education", Map.of(
+                "mapinboot.enabled", Boolean.toString(enabled),
+                "mapinboot.snapshot.directory", temporaryDirectory.resolve("autoconfig-" + enabled).toString())));
+        context.register(MapInBootAutoConfiguration.class);
+        context.refresh();
+        return context;
+    }
+
+    private AnnotationConfigApplicationContext stableContext(boolean reverse) {
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.setId("education-stable-context");
+        if (reverse) {
+            context.registerBean("fixtureBeta", Marker.class, () -> new Marker("beta"));
+            context.registerBean("fixtureAlpha", Marker.class, () -> new Marker("alpha"));
+        } else {
+            context.registerBean("fixtureAlpha", Marker.class, () -> new Marker("alpha"));
+            context.registerBean("fixtureBeta", Marker.class, () -> new Marker("beta"));
+        }
+        context.refresh();
+        return context;
+    }
+
+    private GenericApplicationContext proxyContext(boolean cglib) {
+        GenericApplicationContext context = new GenericApplicationContext();
+        context.setId("education-proxy-context");
+        ProxyFactory factory = new ProxyFactory(new EducationFixtureConfiguration.ProxyTarget());
+        factory.setInterfaces(EducationFixtureConfiguration.ProxyContract.class);
+        factory.setProxyTargetClass(cglib);
+        context.getDefaultListableBeanFactory().registerSingleton("fixtureProxy", factory.getProxy());
+        context.refresh();
+        return context;
+    }
+
+    private AnalysisReport analyze(CollectionContext context, BeanRegistrationCollectorAdapter collector) {
+        var report = new CollectionProvider().execute(context, List.of(collector));
+        return new AnalysisProvider().execute(new AnalysisContext(report, context.serviceId()),
+                List.of(new BeanDependencyAnalysisAdapter()));
+    }
+
+    private Fact registration(CollectionResult result, String name, String role) {
+        return registration(result.facts(), name, role).stream().findFirst().orElse(null);
+    }
+
+    private List<Fact> registration(List<Fact> facts, String name, String role) {
+        return facts.stream().filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type()))
+                .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                        fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                .filter(fact -> name.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                .filter(fact -> role.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_ROLE))).toList();
+    }
+
+    private Fact site(CollectionResult result, String registrationName, String kind, String index) {
+        return sites(result, registrationName).stream()
+                .filter(fact -> kind.equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND)))
+                .filter(fact -> index.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.PARAMETER_INDEX)))
+                .findFirst().orElse(null);
+    }
+
+    private List<Fact> sites(CollectionResult result, String registrationName) {
+        Set<String> ownerKeys = registration(result.facts(), registrationName, "BEAN").stream()
+                .map(Fact::subjectKey).collect(java.util.stream.Collectors.toSet());
+        ownerKeys.addAll(registration(result.facts(), registrationName, "SCOPED_TARGET").stream()
+                .map(Fact::subjectKey).collect(java.util.stream.Collectors.toSet()));
+        return result.facts().stream()
+                .filter(fact -> MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(
+                        fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                .filter(fact -> ownerKeys.contains(fact.attributes().get("ownerSubjectKey"))).toList();
+    }
+
+    private Fact proxy(CollectionResult result, String beanName) {
+        return result.facts().stream()
+                .filter(fact -> MapInBootConstants.FrameworkObjectKind.PROXY_EXPOSURE.equals(
+                        fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                .filter(fact -> beanName.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                .findFirst().orElse(null);
+    }
+
+    private void assertRelation(AnalysisReport report, Fact source, Fact target, String kind) {
+        assertTrue(hasRelation(report, source, target, kind), () -> "관계 부재: " + kind + "; " + source + " → " + target);
+    }
+
+    private boolean hasRelation(AnalysisReport report, Fact source, Fact target, String kind) {
+        if (source == null || target == null) {
+            return false;
+        }
+        return report.relations().stream().anyMatch(relation -> source.subjectKey().equals(relation.sourceKey())
+                && target.subjectKey().equals(relation.targetKey())
+                && kind.equals(relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND)));
+    }
+
+    private List<String> values(Fact fact, String countKey, String prefix) {
+        int count = Integer.parseInt(fact.attributes().getOrDefault(countKey, "0"));
+        java.util.ArrayList<String> values = new java.util.ArrayList<>();
+        for (int index = 0; index < count; index++) {
+            if (fact.attributes().containsKey(prefix + index)) {
+                values.add(fact.attributes().get(prefix + index));
+            }
+        }
+        return List.copyOf(values);
+    }
+
+    private record Marker(String name) {
+    }
+
+    private static final class ParentOnlyMarker {
+    }
+
+    private static final class ParentConsumer {
+        @org.springframework.beans.factory.annotation.Autowired
+        private ParentOnlyMarker dependency;
+
+        ParentOnlyMarker dependency() {
+            return dependency;
+        }
+    }
+
+    private static final class SameDescriptorSiteConsumer {
+        @org.springframework.beans.factory.annotation.Autowired(required = false)
+        void configurePrimary(List<String> ignored) {
+        }
+
+        @org.springframework.beans.factory.annotation.Autowired(required = false)
+        void configureSecondary(List<String> ignored) {
+        }
+    }
+
+    private static final class BrokenDefinition extends RootBeanDefinition {
+        @Override
+        public String getBeanClassName() {
+            throw new IllegalStateException("fixture metadata failure");
+        }
+    }
+}
