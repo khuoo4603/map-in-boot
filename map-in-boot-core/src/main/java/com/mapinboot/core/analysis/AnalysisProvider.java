@@ -40,6 +40,8 @@ public class AnalysisProvider {
         List<Evidence> evidence = new ArrayList<>(collectionReport.evidence());
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Set<String> factTypes = new LinkedHashSet<>();
+        AnalysisStatus collectionStatus = null;
+        boolean collectionStatusCalculated = false;
 
         // Analyzer 필수 Fact.type 존재 여부 판단용 수집 유형 집합
         for (Fact fact : collectionReport.facts()) {
@@ -60,7 +62,10 @@ public class AnalysisProvider {
                     continue;
                 }
                 // Fact별 수집 출처 부재에 따른 보수적 전체 수집 상태 판단
-                AnalysisStatus collectionStatus = collectionStatus(collectionReport);
+                if (!collectionStatusCalculated) {
+                    collectionStatus = collectionStatus(collectionReport);
+                    collectionStatusCalculated = true;
+                }
                 // PARTIAL·UNKNOWN 수집 결과의 필수 Fact 기반 분석 제한
                 if (!requiredFactTypes.isEmpty() && collectionStatus != null) {
                     statusByAdapter.put(adapterId, collectionStatus);
@@ -88,13 +93,16 @@ public class AnalysisProvider {
 
     // Collector 상태 중 가장 보수적인 분석 가능 상태 반환
     private AnalysisStatus collectionStatus(CollectionReport collectionReport) {
-        if (collectionReport.statusByAdapter().containsValue(AnalysisStatus.UNKNOWN)) {
-            return AnalysisStatus.UNKNOWN;
+        boolean partial = false;
+        for (AnalysisStatus status : collectionReport.statusByAdapter().values()) {
+            if (status == AnalysisStatus.UNKNOWN) {
+                return AnalysisStatus.UNKNOWN;
+            }
+            if (status == AnalysisStatus.PARTIAL) {
+                partial = true;
+            }
         }
-        if (collectionReport.statusByAdapter().containsValue(AnalysisStatus.PARTIAL)) {
-            return AnalysisStatus.PARTIAL;
-        }
-        return null;
+        return partial ? AnalysisStatus.PARTIAL : null;
     }
 
     // Adapter ID 기반 등록 및 공개 계약 검증

@@ -118,7 +118,7 @@ public class SnapshotAssembler {
                 evidenceDisplayCodes,
                 runtimeArchitecture);
         stageStartedAt = System.nanoTime();
-        validateSnapshot(snapshot);
+        validateSnapshot(snapshot, graphFingerprint);
         logStageTiming("snapshotValidation", System.nanoTime() - stageStartedAt);
         logStageTiming("assemblyTotal", System.nanoTime() - assemblyStartedAt);
         return new SnapshotAssemblyResult(snapshot, evaluation.diagnostics());
@@ -132,6 +132,10 @@ public class SnapshotAssembler {
     }
 
     static void validateSnapshot(Snapshot snapshot) {
+        validateSnapshot(snapshot, null);
+    }
+
+    private static void validateSnapshot(Snapshot snapshot, String knownGraphFingerprint) {
         if (snapshot == null || isBlank(snapshot.snapshotId()) || snapshot.capturedAt() == null
                 || isBlank(snapshot.schemaVersion()) || isBlank(snapshot.sdkVersion())
                 || isBlank(snapshot.serviceId()) || isBlank(snapshot.instanceId())
@@ -156,10 +160,13 @@ public class SnapshotAssembler {
                 invalidSnapshot("Runtime Architecture의 Graph 참조가 없습니다.");
             }
         }
-        GraphFingerprintGenerator fingerprintGenerator = new GraphFingerprintGenerator();
-        long fingerprintStartedAt = System.nanoTime();
-        String calculatedFingerprint = fingerprintGenerator.generate(graph);
-        logStageTiming("snapshotFingerprintValidation", System.nanoTime() - fingerprintStartedAt);
+        String calculatedFingerprint = knownGraphFingerprint;
+        if (calculatedFingerprint == null) {
+            GraphFingerprintGenerator fingerprintGenerator = new GraphFingerprintGenerator();
+            long fingerprintStartedAt = System.nanoTime();
+            calculatedFingerprint = fingerprintGenerator.generate(graph);
+            logStageTiming("snapshotFingerprintValidation", System.nanoTime() - fingerprintStartedAt);
+        }
         if (!snapshot.graphFingerprint().equals(calculatedFingerprint)) {
             invalidSnapshot("Snapshot Graph Fingerprint가 일치하지 않습니다.");
         }

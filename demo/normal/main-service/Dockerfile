@@ -8,7 +8,7 @@ COPY map-in-boot-core map-in-boot-core
 COPY map-in-boot-security map-in-boot-security
 COPY map-in-boot-starter map-in-boot-starter
 COPY demo demo
-RUN sh ./gradlew :demo:normal:main-service:bootJar -x test --no-daemon
+RUN sed -i 's/\r$//' gradlew && sh ./gradlew :demo:normal:main-service:bootJar -x test --no-daemon
 
 # Runtime Stage
 FROM eclipse-temurin:17-jre
