@@ -1,6 +1,8 @@
 package com.mapinboot.security;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mapinboot.core.analysis.AnalysisProvider;
@@ -47,7 +49,11 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.DefaultSecurityFilterChain;
 import org.springframework.security.web.FilterChainProxy;
 import org.springframework.security.web.SecurityFilterChain;
@@ -250,9 +256,20 @@ class SecurityRuntimeSnapshotIntegrationTest {
     @Test
     void assemblesLikelyChainOrderRuntimeFromProvenUrlPolicyCovering() throws Exception {
         try (AnnotationConfigApplicationContext context = context(ChainOrderRuntimeConfiguration.class)) {
+            FilterChainProxy proxy = context.getBean(FilterChainProxy.class);
             SecurityChainCollectorAdapter chainCollector = context.getBean(SecurityChainCollectorAdapter.class);
             EndpointChainMatchingAnalysisAdapter analyzer = context.getBean(EndpointChainMatchingAnalysisAdapter.class);
             SecurityRuleEngine ruleEngine = context.getBean(SecurityRuleEngine.class);
+
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/reports/summary");
+            request.setServletPath("/api/reports/summary");
+            assertEquals(0, firstMatchingChain(proxy, "GET", "/api/reports/summary"));
+            SecurityContextHolder.clearContext();
+            try {
+                assertDoesNotThrow(() -> proxy.doFilter(request, new MockHttpServletResponse(), new MockFilterChain()));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
 
             CollectionReport collection = collect(context, chainCollector);
             AnalysisReport analysis = new AnalysisProvider().execute(
@@ -285,6 +302,38 @@ class SecurityRuntimeSnapshotIntegrationTest {
             assertTrue(snapshot.findings().isEmpty());
             assertTrue(snapshot.edges().stream().flatMap(edge -> edge.evidenceIds().stream())
                     .allMatch(id -> snapshot.evidence().stream().anyMatch(evidence -> evidence.id().equals(id))));
+        }
+    }
+
+    @Test
+    void preservesNarrowPublicRuntimeExceptionBeforeAuthenticatedFallback() throws Exception {
+        try (AnnotationConfigApplicationContext context = context(NarrowPublicRuntimeConfiguration.class)) {
+            FilterChainProxy proxy = context.getBean(FilterChainProxy.class);
+            assertEquals(0, firstMatchingChain(proxy, "GET", "/api/public/notices"));
+            assertEquals(1, firstMatchingChain(proxy, "GET", "/api/admin/users"));
+            MockHttpServletRequest publicRequest = new MockHttpServletRequest("GET", "/api/public/notices");
+            publicRequest.setServletPath("/api/public/notices");
+            MockHttpServletRequest protectedRequest = new MockHttpServletRequest("GET", "/api/admin/users");
+            protectedRequest.setServletPath("/api/admin/users");
+            SecurityContextHolder.clearContext();
+            try {
+                assertDoesNotThrow(() -> proxy.doFilter(publicRequest, new MockHttpServletResponse(), new MockFilterChain()));
+                assertThrows(AuthenticationCredentialsNotFoundException.class,
+                        () -> proxy.doFilter(protectedRequest, new MockHttpServletResponse(), new MockFilterChain()));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+
+            SecurityChainCollectorAdapter chainCollector = context.getBean(SecurityChainCollectorAdapter.class);
+            EndpointChainMatchingAnalysisAdapter analyzer = context.getBean(EndpointChainMatchingAnalysisAdapter.class);
+            SecurityRuleEngine ruleEngine = context.getBean(SecurityRuleEngine.class);
+            CollectionReport collection = collect(context, chainCollector);
+            AnalysisReport analysis = new AnalysisProvider().execute(
+                    new AnalysisContext(collection, "main"), List.of(analyzer));
+            Snapshot snapshot = new SnapshotAssembler(List.of(ruleEngine))
+                    .assemble(analysis, "main", "instance", "test", com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler.unknown());
+
+            assertTrue(snapshot.findings().stream().noneMatch(finding -> "CHAIN_ORDER".equals(finding.ruleId())));
         }
     }
 
@@ -338,8 +387,12 @@ class SecurityRuntimeSnapshotIntegrationTest {
     }
 
     private int firstMatchingChain(FilterChainProxy proxy, String method) {
-        MockHttpServletRequest request = new MockHttpServletRequest(method, "/api/orders");
-        request.setServletPath("/api/orders");
+        return firstMatchingChain(proxy, method, "/api/orders");
+    }
+
+    private int firstMatchingChain(FilterChainProxy proxy, String method, String path) {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, path);
+        request.setServletPath(path);
         return IntStream.range(0, proxy.getFilterChains().size())
                 .filter(index -> ((DefaultSecurityFilterChain) proxy.getFilterChains().get(index))
                         .getRequestMatcher().matches(request))
@@ -486,6 +539,45 @@ class SecurityRuntimeSnapshotIntegrationTest {
                     RequestMatcherDelegatingAuthorizationManager.builder()
                             .anyRequest()
                             .permitAll()
+                            .build();
+            return new AuthorizationFilter(manager);
+        }
+
+        @Bean
+        PublicRuntimeController publicRuntimeController() {
+            return new PublicRuntimeController();
+        }
+
+        @Bean
+        RequestMappingHandlerMapping requestMappingHandlerMapping() {
+            return new RequestMappingHandlerMapping();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class NarrowPublicRuntimeConfiguration {
+
+        @Bean
+        FilterChainProxy springSecurityFilterChain() {
+            return new FilterChainProxy(List.of(
+                    chain(PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/api/public/**"), permitAllFilter()),
+                    chain(AnyRequestMatcher.INSTANCE, authenticatedFilter())));
+        }
+
+        private AuthorizationFilter permitAllFilter() {
+            RequestMatcherDelegatingAuthorizationManager manager =
+                    RequestMatcherDelegatingAuthorizationManager.builder()
+                            .anyRequest()
+                            .permitAll()
+                            .build();
+            return new AuthorizationFilter(manager);
+        }
+
+        private AuthorizationFilter authenticatedFilter() {
+            RequestMatcherDelegatingAuthorizationManager manager =
+                    RequestMatcherDelegatingAuthorizationManager.builder()
+                            .anyRequest()
+                            .authenticated()
                             .build();
             return new AuthorizationFilter(manager);
         }
