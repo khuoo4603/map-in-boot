@@ -32,8 +32,13 @@ import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.evidence.Fact;
+import com.mapinboot.core.graph.GraphBuilder;
+import com.mapinboot.core.graph.GraphFingerprintGenerator;
+import com.mapinboot.starter.analyzer.MvcBoundaryAnalysisAdapter;
 import com.mapinboot.starter.analyzer.ServletStructureAnalysisAdapter;
 import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
+import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
+import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
 import com.mapinboot.starter.collector.ServletListenerCollectorAdapter;
 import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
@@ -64,6 +69,8 @@ import org.springframework.core.Ordered;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.ui.ExtendedModelMap;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.FrameworkServlet;
 import org.springframework.web.servlet.ModelAndView;
 
 // 실제 컨테이너 등록과 독립 HTTP 결과 검증
@@ -199,6 +206,16 @@ class EducationFixtureIntegrationTest {
             HttpResult redirect = request(port, "/fixture-app/fixture/redirect", "GET", Map.of());
             assertEquals(302, redirect.status());
             assertEquals("/fixture-app/fixture/method", redirect.header("Location"));
+            HttpResult servletRedirect = request(port, "/fixture-app/fixture/dispatch/redirect", "GET", Map.of());
+            assertEquals(302, servletRedirect.status());
+            assertEquals("http://127.0.0.1:" + port + "/fixture/dispatch/target", servletRedirect.header("Location"));
+            HttpResult contextRedirect = request(port, "/fixture-app/fixture/dispatch/context-redirect", "GET", Map.of());
+            assertEquals(302, contextRedirect.status());
+            assertEquals("http://127.0.0.1:" + port + "/fixture-app/fixture/dispatch/target",
+                    contextRedirect.header("Location"));
+            HttpResult springRedirect = request(port, "/fixture-app/fixture/redirect-view", "GET", Map.of());
+            assertEquals(302, springRedirect.status());
+            assertEquals("http://127.0.0.1:" + port + "/fixture-app/fixture/view", springRedirect.header("Location"));
             assertEquals(500, request(port, "/fixture-app/fixture/failure", "GET", Map.of()).status());
             assertEquals(1, Counters.errorDispatches.get());
             assertEquals(404, request(port, "/fixture-app/unmapped-fixture-path", "GET", Map.of()).status());
@@ -445,6 +462,600 @@ class EducationFixtureIntegrationTest {
     }
 
     @Test
+    void mvcBoundaryFactsPreserveDeclarationsOwnershipAndDispatchLimits() {
+        Counters.reset();
+        try (ConfigurableApplicationContext context = start()) {
+            String serviceId = "mvc-boundary-host";
+            CollectionContext collectionContext = new CollectionContext(context, serviceId, "instance");
+            List<com.mapinboot.core.collection.CollectorAdapter> collectors = List.of(
+                    new BeanRegistrationCollectorAdapter(), new EndpointMappingCollectorAdapter(),
+                    new ServletRegistrationCollectorAdapter(), new ServletFilterCollectorAdapter(),
+                    new ServletListenerCollectorAdapter());
+            CollectionReport collected = new CollectionProvider().execute(collectionContext, collectors);
+            AnalysisReport analysis = new AnalysisProvider().execute(new AnalysisContext(collected, serviceId),
+                    List.of(new MvcBoundaryAnalysisAdapter()));
+            var runtimeMvc = new MvcRuntimeArchitectureCollector(context).collect(serviceId, collected);
+            List<Fact> endpoints = collected.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())).toList();
+            List<Fact> framework = collected.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())).toList();
+            List<Fact> requestTypes = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.REQUEST_TYPE.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            List<Fact> responses = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.RESPONSE_TYPE.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            List<Fact> modelAttributes = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.MODEL_ATTRIBUTE.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            List<Fact> logicalViews = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.LOGICAL_VIEW.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            List<Fact> jspPages = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.JSP_PAGE.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+
+            assertTrue(endpoints.stream().anyMatch(fact -> "/fixture/method".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))
+                    && "GET".equals(fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD))));
+            assertTrue(endpoints.stream().anyMatch(fact -> "/fixture/method".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))
+                    && "POST".equals(fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD))));
+            String multiHandler = endpoints.stream().filter(fact -> "/fixture/multi".equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.PATH)))
+                    .map(fact -> fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                    .findFirst().orElseThrow();
+            assertTrue(endpoints.stream().anyMatch(fact -> "/fixture/multi-alias".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))
+                    && multiHandler.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))));
+            assertEquals(2, endpoints.stream().filter(fact -> "/fixture/overload".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))).map(fact -> fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.HANDLER)).distinct().count());
+            assertTrue(endpoints.stream().filter(fact -> "/fixture/condition".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))).anyMatch(fact ->
+                    "mode=one".equals(fact.attributes().get("params"))
+                            && "X-Fixture=on".equals(fact.attributes().get("headers"))));
+            assertTrue(endpoints.stream().anyMatch(fact -> "/fixture/error".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))));
+            assertFalse(endpoints.stream().anyMatch(fact -> "/unmapped-fixture-path".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))));
+
+            Fact directEndpoint = endpoints.stream().filter(fact -> "/fixture/direct".equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            String directHandler = directEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+            Fact controllerBean = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && "frameworkFixtureController".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                    .findFirst().orElseThrow();
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    directHandler.equals(relation.sourceKey())
+                            && controllerBean.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.HANDLES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertEquals(1, analysis.relations().stream().filter(relation ->
+                    directHandler.equals(relation.sourceKey())
+                            && controllerBean.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.HANDLES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))).count());
+
+            Fact pathVariable = requestTypes.stream().filter(fact -> "PATH_VARIABLE".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.BOUNDARY_KIND)))
+                    .filter(fact -> "id".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME)))
+                    .findFirst().orElseThrow();
+            Fact requestParam = requestTypes.stream().filter(fact -> "REQUEST_PARAM".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.BOUNDARY_KIND)))
+                    .filter(fact -> "mode".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME)))
+                    .findFirst().orElseThrow();
+            Fact requestBody = requestTypes.stream().filter(fact -> "REQUEST_BODY".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.BOUNDARY_KIND))).findFirst().orElseThrow();
+            Fact modelInput = requestTypes.stream().filter(fact -> "MODEL_ATTRIBUTE".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.BOUNDARY_KIND)))
+                    .filter(fact -> "form".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME)))
+                    .findFirst().orElseThrow();
+            assertEquals(String.class.getName(), requestParam.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE));
+            assertEquals("DECLARED", requestParam.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.NAME_STATUS));
+            assertEquals(EducationFixtureConfiguration.FixtureForm.class.getName(), modelInput.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE));
+            assertEquals(EducationFixtureConfiguration.FixtureForm.class.getName(), requestBody.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE));
+            assertFalse(requestBody.attributes().containsKey("value"));
+            assertTrue(framework.stream().noneMatch(fact ->
+                    MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && EducationFixtureConfiguration.FixtureForm.class.getName().equals(fact.attributes()
+                                    .get(MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE))));
+            assertFalse(collected.facts().stream().anyMatch(fact -> fact.attributes().values().stream()
+                    .anyMatch(value -> value.contains("never-export-me")
+                            || value.contains("do-not-export-model-value-c5")
+                            || value.contains("do-not-export-jsp-body-c5"))));
+            assertFalse(collected.evidence().stream().anyMatch(item -> item.location().contains("never-export-me")
+                    || item.summary().contains("never-export-me")
+                    || item.location().contains("do-not-export-model-value-c5")
+                    || item.summary().contains("do-not-export-model-value-c5")
+                    || item.location().contains("do-not-export-jsp-body-c5")
+                    || item.summary().contains("do-not-export-jsp-body-c5")));
+            assertNotNull(pathVariable);
+
+            Fact restResponse = responses.stream().filter(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER) != null
+                            && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                    .contains("PlainFixtureController#plain"))
+                    .findFirst().orElseThrow();
+            assertEquals("RESPONSE_BODY", restResponse.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.RESPONSE_KIND));
+            assertFalse(logicalViews.stream().anyMatch(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(restResponse.attributes().get(MapInBootConstants.FactAttribute.HANDLER))));
+            assertFalse(jspPages.stream().anyMatch(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(restResponse.attributes().get(MapInBootConstants.FactAttribute.HANDLER))));
+            Fact plainEndpoint = endpoints.stream().filter(fact -> "/fixture/plain".equals(fact.attributes().get(
+                    MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(plainEndpoint.attributes().containsKey("produces"));
+            Fact entityResponse = responses.stream().filter(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER) != null
+                            && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                    .contains("FrameworkFixtureController#rest"))
+                    .findFirst().orElseThrow();
+            assertEquals("HTTP_ENTITY", entityResponse.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.RESPONSE_KIND));
+            assertTrue(entityResponse.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.GENERIC_RETURN_TYPE).contains("java.util.Map"));
+            assertTrue(responses.stream().anyMatch(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER) != null
+                            && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                    .contains("FrameworkFixtureController#httpEntity")
+                            && "HTTP_ENTITY".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.RESPONSE_KIND))
+                            && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.GENERIC_RETURN_TYPE)
+                                    .contains("java.lang.String")));
+            assertFalse(responses.stream().anyMatch(fact -> fact.attributes().containsKey("selectedConverter")));
+            Set<String> runtimeKinds = runtimeMvc.components().stream()
+                    .map(com.mapinboot.core.snapshot.runtime.RuntimeArchitecture.RuntimeComponent::kind)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertTrue(runtimeKinds.containsAll(Set.of("HANDLER_MAPPING", "HANDLER_ADAPTER", "ARGUMENT_RESOLVER",
+                    "MESSAGE_CONVERTER")));
+            assertTrue(responses.stream().anyMatch(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER) != null
+                            && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                    .contains("ViewFixtureController#modelMap")
+                            && "MODEL_MAP_UNRESOLVED".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.RESPONSE_KIND))));
+            assertTrue(responses.stream().anyMatch(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER) != null
+                            && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                    .contains("ViewFixtureController#modelReturn")
+                            && "MODEL_DECLARATION".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.RESPONSE_KIND))));
+            assertTrue(responses.stream().anyMatch(fact -> fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER) != null
+                            && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                    .contains("ViewFixtureController#viewObject")
+                            && "VIEW_DECLARATION".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.RESPONSE_KIND))));
+
+            assertTrue(logicalViews.stream().anyMatch(fact -> "fixture".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.VIEW_NAME))));
+            assertTrue(logicalViews.stream().anyMatch(fact -> "fixture-detail".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.VIEW_NAME))));
+            Fact redirectViewEndpoint = endpoints.stream().filter(fact -> "/fixture/redirect-view".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact forwardViewEndpoint = endpoints.stream().filter(fact -> "/fixture/forward-view".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact ordinaryViewEndpoint = endpoints.stream().filter(fact -> "/fixture/view".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    redirectViewEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && ordinaryViewEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "NEW_REQUEST".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY))));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    forwardViewEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && ordinaryViewEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.FORWARDS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "SAME_REQUEST".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY))));
+            String dynamicViewHandler = endpoints.stream().filter(fact -> "/fixture/dynamic-view".equals(
+                            fact.attributes().get(MapInBootConstants.FactAttribute.PATH)))
+                    .map(fact -> fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)).findFirst().orElseThrow();
+            assertFalse(logicalViews.stream().anyMatch(fact -> dynamicViewHandler.equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.HANDLER))));
+            assertFalse(jspPages.stream().anyMatch(fact -> dynamicViewHandler.equals(fact.attributes()
+                    .get(MapInBootConstants.FactAttribute.HANDLER))));
+            assertTrue(responses.stream().anyMatch(fact -> "1".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DYNAMIC_MODEL_ATTRIBUTE_COUNT))
+                    && fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(dynamicViewHandler)));
+            assertTrue(modelAttributes.stream().anyMatch(fact -> "fixtureLiteral".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME))));
+            assertTrue(modelAttributes.stream().anyMatch(fact -> "mapLiteral".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME))));
+            assertTrue(modelAttributes.stream().anyMatch(fact -> "detailMarker".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME))
+                    && String.class.getName().equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE))));
+            assertFalse(modelAttributes.stream().anyMatch(fact -> "notModel".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME))));
+            assertFalse(modelAttributes.stream().anyMatch(fact -> "name".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME))));
+            assertFalse(requestTypes.stream().anyMatch(fact -> "IMPLICIT_MODEL_ATTRIBUTE".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.BOUNDARY_KIND))
+                    && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE)
+                            .startsWith("jakarta.servlet.")));
+            assertTrue(jspPages.stream().anyMatch(fact -> "/WEB-INF/jsp/fixture.jsp".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH))
+                    && "/WEB-INF/jsp/".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.VIEW_PREFIX))
+                    && ".jsp".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.VIEW_SUFFIX))
+                    && "EXISTS_UNCOMPILED".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.RESOURCE_STATUS))));
+            Fact conditionalViewEndpoint = endpoints.stream().filter(fact -> "/fixture/conditional-view".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Set<String> conditionalViews = logicalViews.stream().filter(fact -> conditionalViewEndpoint.attributes()
+                            .get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
+                    .map(fact -> fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.VIEW_NAME))
+                    .collect(java.util.stream.Collectors.toSet());
+            assertEquals(Set.of("fixture", "fixture-detail"), conditionalViews);
+            List<com.mapinboot.core.evidence.Relation> conditionalViewRelations = analysis.relations().stream()
+                    .filter(relation -> conditionalViewEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey())
+                            && MapInBootConstants.FrameworkRelationKind.RENDERS_VIEW.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND)))
+                    .toList();
+            assertEquals(2, conditionalViewRelations.size());
+            assertTrue(conditionalViewRelations.stream().allMatch(relation ->
+                    relation.confidence() == com.mapinboot.core.common.status.Confidence.LIKELY));
+            assertTrue(logicalViews.stream().filter(fact -> conditionalViewEndpoint.attributes()
+                            .get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
+                    .anyMatch(fact -> fact.attributes().containsKey(
+                            MapInBootConstants.FrameworkObjectAttribute.VIEW_RESOLVER_COUNT)
+                            && fact.attributes().entrySet().stream().anyMatch(entry ->
+                                    entry.getKey().contains(".prefix") && "/WEB-INF/jsp/".equals(entry.getValue()))
+                            && fact.attributes().entrySet().stream().anyMatch(entry ->
+                                    entry.getKey().contains(".suffix") && ".jsp".equals(entry.getValue()))));
+            assertFalse(framework.stream().anyMatch(fact -> {
+                String servletClass = fact.attributes().get(MapInBootConstants.FactAttribute.SERVLET_CLASS);
+                return servletClass != null && servletClass.contains("JspServlet");
+            }));
+
+            Fact forwardEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/forward".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact includeEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/include".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact targetEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/target".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    forwardEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.FORWARDS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "SAME_REQUEST".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY))));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    includeEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.INCLUDES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "SAME_REQUEST".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY))
+                            && "INCLUDE".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.DISPATCHER_TYPE))));
+            Fact conditionalForward = endpoints.stream().filter(fact -> "/fixture/dispatch/conditional-forward".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact conditionalTarget = endpoints.stream().filter(fact -> "/fixture/dispatch/conditional-target".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    conditionalForward.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && conditionalTarget.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.FORWARDS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "CONDITION_DEPENDENT_POSSIBILITY".equals(relation.attributes().get("selectionStatus"))
+                            && "FORWARD".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.DISPATCHER_TYPE))));
+            Fact servletRedirectEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/redirect".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact contextRedirectEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/context-redirect".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    servletRedirectEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    contextRedirectEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && "NEW_REQUEST".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY))
+                            && "UNKNOWN".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.METHOD_TRANSITION))));
+            Fact dynamicDispatchEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/dynamic".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    dynamicDispatchEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.FORWARDS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            Fact externalRedirect = endpoints.stream().filter(fact -> "/fixture/dispatch/external-redirect".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    externalRedirect.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && endpoints.stream().anyMatch(target ->
+                            target.subjectKey().equals(relation.targetKey()))
+                            && MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            Fact relativeRedirect = endpoints.stream().filter(fact -> "/fixture/relative-redirect-view".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    relativeRedirect.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && endpoints.stream().anyMatch(target ->
+                            target.subjectKey().equals(relation.targetKey()))
+                            && MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            Fact redirectEndpoint = endpoints.stream().filter(fact -> "/fixture/redirect".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact redirectResponse = responses.stream().filter(fact -> redirectEndpoint.attributes().get(
+                    MapInBootConstants.FactAttribute.HANDLER).equals(fact.attributes().get(
+                            MapInBootConstants.FactAttribute.HANDLER))).findFirst().orElseThrow();
+            assertEquals("NEW_REQUEST", redirectResponse.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY));
+            assertEquals("UNKNOWN", redirectResponse.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.METHOD_TRANSITION));
+            Fact methodEndpoint = endpoints.stream().filter(fact -> "/fixture/method".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))
+                    && "GET".equals(fact.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD)))
+                    .findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    redirectEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && methodEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            Fact errorEndpoint = endpoints.stream().filter(fact -> "/fixture/error".equals(fact.attributes().get(
+                    MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact failureEndpoint = endpoints.stream().filter(fact -> "/fixture/failure".equals(fact.attributes().get(
+                    MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    failureEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && errorEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.ERROR_DISPATCHES_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            Fact blockedEndpoint = endpoints.stream().filter(fact -> "/fixture/blocked/target".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertFalse(analysis.relations().stream().anyMatch(relation ->
+                    blockedEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && blockedEndpoint.subjectKey().equals(relation.targetKey())
+                            && "EXECUTES_HANDLER".equals(relation.attributes().get(
+                                    MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertTrue(framework.stream().anyMatch(fact -> "FILTER_CHAIN_CONTINUE_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && EducationFixtureConfiguration.ConditionalFilter.class.getName().equals(
+                            fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DECLARING_CLASS))));
+            assertTrue(framework.stream().anyMatch(fact -> "ERROR_DISPATCH_POSSIBLE".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OPERATION))
+                    && EducationFixtureConfiguration.ConditionalFilter.class.getName().equals(
+                            fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DECLARING_CLASS))));
+            assertEquals(0, Counters.handlers.get());
+            assertEquals(0, Counters.terminatingFilterHandlers.get());
+
+            Map<String, String> unresolvedAttributes = new java.util.TreeMap<>(directEndpoint.attributes());
+            unresolvedAttributes.remove(MapInBootConstants.FrameworkObjectAttribute.HANDLER_CANONICAL_BEAN_NAME);
+            Fact unresolvedEndpoint = new Fact(directEndpoint.id(), directEndpoint.type(), directEndpoint.subjectKey(),
+                    unresolvedAttributes, directEndpoint.evidenceIds());
+            List<Fact> unresolvedFacts = collected.facts().stream().map(fact -> fact == directEndpoint
+                    ? unresolvedEndpoint : fact).toList();
+            CollectionReport unresolvedCollection = new CollectionReport(unresolvedFacts, collected.evidence(),
+                    collected.statusByAdapter(), collected.diagnostics());
+            AnalysisReport unresolvedAnalysis = new AnalysisProvider().execute(
+                    new AnalysisContext(unresolvedCollection, serviceId), List.of(new MvcBoundaryAnalysisAdapter()));
+            assertEquals(AnalysisStatus.PARTIAL, unresolvedAnalysis.statusByAdapter().get(
+                    MapInBootConstants.AdapterId.STARTER_MVC_BOUNDARY));
+            assertFalse(unresolvedAnalysis.relations().stream().anyMatch(relation ->
+                    directHandler.equals(relation.sourceKey()) && controllerBean.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.HANDLES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+
+            CollectionReport missingStatusCollection = new CollectionReport(collected.facts(), collected.evidence(),
+                    Map.of(), collected.diagnostics());
+            AnalysisReport missingStatusAnalysis = new AnalysisProvider().execute(
+                    new AnalysisContext(missingStatusCollection, serviceId), List.of(new MvcBoundaryAnalysisAdapter()));
+            assertEquals(AnalysisStatus.PARTIAL, missingStatusAnalysis.statusByAdapter().get(
+                    MapInBootConstants.AdapterId.STARTER_MVC_BOUNDARY));
+            assertTrue(missingStatusAnalysis.diagnostics().stream().anyMatch(diagnostic ->
+                    diagnostic.summary().contains("수집 상태 부재")));
+
+            Map<String, AnalysisStatus> partialStatuses = new java.util.TreeMap<>(collected.statusByAdapter());
+            partialStatuses.put(MapInBootConstants.AdapterId.STARTER_ENDPOINT_MAPPING, AnalysisStatus.PARTIAL);
+            CollectionReport partialCollection = new CollectionReport(collected.facts(), collected.evidence(),
+                    partialStatuses, collected.diagnostics());
+            AnalysisReport partialAnalysis = new AnalysisProvider().execute(
+                    new AnalysisContext(partialCollection, serviceId), List.of(new MvcBoundaryAnalysisAdapter()));
+            assertEquals(AnalysisStatus.PARTIAL, partialAnalysis.statusByAdapter().get(
+                    MapInBootConstants.AdapterId.STARTER_MVC_BOUNDARY));
+            assertTrue(partialAnalysis.relations().stream().anyMatch(relation ->
+                    directHandler.equals(relation.sourceKey()) && controllerBean.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.HANDLES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+
+            var graph = new GraphBuilder().build(serviceId, analysis);
+            CollectionReport repeated = new CollectionProvider().execute(collectionContext, collectors);
+            AnalysisReport repeatedAnalysis = new AnalysisProvider().execute(
+                    new AnalysisContext(repeated, serviceId), List.of(new MvcBoundaryAnalysisAdapter()));
+            var repeatedGraph = new GraphBuilder().build(serviceId, repeatedAnalysis);
+            assertEquals(new GraphFingerprintGenerator().generate(graph),
+                    new GraphFingerprintGenerator().generate(repeatedGraph));
+            assertEquals(AnalysisStatus.READY, analysis.statusByAdapter().get(
+                    MapInBootConstants.AdapterId.STARTER_MVC_BOUNDARY));
+        }
+    }
+
+    @Test
+    // 이미 등록된 HandlerMethod 객체의 실제 Bean 등록명 연결
+    void mvcBoundaryMatchesResolvedHandlerObjectWithoutCreatingTheBean() throws Exception {
+        Counters.reset();
+        try (ConfigurableApplicationContext context = start()) {
+            ManualHandler handler = new ManualHandler();
+            context.getBeanFactory().registerSingleton("manualMvcHandler", handler);
+            org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mapping =
+                    context.getBean(org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class);
+            var requestMapping = org.springframework.web.servlet.mvc.method.RequestMappingInfo.paths(
+                            "/fixture/manual-object")
+                    .methods(org.springframework.web.bind.annotation.RequestMethod.GET)
+                    .options(mapping.getBuilderConfiguration())
+                    .build();
+            mapping.registerMapping(requestMapping, handler, ManualHandler.class.getDeclaredMethod("handle"));
+
+            String serviceId = "mvc-handler-object-host";
+            CollectionContext collectionContext = new CollectionContext(context, serviceId, "instance");
+            CollectionReport collected = new CollectionProvider().execute(collectionContext, List.of(
+                    new BeanRegistrationCollectorAdapter(), new EndpointMappingCollectorAdapter()));
+            Fact endpoint = collected.facts().stream().filter(fact ->
+                            MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
+                                    && "/fixture/manual-object".equals(fact.attributes().get(
+                                            MapInBootConstants.FactAttribute.PATH)))
+                    .findFirst().orElseThrow();
+            Fact bean = collected.facts().stream().filter(fact ->
+                            MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                                    .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                    && "manualMvcHandler".equals(fact.attributes().get(
+                                            MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                    .findFirst().orElseThrow();
+            assertEquals("manualMvcHandler", endpoint.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.HANDLER_CANONICAL_BEAN_NAME));
+
+            AnalysisReport analysis = new AnalysisProvider().execute(new AnalysisContext(collected, serviceId),
+                    List.of(new MvcBoundaryAnalysisAdapter()));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER).equals(relation.sourceKey())
+                            && bean.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.HANDLES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertEquals(0, handler.invocations.get());
+        }
+    }
+
+    @Test
+    void mvcBoundaryFactsKeepSameControllerRegistrationsSeparateAcrossDispatchers() {
+        try (ConfigurableApplicationContext context = start()) {
+            ServletContext servletContext = servletContext(context);
+            try (AnnotationConfigWebApplicationContext child = new AnnotationConfigWebApplicationContext()) {
+                child.setId("education-child-mvc");
+                child.setParent(context);
+                child.setServletContext(servletContext);
+                child.register(EducationFixtureConfiguration.ChildMvcConfiguration.class);
+                child.refresh();
+                String childAttribute = FrameworkServlet.SERVLET_CONTEXT_PREFIX + "education-child";
+                servletContext.setAttribute(childAttribute, child);
+                try {
+                    String serviceId = "mvc-dispatcher-contexts";
+                    CollectionContext collectionContext = new CollectionContext(context, serviceId, "instance");
+                    CollectionReport collected = new CollectionProvider().execute(collectionContext, List.of(
+                            new BeanRegistrationCollectorAdapter(), new EndpointMappingCollectorAdapter()));
+                    AnalysisReport analysis = new AnalysisProvider().execute(
+                            new AnalysisContext(collected, serviceId), List.of(new MvcBoundaryAnalysisAdapter()));
+                    List<Fact> beans = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                            && "viewFixtureController".equals(fact.attributes().get(
+                                                    MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                            .toList();
+                    assertEquals(2, beans.stream().map(fact -> fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID)).distinct().count());
+                    Fact directErrorBean = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                            && "directErrorController".equals(fact.attributes().get(
+                                                    MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                            .findFirst().orElseThrow();
+                    Fact directErrorMapping = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
+                                            && "/error".equals(fact.attributes().get(
+                                                    MapInBootConstants.FactAttribute.PATH)))
+                            .findFirst().orElseThrow();
+                    assertEquals(directErrorBean.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID),
+                            directErrorMapping.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.HANDLER_BEAN_CONTEXT_ID));
+                    String childContextId = directErrorBean.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID);
+                    Fact parentResolver = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                            && "fixtureViewResolver".equals(fact.attributes().get(
+                                                    MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                            .findFirst().orElseThrow();
+                    Fact childViewEndpoint = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
+                                            && "/fixture/view".equals(fact.attributes().get(
+                                                    MapInBootConstants.FactAttribute.PATH))
+                                            && childContextId.equals(fact.attributes().get(
+                                                    MapInBootConstants.FrameworkObjectAttribute.HANDLER_BEAN_CONTEXT_ID)))
+                            .findFirst().orElseThrow();
+                    Fact childLogicalView = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FrameworkObjectKind.LOGICAL_VIEW.equals(fact.attributes()
+                                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                            && childContextId.equals(fact.attributes().get(
+                                                    MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID))
+                                            && childViewEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                                    .equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
+                            .findFirst().orElseThrow();
+                    assertTrue(childLogicalView.attributes().entrySet().stream().anyMatch(entry ->
+                            entry.getKey().endsWith(".registrationName")
+                                    && "fixtureViewResolver".equals(entry.getValue())
+                                    && parentResolver.attributes().get(
+                                            MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID).equals(
+                                                    childLogicalView.attributes().get(entry.getKey().replace(
+                                                            "registrationName", "viewResolverContextId")))));
+                    assertTrue(collected.facts().stream().anyMatch(fact ->
+                            MapInBootConstants.FrameworkObjectKind.JSP_PAGE.equals(fact.attributes()
+                                    .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                    && childContextId.equals(fact.attributes().get(
+                                            MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID))
+                                    && childViewEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                                            .equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                                    && "/WEB-INF/jsp/fixture.jsp".equals(fact.attributes().get(
+                                            MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH))));
+                    assertFalse(analysis.relations().stream().anyMatch(relation ->
+                            directErrorMapping.subjectKey().equals(relation.targetKey())
+                                    && MapInBootConstants.FrameworkRelationKind.ERROR_DISPATCHES_TO.equals(
+                                            relation.attributes().get(
+                                                    MapInBootConstants.RelationAttribute.RELATION_KIND))));
+                    String handler = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
+                                            && "/fixture/view".equals(fact.attributes().get(
+                                                    MapInBootConstants.FactAttribute.PATH)))
+                            .map(fact -> fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                            .findFirst().orElseThrow();
+                    Set<String> handledBeans = analysis.relations().stream().filter(relation ->
+                                    handler.equals(relation.sourceKey())
+                                            && MapInBootConstants.FrameworkRelationKind.HANDLES.equals(relation.attributes()
+                                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND)))
+                            .map(com.mapinboot.core.evidence.Relation::targetKey)
+                            .collect(java.util.stream.Collectors.toSet());
+                    assertEquals(2, handledBeans.size());
+                    assertEquals(beans.stream().map(Fact::subjectKey).collect(java.util.stream.Collectors.toSet()),
+                            handledBeans);
+                } finally {
+                    servletContext.removeAttribute(childAttribute);
+                }
+            }
+        }
+    }
+
+    @Test
     void servletRegistrationPreservesEveryMappingKindIncludingEmpty() {
         ServletRegistration registration = (ServletRegistration) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] {ServletRegistration.class}, (proxy, method, arguments) -> {
@@ -612,5 +1223,14 @@ class EducationFixtureIntegrationTest {
     }
 
     private record ManualBean() {
+    }
+
+    static final class ManualHandler {
+        private final java.util.concurrent.atomic.AtomicInteger invocations = new java.util.concurrent.atomic.AtomicInteger();
+
+        String handle() {
+            invocations.incrementAndGet();
+            return "manual";
+        }
     }
 }

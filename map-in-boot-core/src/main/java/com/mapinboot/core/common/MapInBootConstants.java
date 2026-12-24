@@ -222,6 +222,33 @@ public final class MapInBootConstants {
         public static final String TARGET_STATUS = "targetStatus";
         public static final String CALL_CONFIDENCE = "callConfidence";
         public static final String CONTINUATION = "continuation";
+        public static final String HANDLER_BEAN_NAME = "handlerBeanName";
+        public static final String HANDLER_CANONICAL_BEAN_NAME = "handlerCanonicalBeanName";
+        public static final String HANDLER_BEAN_CONTEXT_ID = "handlerBeanContextId";
+        public static final String HANDLER_TYPE = "handlerType";
+        public static final String HANDLER_CODE_LOCATION = "handlerCodeLocation";
+        public static final String DECLARED_NAME = "declaredName";
+        public static final String NAME_STATUS = "nameStatus";
+        public static final String BOUNDARY_KIND = "boundaryKind";
+        public static final String DIRECTIVE_KIND = "directiveKind";
+        public static final String RESPONSE_KIND = "responseKind";
+        public static final String RETURN_TYPE = "returnType";
+        public static final String GENERIC_RETURN_TYPE = "genericReturnType";
+        public static final String VIEW_NAME = "viewName";
+        public static final String VIEW_NAME_STATUS = "viewNameStatus";
+        public static final String VIEW_RESOLVER_TYPE = "viewResolverType";
+        public static final String VIEW_RESOLVER_COUNT = "viewResolverCount";
+        public static final String VIEW_RESOLVER_PREFIX = "viewResolver.";
+        public static final String VIEW_RESOLVER_CONTEXT_ID = "viewResolverContextId";
+        public static final String VIEW_PREFIX = "viewPrefix";
+        public static final String VIEW_SUFFIX = "viewSuffix";
+        public static final String RESOURCE_PATH = "resourcePath";
+        public static final String RESOURCE_STATUS = "resourceStatus";
+        public static final String REQUEST_BOUNDARY = "requestBoundary";
+        public static final String METHOD_TRANSITION = "methodTransition";
+        public static final String DISPATCHER_TYPE = "dispatcherType";
+        public static final String POSSIBILITY = "possibility";
+        public static final String DYNAMIC_MODEL_ATTRIBUTE_COUNT = "dynamicModelAttributeCount";
     }
 
     public static final class AdapterId {
@@ -235,6 +262,7 @@ public final class MapInBootConstants {
         public static final String STARTER_BEAN_DEPENDENCY = "starter-bean-dependency";
         public static final String STARTER_SERVLET_LISTENER = "starter-servlet-listener";
         public static final String STARTER_SERVLET_STRUCTURE = "starter-servlet-structure";
+        public static final String STARTER_MVC_BOUNDARY = "starter-mvc-boundary";
     }
 
     public static final class GraphAttribute {

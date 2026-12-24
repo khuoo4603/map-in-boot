@@ -9,6 +9,7 @@ import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.analyzer.BeanDependencyAnalysisAdapter;
+import com.mapinboot.starter.analyzer.MvcBoundaryAnalysisAdapter;
 import com.mapinboot.starter.analyzer.ServletStructureAnalysisAdapter;
 import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
@@ -206,6 +207,12 @@ public class MapInBootAutoConfiguration {
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     @ConditionalOnClass(name = "org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping")
     static class MvcRuntimeConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(MvcBoundaryAnalysisAdapter.class)
+        MvcBoundaryAnalysisAdapter mvcBoundaryAnalysisAdapter() {
+            return new MvcBoundaryAnalysisAdapter();
+        }
 
         @Bean
         @ConditionalOnMissingBean(EndpointMappingCollectorAdapter.class)

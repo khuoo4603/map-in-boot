@@ -108,26 +108,28 @@ class RuntimeCollectorIntegrationTest {
             CollectionResult servlets = servletCollector.collect(collectionContext);
             CollectionResult filters = filterCollector.collect(collectionContext);
             CollectionResult repeatedEndpoints = endpointCollector.collect(collectionContext);
+            List<com.mapinboot.core.evidence.Fact> endpointFacts = endpoints.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())).toList();
 
             RequestMappingHandlerMapping handlerMapping = context.getBean(RequestMappingHandlerMapping.class);
             List<Map.Entry<RequestMappingInfo, HandlerMethod>> errorMappings = handlerMapping.getHandlerMethods().entrySet().stream()
                     .filter(entry -> entry.getKey().getPatternValues().contains("/error")).toList();
 
             assertEquals(AnalysisStatus.READY, endpoints.status());
-            assertTrue(endpoints.facts().stream().allMatch(fact ->
+            assertTrue(endpointFacts.stream().allMatch(fact ->
                     "DEFAULT".equals(fact.attributes().get("mvcPathPatternSettings"))));
             assertEquals(2, errorMappings.size());
             assertTrue(errorMappings.stream().allMatch(entry -> entry.getKey().getMethodsCondition().getMethods().isEmpty()));
-            assertFalse(endpoints.facts().isEmpty());
-            assertTrue(endpoints.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/first")));
-            assertTrue(endpoints.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/second")));
-            assertTrue(endpoints.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/multi")
+            assertFalse(endpointFacts.isEmpty());
+            assertTrue(endpointFacts.stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/first")));
+            assertTrue(endpointFacts.stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/second")));
+            assertTrue(endpointFacts.stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/multi")
                     && fact.attributes().get("httpMethod").equals("GET")));
-            assertTrue(endpoints.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/multi")
+            assertTrue(endpointFacts.stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/multi")
                     && fact.attributes().get("httpMethod").equals("POST")));
-            assertTrue(endpoints.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/any")
+            assertTrue(endpointFacts.stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/any")
                     && fact.attributes().get("httpMethod").equals("ANY")));
-            List<com.mapinboot.core.evidence.Fact> errorFacts = endpoints.facts().stream()
+            List<com.mapinboot.core.evidence.Fact> errorFacts = endpointFacts.stream()
                     .filter(fact -> fact.attributes().get("path").equals("/error")).toList();
             assertEquals(2, errorFacts.size());
             assertTrue(errorFacts.stream().allMatch(fact -> fact.attributes().get("httpMethod").equals("ANY")));
@@ -135,20 +137,20 @@ class RuntimeCollectorIntegrationTest {
             assertTrue(errorFacts.stream().anyMatch(fact -> !fact.attributes().containsKey("produces")));
             assertTrue(errorFacts.stream().allMatch(fact -> endpoints.evidence().stream().anyMatch(evidence ->
                     fact.evidenceIds().contains(evidence.id()) && evidence.summary().equals("등록 Endpoint: ANY /error"))));
-            assertEquals(2, endpoints.facts().stream()
+            assertEquals(2, endpointFacts.stream()
                     .filter(fact -> fact.attributes().get("path").equals("/runtime/condition"))
                     .count());
-            assertTrue(endpoints.facts().stream().filter(fact -> fact.attributes().get("path").equals("/runtime/condition"))
+            assertTrue(endpointFacts.stream().filter(fact -> fact.attributes().get("path").equals("/runtime/condition"))
                     .allMatch(fact -> fact.attributes().get("handler").contains("RuntimeController#")
                             && fact.attributes().containsKey("params")));
-            assertEquals(2, endpoints.facts().stream().filter(fact -> fact.attributes().get("path").equals("/runtime/condition"))
+            assertEquals(2, endpointFacts.stream().filter(fact -> fact.attributes().get("path").equals("/runtime/condition"))
                     .map(fact -> fact.attributes().get("params")).distinct().count());
-            assertTrue(endpoints.facts().stream().allMatch(fact -> fact.attributes()
+            assertTrue(endpointFacts.stream().allMatch(fact -> fact.attributes()
                     .get("handlerMapping").equals("requestMappingHandlerMapping")));
-            assertTrue(endpoints.facts().stream().anyMatch(fact -> fact.attributes().get("handler")
+            assertTrue(endpointFacts.stream().anyMatch(fact -> fact.attributes().get("handler")
                     .contains("SecondaryRuntimeController#secondary")));
             assertEquals(endpoints, repeatedEndpoints);
-            assertTrue(endpoints.facts().stream().allMatch(fact -> endpoints.evidence().stream()
+            assertTrue(endpointFacts.stream().allMatch(fact -> endpoints.evidence().stream()
                     .anyMatch(evidence -> fact.evidenceIds().contains(evidence.id()))));
 
             List<com.mapinboot.core.evidence.Fact> legacyServlets = servlets.facts().stream()
@@ -226,7 +228,9 @@ class RuntimeCollectorIntegrationTest {
                 RuntimeArchitectureContribution runtime = new MvcRuntimeArchitectureCollector(context)
                         .collect("runtime-host", report);
 
-                assertTrue(report.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/child/actual")));
+                assertTrue(report.facts().stream()
+                        .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type()))
+                        .anyMatch(fact -> fact.attributes().get("path").equals("/child/actual")));
                 var childHandler = runtime.components().stream()
                         .filter(component -> component.kind().equals("HANDLER_METHOD")
                                 && component.attributes().get("mapping").contains("/child/actual"))
@@ -288,6 +292,7 @@ class RuntimeCollectorIntegrationTest {
                         .collect("runtime-host", report);
 
                 List<String> collectedPaths = report.facts().stream()
+                        .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type()))
                         .map(fact -> fact.attributes().get("path")).toList();
                 assertTrue(collectedPaths.contains("/collision/first"), () -> "수집 경로=" + collectedPaths);
                 assertTrue(collectedPaths.contains("/collision/second"), () -> "수집 경로=" + collectedPaths);
@@ -354,6 +359,7 @@ class RuntimeCollectorIntegrationTest {
                                         .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
                                 .map(fact -> fact.id()).sorted().toList());
                 assertEquals(1, report.facts().stream()
+                        .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type()))
                         .filter(fact -> fact.attributes().get("path").equals("/collision/first")).count());
                 var handlers = runtime.components().stream()
                         .filter(component -> component.kind().equals("HANDLER_METHOD")
@@ -544,7 +550,9 @@ class RuntimeCollectorIntegrationTest {
 
             CollectionReport report = new CollectionProvider().execute(collectionContext(context), List.of(endpointCollector, failingCollector));
 
-            assertTrue(report.facts().stream().anyMatch(fact -> fact.attributes().get("path").equals("/runtime/multi")));
+            assertTrue(report.facts().stream()
+                    .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type()))
+                    .anyMatch(fact -> fact.attributes().get("path").equals("/runtime/multi")));
             assertEquals(AnalysisStatus.UNKNOWN, report.statusByAdapter().get(failingCollector.id()));
         }
     }
@@ -582,7 +590,8 @@ class RuntimeCollectorIntegrationTest {
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
-            assertEquals(Map.of(MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY, AnalysisStatus.READY,
+            assertEquals(Map.of(MapInBootConstants.AdapterId.STARTER_MVC_BOUNDARY, AnalysisStatus.READY,
+                            MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY, AnalysisStatus.READY,
                             MapInBootConstants.AdapterId.STARTER_SERVLET_STRUCTURE, AnalysisStatus.READY),
                     bootstrap.analysisReport().statusByAdapter());
             assertNotNull(bootstrap.snapshot());

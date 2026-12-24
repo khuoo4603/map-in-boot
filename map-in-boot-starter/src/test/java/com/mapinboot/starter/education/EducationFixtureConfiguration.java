@@ -42,7 +42,10 @@ import org.springframework.context.support.SimpleThreadScope;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -50,6 +53,7 @@ import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.servlet.ModelAndView;
+import org.springframework.web.servlet.view.InternalResourceViewResolver;
 
 // C2 독립 컨테이너·HTTP 기대값을 제공하는 시험용 애플리케이션
 final class EducationFixtureConfiguration {
@@ -327,6 +331,14 @@ final class EducationFixtureConfiguration {
             return new ViewFixtureController();
         }
 
+        @Bean("fixtureViewResolver")
+        InternalResourceViewResolver fixtureViewResolver() {
+            InternalResourceViewResolver resolver = new InternalResourceViewResolver();
+            resolver.setPrefix("/WEB-INF/jsp/");
+            resolver.setSuffix(".jsp");
+            return resolver;
+        }
+
         @Bean
         WebApiUsageFixture webApiUsageFixture() {
             return new WebApiUsageFixture();
@@ -429,6 +441,20 @@ final class EducationFixtureConfiguration {
         @Bean
         ServletListenerRegistrationBean<FixtureSessionListener> fixtureSessionListener() {
             return new ServletListenerRegistrationBean<>(new FixtureSessionListener());
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class ChildMvcConfiguration {
+        @Bean("viewFixtureController")
+        ViewFixtureController childViewFixtureController() {
+            return new ViewFixtureController();
+        }
+
+        @Bean
+        DirectErrorController directErrorController() {
+            return new DirectErrorController();
         }
     }
 
@@ -833,6 +859,9 @@ final class EducationFixtureConfiguration {
     static final class UnrelatedAttributeOwner {
         void setAttribute(String name, Object value) {
         }
+
+        void addAttribute(String name, Object value) {
+        }
     }
 
     interface FixtureMapper {
@@ -923,15 +952,49 @@ final class EducationFixtureConfiguration {
             return org.springframework.http.ResponseEntity.ok(Map.of("category", "fixture", "result", "ready"));
         }
 
+        @GetMapping("/http-entity")
+        org.springframework.http.HttpEntity<String> httpEntity() {
+            return new org.springframework.http.HttpEntity<>("safe");
+        }
+
         @GetMapping("/redirect")
         org.springframework.http.ResponseEntity<Void> redirect(jakarta.servlet.http.HttpServletRequest request) {
             return org.springframework.http.ResponseEntity.status(302)
                     .header("Location", request.getContextPath() + "/fixture/method").build();
         }
 
+        @PostMapping("/binding/{id}")
+        org.springframework.http.ResponseEntity<FixtureForm> binding(
+                @PathVariable("id") Long id,
+                @RequestParam("mode") String mode,
+                @RequestBody FixtureForm body,
+                @ModelAttribute("form") FixtureForm form) {
+            return org.springframework.http.ResponseEntity.ok(body);
+        }
+
+        @GetMapping("/dispatch/redirect")
+        void redirectUsingServlet(jakarta.servlet.http.HttpServletResponse response) throws IOException {
+            response.sendRedirect("/fixture/dispatch/target");
+        }
+
+        @GetMapping("/dispatch/context-redirect")
+        void redirectUsingContextPath(jakarta.servlet.http.HttpServletResponse response) throws IOException {
+            response.sendRedirect("/fixture-app/fixture/dispatch/target");
+        }
+
+        @GetMapping("/dispatch/external-redirect")
+        void redirectExternal(jakarta.servlet.http.HttpServletResponse response) throws IOException {
+            response.sendRedirect("https://external.example.test/target");
+        }
+
         @GetMapping("/failure")
         void failure(jakarta.servlet.http.HttpServletResponse response) throws IOException {
             response.sendError(500);
+        }
+
+        @GetMapping("/error")
+        String directErrorMapping() {
+            return "direct-error";
         }
 
         @GetMapping("/scope/request")
@@ -999,6 +1062,17 @@ final class EducationFixtureConfiguration {
             request.getRequestDispatcher(path).forward(request, response);
         }
 
+        @GetMapping("/dispatch/conditional-forward")
+        void forwardToConditionalTarget(jakarta.servlet.http.HttpServletRequest request,
+                                        jakarta.servlet.http.HttpServletResponse response) throws Exception {
+            request.getRequestDispatcher("/fixture/dispatch/conditional-target").forward(request, response);
+        }
+
+        @GetMapping(value = "/dispatch/conditional-target", params = "mode=one")
+        String conditionalDispatchTarget() {
+            return "conditional-target";
+        }
+
         @GetMapping("/dispatch/target")
         String dispatchTarget(jakarta.servlet.http.HttpServletRequest request) {
             return String.valueOf(request.getAttribute("fixture.marker"));
@@ -1013,11 +1087,15 @@ final class EducationFixtureConfiguration {
         }
     }
 
+    record FixtureForm(String value) {
+    }
+
     @Controller
     static final class ViewFixtureController {
         @GetMapping("/fixture/view")
         String literalView(Model model) {
             model.addAttribute("fixtureLiteral", "safe");
+            new UnrelatedAttributeOwner().addAttribute("notModel", "safe");
             return "fixture";
         }
 
@@ -1030,8 +1108,57 @@ final class EducationFixtureConfiguration {
 
         @GetMapping("/fixture/dynamic-view")
         String dynamicView(@RequestParam("view") String view, Model model) {
-            model.addAttribute("dynamicName", "safe");
+            model.addAttribute(view, "safe");
             return view;
+        }
+
+        @GetMapping("/fixture/dynamic-model-view-attribute")
+        ModelAndView dynamicModelViewAttribute(@RequestParam("name") String name) {
+            ModelAndView result = new ModelAndView("fixture-detail");
+            result.addObject(name, "safe");
+            return result;
+        }
+
+        @GetMapping("/fixture/model-map")
+        Map<String, String> modelMap() {
+            return Map.of("fixtureModel", "safe");
+        }
+
+        @GetMapping("/model-return")
+        Model modelReturn() {
+            return new org.springframework.ui.ExtendedModelMap();
+        }
+
+        @GetMapping("/fixture/model-map-attribute")
+        String modelMapAttribute(org.springframework.ui.ModelMap model) {
+            model.addAttribute("mapLiteral", "do-not-export-model-value-c5");
+            return "fixture";
+        }
+
+        @GetMapping("/fixture/conditional-view")
+        String conditionalView(@RequestParam("mode") String mode) {
+            if ("one".equals(mode)) return "fixture";
+            return "fixture-detail";
+        }
+
+        @GetMapping("/fixture/redirect-view")
+        String redirectView() {
+            return "redirect:/fixture/view";
+        }
+
+        @GetMapping("/fixture/relative-redirect-view")
+        String relativeRedirectView() {
+            return "redirect:relative-target";
+        }
+
+        @GetMapping("/fixture/forward-view")
+        String forwardView() {
+            return "forward:/fixture/view";
+        }
+
+        @GetMapping("/fixture/view-object")
+        org.springframework.web.servlet.View viewObject() {
+            return null;
         }
 
         ModelAndView literalAttributeAndView(String name, String value) {
@@ -1039,6 +1166,14 @@ final class EducationFixtureConfiguration {
             result.addObject("literalName", value);
             result.addObject(name, value);
             return result;
+        }
+    }
+
+    @Controller
+    static final class DirectErrorController {
+        @GetMapping("/error")
+        String directErrorMapping() {
+            return "direct-error-route";
         }
     }
 }
