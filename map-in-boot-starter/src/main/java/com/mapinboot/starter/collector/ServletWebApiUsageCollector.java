@@ -21,6 +21,9 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,19 +43,24 @@ final class ServletWebApiUsageCollector {
     private static final String FILTER_CHAIN = "jakarta/servlet/FilterChain";
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
-    Result collect(String serviceId, ApplicationContext applicationContext, List<Fact> registrationFacts) {
+    Result collect(String serviceId, String adapterId, ApplicationContext applicationContext,
+                   List<Fact> registrationFacts) {
         if (!(applicationContext instanceof WebApplicationContext webContext)) return Result.empty();
         try {
             if (webContext.getServletContext() == null) return Result.empty();
         } catch (RuntimeException exception) {
-            return new Result(List.of(), List.of(), List.of(diagnostic("ServletContext 사용 범위 조회 실패")), true);
+            return new Result(List.of(), List.of(),
+                    List.of(diagnostic(adapterId, "ServletContext 사용 범위 조회 실패")), true);
         }
 
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        MvcContextInventory.Inventory inventory = MvcContextInventory.find(applicationContext);
         boolean partial = false;
-        Set<String> scannedTypes = new TreeSet<>();
+        Set<Class<?>> scannedTypes = Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<ApplicationContext, Map<String, Class<?>>> typesByOwner = new IdentityHashMap<>();
+        Map<ApplicationContext, Set<String>> failedTypesByOwner = new IdentityHashMap<>();
         List<Fact> registrations = registrationFacts.stream()
                 .filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type()))
                 .filter(fact -> scannableRegistration(fact.attributes()))
@@ -66,27 +74,63 @@ final class ServletWebApiUsageCollector {
                     || typeName.startsWith("org.apache.") || sdkType(typeName)
                     || typeName.contains("$$Lambda$") || typeName.contains("$$SpringCGLIB$$")
                     || typeName.contains("$Proxy")) continue;
-            if (!scannedTypes.add(typeName)) continue;
+            String ownerContextId = registration.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID);
+            ApplicationContext owner = ownerContext(inventory, applicationContext, ownerContextId);
+            if (owner == null) {
+                partial = true;
+                diagnostics.add(diagnostic(adapterId, "Host Class 소유 Context 확인 불가"));
+                continue;
+            }
+            Set<String> failedTypes = failedTypesByOwner.computeIfAbsent(owner, ignored -> new TreeSet<>());
+            if (failedTypes.contains(typeName)) continue;
+            Map<String, Class<?>> resolvedTypes = typesByOwner.computeIfAbsent(owner, ignored -> new HashMap<>());
+            Class<?> type = resolvedTypes.get(typeName);
+            if (type == null) {
+                try {
+                    type = Class.forName(typeName, false, owner.getClassLoader());
+                    resolvedTypes.put(typeName, type);
+                } catch (ClassNotFoundException | LinkageError | SecurityException exception) {
+                    failedTypes.add(typeName);
+                    partial = true;
+                    diagnostics.add(diagnostic(adapterId, "Host Class 메타데이터 조회 불가"));
+                    continue;
+                }
+            }
+            if (!scannedTypes.add(type)) continue;
             try {
-                ClassLoader classLoader = applicationContext.getClassLoader();
-                Class<?> type = Class.forName(typeName, false, classLoader);
                 addParameterDeclarations(serviceId, type, facts, evidence);
                 ClassBytecodeScanner.DetailedScanResult scan = ClassBytecodeScanner.scanDetailed(type);
                 if (scan.diagnostic() != null) {
                     partial = true;
-                    diagnostics.add(diagnostic("Host Class bytecode 조회 불가"));
+                    diagnostics.add(diagnostic(adapterId, "Host Class bytecode 조회 불가"));
                     continue;
                 }
                 for (ClassBytecodeScanner.CallSite call : scan.calls()) {
                     WebCall webCall = classify(call);
                     if (webCall != null) addCallFact(serviceId, call, webCall, facts, evidence);
                 }
-            } catch (ClassNotFoundException | LinkageError | SecurityException exception) {
+            } catch (LinkageError | SecurityException exception) {
                 partial = true;
-                diagnostics.add(diagnostic("Host Class 메타데이터 조회 불가"));
+                diagnostics.add(diagnostic(adapterId, "Host Class 메타데이터 조회 불가"));
             }
         }
         return new Result(facts, evidence, diagnostics, partial);
+    }
+
+    private ApplicationContext ownerContext(MvcContextInventory.Inventory inventory,
+                                            ApplicationContext root, String ownerContextId) {
+        if (ownerContextId == null || ownerContextId.isBlank()) return null;
+        List<ApplicationContext> exact = inventory.contexts().stream()
+                .filter(context -> MvcContextInventory.contextScope(inventory, context).equals(ownerContextId))
+                .toList();
+        if (exact.size() == 1) return exact.get(0);
+        if (exact.size() > 1) return null;
+        if (RuntimeData.contextScope(root).equals(ownerContextId)) return root;
+        List<ApplicationContext> matching = inventory.contexts().stream()
+                .filter(context -> RuntimeData.contextScope(context).equals(ownerContextId))
+                .toList();
+        return matching.size() == 1 ? matching.get(0) : null;
     }
 
     private boolean sdkType(String typeName) {
@@ -304,9 +348,8 @@ final class ServletWebApiUsageCollector {
         evidence.add(new Evidence(evidenceId, source, location, summary));
     }
 
-    private AdapterDiagnostic diagnostic(String message) {
-        return new AdapterDiagnostic(MapInBootConstants.AdapterId.STARTER_BEAN_REGISTRATION,
-                ErrorCode.ADAPTER_FAILED, message);
+    private AdapterDiagnostic diagnostic(String adapterId, String message) {
+        return new AdapterDiagnostic(adapterId, ErrorCode.ADAPTER_FAILED, message);
     }
 
     private String ownerClass(String codeLocation) {

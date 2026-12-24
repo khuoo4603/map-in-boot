@@ -10,7 +10,10 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
@@ -19,7 +22,29 @@ import org.objectweb.asm.Type;
 
 // Class Resource 기반 JVM Method Invocation·정적 문자열 추적
 public final class ClassBytecodeScanner {
+    private static final ThreadLocal<IdentityHashMap<Class<?>, ClassScan>> EXECUTION_SCANS = new ThreadLocal<>();
+
     private ClassBytecodeScanner() {
+    }
+
+    /**
+     * 같은 수집 실행에서만 Class 바이트코드 결과를 공유하고 실행 종료 시 정리
+     * @param action 실행 작업
+     * @param <T> 실행 결과 형식
+     * @return 실행 결과
+     */
+    public static <T> T withExecutionScope(Supplier<T> action) {
+        Objects.requireNonNull(action, "action");
+        IdentityHashMap<Class<?>, ClassScan> previous = EXECUTION_SCANS.get();
+        EXECUTION_SCANS.set(new IdentityHashMap<>());
+        try {
+            return action.get();
+        } finally {
+            IdentityHashMap<Class<?>, ClassScan> current = EXECUTION_SCANS.get();
+            if (current != null) current.clear();
+            if (previous == null) EXECUTION_SCANS.remove();
+            else EXECUTION_SCANS.set(previous);
+        }
     }
 
     /**
@@ -50,7 +75,35 @@ public final class ClassBytecodeScanner {
         return new DetailedScanResult(scan.visitor().callSites(), null);
     }
 
+    /**
+     * 메서드 호출·리터럴 반환 및 상세 호출 근거를 한 번의 Class 방문으로 수집
+     * @param targetClass 수집할 Class
+     * @return 기본·상세 호출 결과와 접근 실패 진단
+     * @throws NullPointerException targetClass 누락
+     */
+    public static CombinedScanResult scanCombined(Class<?> targetClass) {
+        ClassScan scan = scanClassResource(targetClass);
+        if (scan.visitor() == null) {
+            return new CombinedScanResult(
+                    new ScanResult(List.of(), List.of(), scan.diagnostic()),
+                    new DetailedScanResult(List.of(), scan.diagnostic()));
+        }
+        return new CombinedScanResult(
+                new ScanResult(scan.visitor().calls(), scan.visitor().literalReturns(), null),
+                new DetailedScanResult(scan.visitor().callSites(), null));
+    }
+
     private static ClassScan scanClassResource(Class<?> targetClass) {
+        IdentityHashMap<Class<?>, ClassScan> scans = EXECUTION_SCANS.get();
+        if (scans == null) return readClassResource(targetClass);
+        ClassScan existing = scans.get(targetClass);
+        if (existing != null) return existing;
+        ClassScan scan = readClassResource(targetClass);
+        scans.put(targetClass, scan);
+        return scan;
+    }
+
+    private static ClassScan readClassResource(Class<?> targetClass) {
         String resourceName = targetClass.getName().replace('.', '/') + ".class";
         ClassLoader classLoader = targetClass.getClassLoader();
         InputStream input = classLoader == null
@@ -105,6 +158,9 @@ public final class ClassBytecodeScanner {
         public DetailedScanResult {
             calls = List.copyOf(calls);
         }
+    }
+
+    public record CombinedScanResult(ScanResult simple, DetailedScanResult detailed) {
     }
 
     public record CallSite(

@@ -163,7 +163,7 @@ public class ServletFilterCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
         ServletWebApiUsageCollector.Result webUsage = new ServletWebApiUsageCollector()
-                .collect(context.serviceId(), context.applicationContext(), facts);
+                .collect(context.serviceId(), id(), context.applicationContext(), facts);
         facts.addAll(webUsage.facts());
         evidence.addAll(webUsage.evidence());
         diagnostics.addAll(webUsage.diagnostics());

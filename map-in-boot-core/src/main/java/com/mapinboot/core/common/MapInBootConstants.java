@@ -1,5 +1,7 @@
 package com.mapinboot.core.common;
 
+import java.util.Set;
+
 // 모듈 간 Fact 및 Adapter 식별 계약의 단일 정의 위치
 public final class MapInBootConstants {
     private MapInBootConstants() {
@@ -114,11 +116,13 @@ public final class MapInBootConstants {
         public static final String LIFECYCLE_DECLARATION = "LIFECYCLE_DECLARATION";
         public static final String WEB_API_USAGE = "WEB_API_USAGE";
 
+        private static final Set<String> SUPPORTED = Set.of(BEAN_REGISTRATION, INJECTION_SITE, PROXY_EXPOSURE,
+                SERVLET_CONTEXT, SERVLET_REGISTRATION, FILTER_REGISTRATION, LISTENER_REGISTRATION,
+                REQUEST_TYPE, RESPONSE_TYPE, SESSION_TYPE, MODEL_ATTRIBUTE, LOGICAL_VIEW, JSP_PAGE,
+                SCOPE_DECLARATION, LIFECYCLE_DECLARATION, WEB_API_USAGE);
+
         public static boolean supports(String value) {
-            return value != null && java.util.Set.of(BEAN_REGISTRATION, INJECTION_SITE, PROXY_EXPOSURE,
-                    SERVLET_CONTEXT, SERVLET_REGISTRATION, FILTER_REGISTRATION, LISTENER_REGISTRATION,
-                    REQUEST_TYPE, RESPONSE_TYPE, SESSION_TYPE, MODEL_ATTRIBUTE, LOGICAL_VIEW, JSP_PAGE,
-                    SCOPE_DECLARATION, LIFECYCLE_DECLARATION, WEB_API_USAGE).contains(value);
+            return value != null && SUPPORTED.contains(value);
         }
     }
 
@@ -144,11 +148,12 @@ public final class MapInBootConstants {
         public static final String ERROR_DISPATCHES_TO = "ERROR_DISPATCHES_TO";
         public static final String DECLARES_LIFECYCLE = "DECLARES_LIFECYCLE";
 
+        private static final Set<String> SUPPORTED = Set.of(OWNS, MANAGES, DEPENDS_ON, DECLARES_INJECTION_SITE,
+                INJECTS, CANDIDATE_TARGET, PROXY_EXPOSES, MAPS_TO, FILTERS, HANDLES, USES_ATTRIBUTE,
+                RENDERS_VIEW, FORWARDS_TO, INCLUDES, REDIRECTS_TO, ERROR_DISPATCHES_TO, DECLARES_LIFECYCLE);
+
         public static boolean supports(String value) {
-            return value != null && java.util.Set.of(OWNS, MANAGES, DEPENDS_ON, DECLARES_INJECTION_SITE,
-                    INJECTS, CANDIDATE_TARGET, PROXY_EXPOSES, MAPS_TO, FILTERS, HANDLES, USES_ATTRIBUTE,
-                    RENDERS_VIEW, FORWARDS_TO, INCLUDES, REDIRECTS_TO, ERROR_DISPATCHES_TO,
-                    DECLARES_LIFECYCLE).contains(value);
+            return value != null && SUPPORTED.contains(value);
         }
     }
 

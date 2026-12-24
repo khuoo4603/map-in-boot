@@ -15,6 +15,8 @@ import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.graph.StableIdGenerator;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,14 +48,21 @@ public class MvcBoundaryAnalysisAdapter extends AbstractAnalysisAdapter {
         List<Fact> frameworkFacts = allFacts.stream()
                 .filter(fact -> MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type()))
                 .sorted(Comparator.comparing(Fact::subjectKey)).toList();
-        Map<String, Fact> bySubject = new TreeMap<>();
-        frameworkFacts.forEach(fact -> bySubject.put(fact.subjectKey(), fact));
         List<Fact> beans = byKind(frameworkFacts, BEAN_KIND);
         List<Fact> modelAttributes = byKind(frameworkFacts, MapInBootConstants.FrameworkObjectKind.MODEL_ATTRIBUTE);
         List<Fact> logicalViews = byKind(frameworkFacts, MapInBootConstants.FrameworkObjectKind.LOGICAL_VIEW);
         List<Fact> jspPages = byKind(frameworkFacts, MapInBootConstants.FrameworkObjectKind.JSP_PAGE);
         List<Fact> servletContexts = byKind(frameworkFacts, MapInBootConstants.FrameworkObjectKind.SERVLET_CONTEXT);
         List<Fact> webCalls = byKind(frameworkFacts, WEB_API_KIND);
+        Map<String, Set<String>> endpointContextsByHandler = new HashMap<>();
+        for (Fact endpoint : endpoints) {
+            String handler = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+            String ownerContext = endpoint.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID);
+            if (handler != null && ownerContext != null) {
+                endpointContextsByHandler.computeIfAbsent(handler, ignored -> new HashSet<>()).add(ownerContext);
+            }
+        }
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         Map<String, Relation> relations = new TreeMap<>();
         boolean partial = incomplete(context, diagnostics);
@@ -112,7 +121,7 @@ public class MvcBoundaryAnalysisAdapter extends AbstractAnalysisAdapter {
 
         for (Fact model : modelAttributes) {
             String handler = model.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
-            if (!hasEndpoint(endpoints, handler, model.attributes().get(
+            if (!hasEndpoint(endpointContextsByHandler, handler, model.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID))) continue;
             Confidence confidence = declarationEvidence(model, context.collectionReport().evidence())
                     ? Confidence.CONFIRMED : Confidence.LIKELY;
@@ -127,7 +136,7 @@ public class MvcBoundaryAnalysisAdapter extends AbstractAnalysisAdapter {
         for (Fact view : logicalViews) {
             String handler = view.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
             String ownerContext = view.attributes().get(MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID);
-            if (!hasEndpoint(endpoints, handler, ownerContext)) continue;
+            if (!hasEndpoint(endpointContextsByHandler, handler, ownerContext)) continue;
             String directive = view.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DIRECTIVE_KIND);
             if (directive != null) {
                 String operation = "REDIRECT".equals(directive) ? "REDIRECT_POSSIBLE" : "FORWARD_POSSIBLE";
@@ -201,7 +210,7 @@ public class MvcBoundaryAnalysisAdapter extends AbstractAnalysisAdapter {
             if (!"NEW_REQUEST".equals(response.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY))) continue;
             String handler = response.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
-            if (!hasEndpoint(endpoints, handler, response.attributes().get(
+            if (!hasEndpoint(endpointContextsByHandler, handler, response.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID))) continue;
             Map<String, String> attributes = new TreeMap<>();
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.REQUEST_BOUNDARY, "NEW_REQUEST");
@@ -258,11 +267,10 @@ public class MvcBoundaryAnalysisAdapter extends AbstractAnalysisAdapter {
         }
     }
 
-    private boolean hasEndpoint(List<Fact> endpoints, String handler, String contextId) {
-        return handler != null && contextId != null && endpoints.stream().anyMatch(endpoint ->
-                handler.equals(endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
-                        && contextId.equals(endpoint.attributes().get(
-                                MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID)));
+    private boolean hasEndpoint(Map<String, Set<String>> endpointContextsByHandler,
+                                String handler, String contextId) {
+        return handler != null && contextId != null
+                && endpointContextsByHandler.getOrDefault(handler, Set.of()).contains(contextId);
     }
 
     private boolean declarationEvidence(Fact fact, List<Evidence> evidence) {

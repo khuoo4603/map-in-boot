@@ -490,8 +490,22 @@ final class EducationFixtureConfiguration {
         }
 
         @Bean
+        InheritedViewFixtureController inheritedViewFixtureController() {
+            return new InheritedViewFixtureController();
+        }
+
+        @Bean
         DirectErrorController directErrorController() {
             return new DirectErrorController();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    static class InheritedChildMvcConfiguration {
+        @Bean
+        InheritedViewFixtureController inheritedViewFixtureController() {
+            return new InheritedViewFixtureController();
         }
     }
 
@@ -1275,6 +1289,37 @@ final class EducationFixtureConfiguration {
             result.addObject(name, value);
             return result;
         }
+    }
+
+    @Controller
+    static final class InheritedViewFixtureController extends BaseInheritedViewFixtureController
+            implements DefaultViewFixtureContract, GenericBridgeViewFixtureContract<String> {
+        @Override
+        public String bridgeView(Model model) {
+            model.addAttribute("bridgeModelName", "safe");
+            return "bridge-fixture";
+        }
+    }
+
+    static class BaseInheritedViewFixtureController {
+        @GetMapping("/fixture/inherited-view")
+        String inheritedView(Model model) {
+            model.addAttribute("inheritedModelName", "safe");
+            return "inherited-fixture";
+        }
+    }
+
+    interface DefaultViewFixtureContract {
+        @GetMapping("/fixture/default-view")
+        default String defaultView(Model model) {
+            model.addAttribute("defaultModelName", "safe");
+            return "default-fixture";
+        }
+    }
+
+    interface GenericBridgeViewFixtureContract<T> {
+        @GetMapping("/fixture/bridge-view")
+        T bridgeView(Model model);
     }
 
     @Controller

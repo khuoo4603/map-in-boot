@@ -116,8 +116,13 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
                 continue;
             }
 
-            List<Fact> candidates = candidates(site, ownerBean, registrations);
-            List<Fact> typeCandidates = candidates(site, ownerBean, registrations, false);
+            List<Fact> typeCandidates = candidates(site, ownerBean, registrations);
+            List<String> qualifiers = values(site.attributes(),
+                    MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_COUNT,
+                    MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_PREFIX);
+            List<Fact> candidates = qualifiers.isEmpty() ? typeCandidates : typeCandidates.stream()
+                    .filter(candidate -> qualifiers.stream().anyMatch(value -> named(candidate, value)))
+                    .toList();
             List<Fact> observed = observedTargets(site, ownerBean, candidates);
             List<Fact> observedByType = observedTargets(site, ownerBean, typeCandidates);
             long siblingSites = sites.stream().filter(other -> ownerBean.subjectKey()
@@ -203,11 +208,6 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private List<Fact> candidates(Fact site, Fact ownerBean, List<Fact> registrations) {
-        return candidates(site, ownerBean, registrations, true);
-    }
-
-    private List<Fact> candidates(Fact site, Fact ownerBean, List<Fact> registrations,
-                                  boolean applyQualifiers) {
         String ownerKey = owner(ownerBean);
         List<String> validOwners = new ArrayList<>();
         validOwners.add(ownerKey);
@@ -216,8 +216,6 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
             validOwners.add(parent);
         }
         String dependencyType = site.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_TYPE);
-        List<String> qualifiers = values(site.attributes(), MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_COUNT,
-                MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_PREFIX);
         return registrations.stream()
                 .filter(candidate -> validOwners.contains(owner(candidate)))
                 .filter(candidate -> !FACTORY_ROLE.equals(role(candidate)))
@@ -225,8 +223,6 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
                 .filter(candidate -> Boolean.parseBoolean(candidate.attributes()
                         .get(MapInBootConstants.FrameworkObjectAttribute.AUTOWIRE_CANDIDATE)))
                 .filter(candidate -> assignable(candidate, dependencyType))
-                .filter(candidate -> !applyQualifiers || qualifiers.isEmpty()
-                        || qualifiers.stream().anyMatch(value -> named(candidate, value)))
                 .sorted(Comparator.comparing(Fact::subjectKey)).toList();
     }
 

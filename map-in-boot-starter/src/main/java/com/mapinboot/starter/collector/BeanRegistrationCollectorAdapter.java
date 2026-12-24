@@ -144,7 +144,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         ServletWebApiUsageCollector.Result webUsage = new ServletWebApiUsageCollector()
-                .collect(context.serviceId(), context.applicationContext(), facts);
+                .collect(context.serviceId(), id(), context.applicationContext(), facts);
         facts.addAll(webUsage.facts());
         evidence.addAll(webUsage.evidence());
         diagnostics.addAll(webUsage.diagnostics());
@@ -294,12 +294,16 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         }
         boolean applicationRegistration = "APPLICATION".equals(
                 attributes.get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND));
+        int injectionFactStart = facts.size();
         if (applicationRegistration && factoryMethod != null) {
             addMethodSites(serviceId, owner, subjectKey, factoryMethod, "FACTORY_PARAMETER", facts, evidence);
             collectInjectionSites(serviceId, owner, subjectKey, inspectType, false, facts, evidence);
         } else if (applicationRegistration && (definition == null || definition.getFactoryMethodName() == null)) {
             collectInjectionSites(serviceId, owner, subjectKey, inspectType, true, facts, evidence);
         }
+        String constructorMemberDescriptor = factoryMethod == null && inspectType != null
+                ? constructorDescriptor(subjectKey, inspectType, facts.subList(injectionFactStart, facts.size()))
+                : null;
 
         if (scopedProxyDefinition || (!factoryBean && singleton != null && AopUtils.isAopProxy(singleton))) {
             addProxyFact(serviceId, owner, publicName, role, subjectKey, singleton, beanFactory,
@@ -307,7 +311,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         }
         if (applicationRegistration && !PRODUCT_ROLE.equals(role) && !scopedProxyDefinition && definition != null) {
             addLifecycleDeclarations(serviceId, owner, publicName, role, subjectKey, definition,
-                    factoryMethod, inspectType, facts, evidence);
+                    factoryMethod, inspectType, constructorMemberDescriptor, facts, evidence);
         }
         if (definition != null && definition.getFactoryMethodName() != null && factoryMethod == null
                 && !isFrameworkRegistration(actualName, definition, beanFactory)) {
@@ -699,15 +703,15 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
 
     private void addLifecycleDeclarations(String serviceId, Owner owner, String beanName, String role,
                                           String beanSubjectKey, BeanDefinition definition, Method factoryMethod,
-                                          Class<?> inspectType, List<Fact> facts, List<Evidence> evidence) {
+                                          Class<?> inspectType, String constructorMemberDescriptor,
+                                          List<Fact> facts, List<Evidence> evidence) {
         Map<String, LifecycleDraft> declarations = new TreeMap<>();
         String scope = scope(definition, null);
         if (factoryMethod != null) {
             addLifecycleCandidate(declarations, "CREATION", "FACTORY_METHOD", factoryMethod.getName(),
                     methodDescriptor(factoryMethod), "BEAN_DEFINITION_FACTORY_METHOD");
         } else if (inspectType != null) {
-            String descriptor = constructorDescriptor(beanSubjectKey, inspectType, facts);
-            addLifecycleCandidate(declarations, "CREATION", "CONSTRUCTOR", "<init>", descriptor,
+            addLifecycleCandidate(declarations, "CREATION", "CONSTRUCTOR", "<init>", constructorMemberDescriptor,
                     "BEAN_DEFINITION_CONSTRUCTOR");
         }
 

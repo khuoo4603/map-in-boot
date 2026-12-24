@@ -31,6 +31,16 @@ final class JspMetadataReader {
         return new Parser(new String(bytes, StandardCharsets.UTF_8), resourcePath).parse();
     }
 
+    static Result read(ServletContext servletContext, String resourcePath,
+                       Map<ServletContext, Map<String, Result>> executionCache) {
+        Map<String, Result> byPath = executionCache.computeIfAbsent(servletContext, ignored -> new TreeMap<>());
+        Result cached = byPath.get(resourcePath);
+        if (cached != null) return cached;
+        Result result = read(servletContext, resourcePath);
+        if (!"UNAVAILABLE".equals(result.status())) byPath.put(resourcePath, result);
+        return result;
+    }
+
     private static final class Parser {
         private final String source;
         private final String resourcePath;

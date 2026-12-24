@@ -33,6 +33,7 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.BridgeMethodResolver;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.server.PathContainer;
 import org.springframework.web.bind.annotation.ModelAttribute;
@@ -92,7 +93,9 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
         Map<String, FactDraft> boundaryFacts = new TreeMap<>();
-        Map<Class<?>, HandlerScan> scans = new IdentityHashMap<>();
+        Map<Class<?>, ClassBytecodeScanner.CombinedScanResult> scans = new IdentityHashMap<>();
+        Map<ServletContext, Map<String, JspMetadataReader.Result>> jspMetadataCache = new IdentityHashMap<>();
+        Map<ApplicationContext, ResolverScan> resolverScans = new IdentityHashMap<>();
         Set<String> scannedHandlers = new HashSet<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         boolean partial = !inventory.complete();
@@ -115,7 +118,8 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
             for (Map.Entry<RequestMappingInfo, HandlerMethod> entry : entries) {
                 try {
                     partial |= collectMapping(context.serviceId(), mappingEntry.getValue(), entry.getKey(),
-                            entry.getValue(), facts, boundaryFacts, evidence, diagnostics, scans, scannedHandlers);
+                            entry.getValue(), facts, boundaryFacts, evidence, diagnostics, scans,
+                            jspMetadataCache, resolverScans, scannedHandlers);
                 } catch (RuntimeException exception) {
                     partial = true;
                     diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED, "Endpoint 등록 정보 처리 실패"));
@@ -136,7 +140,9 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
             Map<String, FactDraft> boundaryFacts,
             List<Evidence> evidence,
             List<AdapterDiagnostic> diagnostics,
-            Map<Class<?>, HandlerScan> scans,
+            Map<Class<?>, ClassBytecodeScanner.CombinedScanResult> scans,
+            Map<ServletContext, Map<String, JspMetadataReader.Result>> jspMetadataCache,
+            Map<ApplicationContext, ResolverScan> resolverScans,
             Set<String> scannedHandlers
     ) {
         if (mapping.getCustomCondition() != null) {
@@ -163,7 +169,8 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
 
         Map<String, String> conditions = conditions(mapping);
         HandlerBeanRegistration beanRegistration = handlerBeanRegistration(owner, handlerMethod);
-        String codeLocation = codeLocation(handlerMethod.getMethod());
+        Method codeMethod = BridgeMethodResolver.findBridgedMethod(handlerMethod.getMethod());
+        String codeLocation = codeLocation(codeMethod);
         String conditionKey = conditions.entrySet().stream()
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .collect(Collectors.joining("|"));
@@ -199,19 +206,24 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
         boolean handlerPartial = scannedHandlers.add(owner.contextId() + "|" + handler)
-                && collectHandlerFacts(serviceId, owner, handlerMethod, handler, beanRegistration, codeLocation,
-                        boundaryFacts, evidence, diagnostics, scans);
+                && collectHandlerFacts(serviceId, owner, handlerMethod, codeMethod, handler, beanRegistration,
+                        codeLocation,
+                        boundaryFacts, evidence, diagnostics, scans, jspMetadataCache, resolverScans);
         return "UNKNOWN".equals(pathPatternSettings) || handlerPartial;
     }
 
     private boolean collectHandlerFacts(String serviceId, OwnedMapping owner, HandlerMethod handlerMethod,
+                                        Method codeMethod,
                                         String handler, HandlerBeanRegistration beanRegistration, String codeLocation,
                                         Map<String, FactDraft> facts, List<Evidence> evidence,
-                                        List<AdapterDiagnostic> diagnostics, Map<Class<?>, HandlerScan> scans) {
+                                        List<AdapterDiagnostic> diagnostics,
+                                        Map<Class<?>, ClassBytecodeScanner.CombinedScanResult> scans,
+                                        Map<ServletContext, Map<String, JspMetadataReader.Result>> jspMetadataCache,
+                                        Map<ApplicationContext, ResolverScan> resolverScans) {
         Method method = handlerMethod.getMethod();
         Class<?> handlerType = handlerMethod.getBeanType();
-        HandlerScan scan = scans.computeIfAbsent(handlerType, type -> new HandlerScan(
-                ClassBytecodeScanner.scan(type), ClassBytecodeScanner.scanDetailed(type)));
+        ClassBytecodeScanner.CombinedScanResult scan = scans.computeIfAbsent(codeMethod.getDeclaringClass(),
+                ClassBytecodeScanner::scanCombined);
         boolean bodyResponse = AnnotatedElementUtils.hasAnnotation(handlerType, RestController.class)
                 || AnnotatedElementUtils.hasAnnotation(handlerType, ResponseBody.class)
                 || AnnotatedElementUtils.hasAnnotation(method, ResponseBody.class);
@@ -307,7 +319,7 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
 
         for (String viewName : new TreeSet<>(literalViews)) {
             partial |= addLogicalView(serviceId, owner, handler, viewName, codeLocation,
-                    facts, evidence, diagnostics);
+                    facts, evidence, diagnostics, jspMetadataCache, resolverScans);
         }
         return partial;
     }
@@ -464,7 +476,9 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
 
     private boolean addLogicalView(String serviceId, OwnedMapping owner, String handler, String viewName,
                                    String location, Map<String, FactDraft> facts, List<Evidence> evidence,
-                                   List<AdapterDiagnostic> diagnostics) {
+                                   List<AdapterDiagnostic> diagnostics,
+                                   Map<ServletContext, Map<String, JspMetadataReader.Result>> jspMetadataCache,
+                                   Map<ApplicationContext, ResolverScan> resolverScans) {
         Map<String, String> attributes = new TreeMap<>();
         attributes.put(MapInBootConstants.FactAttribute.OBJECT_KIND,
                 MapInBootConstants.FrameworkObjectKind.LOGICAL_VIEW);
@@ -501,7 +515,7 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                 location, "MVC logical view 이름 Code Evidence", facts, evidence);
         if (directive != null) return false;
         return collectJspCandidate(serviceId, owner, handler, viewName, key, location,
-                facts, evidence, diagnostics);
+                facts, evidence, diagnostics, jspMetadataCache, resolverScans);
     }
 
     private String safeDirectivePath(String target) {
@@ -513,7 +527,9 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
     private boolean collectJspCandidate(String serviceId, OwnedMapping owner, String handler, String viewName,
                                         String logicalViewKey, String location,
                                         Map<String, FactDraft> facts, List<Evidence> evidence,
-                                        List<AdapterDiagnostic> diagnostics) {
+                                        List<AdapterDiagnostic> diagnostics,
+                                        Map<ServletContext, Map<String, JspMetadataReader.Result>> jspMetadataCache,
+                                        Map<ApplicationContext, ResolverScan> resolverScans) {
         if (!(owner.owner() instanceof ConfigurableApplicationContext)) return false;
         ServletContext servletContext = null;
         if (owner.owner() instanceof org.springframework.web.context.WebApplicationContext webContext) {
@@ -530,33 +546,12 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
         boolean partial = false;
         ApplicationContext resolverOwner = owner.owner();
         while (resolverOwner != null) {
-            if (resolverOwner instanceof ConfigurableApplicationContext resolverContext) {
-                ConfigurableListableBeanFactory resolverFactory = resolverContext.getBeanFactory();
-                String resolverContextId = MvcContextInventory.contextScope(owner.inventory(), resolverOwner);
-                try {
-                    for (String name : new TreeSet<>(java.util.Arrays.asList(
-                            resolverFactory.getBeanNamesForType(ViewResolver.class, false, false)))) {
-                        try {
-                            if (!resolverFactory.containsSingleton(name)) continue;
-                            Object resolver = resolverFactory.getSingleton(name);
-                            if (!(resolver instanceof ViewResolver viewResolver)
-                                    || seenResolvers.put(viewResolver, Boolean.TRUE) != null) continue;
-                            String prefix = resolver instanceof UrlBasedViewResolver urlResolver
-                                    ? resolverSetting(urlResolver, "prefix") : null;
-                            String suffix = resolver instanceof UrlBasedViewResolver urlResolver
-                                    ? resolverSetting(urlResolver, "suffix") : null;
-                            resolvers.add(new ResolverMetadata(name, viewResolver, prefix, suffix, resolverContextId));
-                        } catch (RuntimeException exception) {
-                            partial = true;
-                            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
-                                    "ViewResolver 등록 정보 조회 실패: " + resolverContextId + ":" + name));
-                        }
-                    }
-                } catch (RuntimeException exception) {
-                    partial = true;
-                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
-                            "ViewResolver 목록 조회 실패: " + resolverContextId));
-                }
+            ResolverScan scan = resolverScans.computeIfAbsent(resolverOwner,
+                    context -> resolveViewResolvers(owner.inventory(), context));
+            diagnostics.addAll(scan.diagnostics());
+            partial |= scan.partial();
+            for (ResolverMetadata metadata : scan.resolvers()) {
+                if (seenResolvers.put(metadata.bean(), Boolean.TRUE) == null) resolvers.add(metadata);
             }
             resolverOwner = resolverOwner.getParent();
         }
@@ -609,7 +604,7 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                         "JSP 리소스 존재 메타데이터 조회 실패: " + path));
                 continue;
             }
-            JspMetadataReader.Result jspMetadata = JspMetadataReader.read(servletContext, path);
+            JspMetadataReader.Result jspMetadata = JspMetadataReader.read(servletContext, path, jspMetadataCache);
             if (!"READ".equals(jspMetadata.status())) {
                 partial = true;
                 diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
@@ -657,6 +652,38 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
             addJspUseBeanFacts(serviceId, owner, handler, path, key, jspMetadata.useBeans(), facts, evidence);
         }
         return partial;
+    }
+
+    private ResolverScan resolveViewResolvers(MvcContextInventory.Inventory inventory, ApplicationContext context) {
+        if (!(context instanceof ConfigurableApplicationContext configurable)) {
+            return new ResolverScan(List.of(), List.of());
+        }
+        ConfigurableListableBeanFactory beanFactory = configurable.getBeanFactory();
+        String contextId = MvcContextInventory.contextScope(inventory, context);
+        List<ResolverMetadata> resolvers = new ArrayList<>();
+        List<AdapterDiagnostic> diagnostics = new ArrayList<>();
+        try {
+            for (String name : new TreeSet<>(java.util.Arrays.asList(
+                    beanFactory.getBeanNamesForType(ViewResolver.class, false, false)))) {
+                try {
+                    if (!beanFactory.containsSingleton(name)) continue;
+                    Object resolver = beanFactory.getSingleton(name);
+                    if (!(resolver instanceof ViewResolver viewResolver)) continue;
+                    String prefix = resolver instanceof UrlBasedViewResolver urlResolver
+                            ? resolverSetting(urlResolver, "prefix") : null;
+                    String suffix = resolver instanceof UrlBasedViewResolver urlResolver
+                            ? resolverSetting(urlResolver, "suffix") : null;
+                    resolvers.add(new ResolverMetadata(name, viewResolver, prefix, suffix, contextId));
+                } catch (RuntimeException exception) {
+                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
+                            "ViewResolver 등록 정보 조회 실패: " + contextId + ":" + name));
+                }
+            }
+        } catch (RuntimeException exception) {
+            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
+                    "ViewResolver 목록 조회 실패: " + contextId));
+        }
+        return new ResolverScan(resolvers, diagnostics);
     }
 
     private void addJspUseBeanFacts(String serviceId, OwnedMapping owner, String handler, String resourcePath,
@@ -822,12 +849,19 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
     private record HandlerBeanRegistration(String handlerName, String registrationName, String contextId) {
     }
 
-    private record HandlerScan(ClassBytecodeScanner.ScanResult simple,
-                               ClassBytecodeScanner.DetailedScanResult detailed) {
-    }
-
     private record ResolverMetadata(String name, ViewResolver bean, String prefix, String suffix,
                                     String ownerContextId) {
+    }
+
+    private record ResolverScan(List<ResolverMetadata> resolvers, List<AdapterDiagnostic> diagnostics) {
+        private ResolverScan {
+            resolvers = List.copyOf(resolvers);
+            diagnostics = List.copyOf(diagnostics);
+        }
+
+        private boolean partial() {
+            return !diagnostics.isEmpty();
+        }
     }
 
     private static final class FactDraft {

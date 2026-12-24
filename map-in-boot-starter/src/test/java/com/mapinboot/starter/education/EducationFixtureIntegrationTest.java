@@ -1096,14 +1096,22 @@ class EducationFixtureIntegrationTest {
     void mvcBoundaryFactsKeepSameControllerRegistrationsSeparateAcrossDispatchers() {
         try (ConfigurableApplicationContext context = start()) {
             ServletContext servletContext = servletContext(context);
-            try (AnnotationConfigWebApplicationContext child = new AnnotationConfigWebApplicationContext()) {
+            try (AnnotationConfigWebApplicationContext child = new AnnotationConfigWebApplicationContext();
+                 AnnotationConfigWebApplicationContext sharedChild = new AnnotationConfigWebApplicationContext()) {
                 child.setId("education-child-mvc");
                 child.setParent(context);
                 child.setServletContext(servletContext);
                 child.register(EducationFixtureConfiguration.ChildMvcConfiguration.class);
                 child.refresh();
+                sharedChild.setId("education-child-mvc-shared-handler");
+                sharedChild.setParent(context);
+                sharedChild.setServletContext(servletContext);
+                sharedChild.register(EducationFixtureConfiguration.InheritedChildMvcConfiguration.class);
+                sharedChild.refresh();
                 String childAttribute = FrameworkServlet.SERVLET_CONTEXT_PREFIX + "education-child";
+                String sharedChildAttribute = FrameworkServlet.SERVLET_CONTEXT_PREFIX + "education-child-shared-handler";
                 servletContext.setAttribute(childAttribute, child);
+                servletContext.setAttribute(sharedChildAttribute, sharedChild);
                 try {
                     String serviceId = "mvc-dispatcher-contexts";
                     CollectionContext collectionContext = new CollectionContext(context, serviceId, "instance");
@@ -1173,6 +1181,27 @@ class EducationFixtureIntegrationTest {
                                             .equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
                                     && "/WEB-INF/jsp/fixture.jsp".equals(fact.attributes().get(
                                             MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH))));
+                    List<Fact> inheritedEndpoints = collected.facts().stream().filter(fact ->
+                                    MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
+                                            && "/fixture/inherited-view".equals(fact.attributes().get(
+                                                    MapInBootConstants.FactAttribute.PATH)))
+                            .toList();
+                    assertEquals(2, inheritedEndpoints.size());
+                    assertEquals(2, inheritedEndpoints.stream().map(fact -> fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.HANDLER_BEAN_CONTEXT_ID)).distinct().count());
+                    for (Fact endpoint : inheritedEndpoints) {
+                        String handlerName = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+                        assertTrue(handlerName.contains("InheritedViewFixtureController#inheritedView"));
+                        String codeLocation = endpoint.attributes().get(
+                                MapInBootConstants.FrameworkObjectAttribute.HANDLER_CODE_LOCATION);
+                        assertTrue(codeLocation.contains("BaseInheritedViewFixtureController#inheritedView"));
+                        assertCodeEvidence(collected, handlerName, endpoint, "inherited-fixture", "inheritedModelName",
+                                codeLocation);
+                    }
+                    assertInheritedCodeMethod(collected, "/fixture/default-view", "DefaultViewFixtureContract#defaultView",
+                            "default-fixture", "defaultModelName");
+                    assertInheritedCodeMethod(collected, "/fixture/bridge-view",
+                            "InheritedViewFixtureController#bridgeView", "bridge-fixture", "bridgeModelName");
                     assertFalse(analysis.relations().stream().anyMatch(relation ->
                             directErrorMapping.subjectKey().equals(relation.targetKey())
                                     && MapInBootConstants.FrameworkRelationKind.ERROR_DISPATCHES_TO.equals(
@@ -1195,9 +1224,55 @@ class EducationFixtureIntegrationTest {
                             handledBeans);
                 } finally {
                     servletContext.removeAttribute(childAttribute);
+                    servletContext.removeAttribute(sharedChildAttribute);
                 }
             }
         }
+    }
+
+    private void assertInheritedCodeMethod(CollectionReport report, String path, String sourceMethod,
+                                           String viewName, String modelName) {
+        List<Fact> endpoints = report.facts().stream().filter(fact ->
+                        MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
+                                && path.equals(fact.attributes().get(MapInBootConstants.FactAttribute.PATH)))
+                .toList();
+        assertEquals(2, endpoints.size());
+        for (Fact endpoint : endpoints) {
+            String handler = endpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+            String codeLocation = endpoint.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.HANDLER_CODE_LOCATION);
+            assertTrue(handler.contains("InheritedViewFixtureController#"));
+            assertTrue(codeLocation.contains(sourceMethod));
+            assertCodeEvidence(report, handler, endpoint, viewName, modelName, codeLocation);
+        }
+    }
+
+    private void assertCodeEvidence(CollectionReport report, String handler, Fact endpoint,
+                                    String viewName, String modelName, String codeLocation) {
+        String ownerContext = endpoint.attributes().get(
+                MapInBootConstants.FrameworkObjectAttribute.HANDLER_BEAN_CONTEXT_ID);
+        Fact view = report.facts().stream().filter(fact ->
+                        MapInBootConstants.FrameworkObjectKind.LOGICAL_VIEW.equals(fact.attributes()
+                                .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                && ownerContext.equals(fact.attributes().get(
+                                        MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID))
+                                && handler.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                                && viewName.equals(fact.attributes().get(
+                                        MapInBootConstants.FrameworkObjectAttribute.VIEW_NAME)))
+                .findFirst().orElseThrow();
+        Fact model = report.facts().stream().filter(fact ->
+                        MapInBootConstants.FrameworkObjectKind.MODEL_ATTRIBUTE.equals(fact.attributes()
+                                .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                                && ownerContext.equals(fact.attributes().get(
+                                        MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID))
+                                && handler.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER))
+                                && modelName.equals(fact.attributes().get(
+                                        MapInBootConstants.FrameworkObjectAttribute.DECLARED_NAME)))
+                .findFirst().orElseThrow();
+        assertTrue(report.evidence().stream().anyMatch(item -> view.evidenceIds().contains(item.id())
+                && item.location().contains(codeLocation)));
+        assertTrue(report.evidence().stream().anyMatch(item -> model.evidenceIds().contains(item.id())
+                && item.location().contains(codeLocation)));
     }
 
     @Test
