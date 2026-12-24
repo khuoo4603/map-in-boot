@@ -73,6 +73,11 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
                         MapInBootConstants.FactAttribute.OWNER_CONFIDENCE, "CONFIRMED"),
                 EvidenceSource.RUNTIME, "servlet-context:" + ownerContextId, "실제 ServletContext", facts, evidence);
 
+        TomcatStartupDetails startupDetails = tomcatStartupDetails(context.applicationContext(), servletContext);
+        if (startupDetails.incomplete()) {
+            diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
+                    "Tomcat Servlet 시작 조건 일부 조회 실패"));
+        }
         boolean partial = !diagnostics.isEmpty();
         for (Map.Entry<String, ? extends ServletRegistration> entry : registrations.entrySet()) {
             try {
@@ -124,8 +129,30 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
                 frameworkAttributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, className);
                 frameworkAttributes.put("servletKind", DISPATCHER_SERVLET_CLASS.equals(className)
                         ? "DISPATCHER" : "SERVLET");
-                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP, "UNKNOWN");
+                String loadOnStartup = startupDetails.values().get(servletName);
+                frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP,
+                        loadOnStartup == null ? "UNKNOWN" : loadOnStartup);
+                if (loadOnStartup != null) {
+                    frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP_SOURCE,
+                            "TOMCAT_WRAPPER");
+                    try {
+                        frameworkAttributes.put(
+                                MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP_CONDITION,
+                                Integer.parseInt(loadOnStartup) >= 0 ? "CONTAINER_STARTUP" : "ON_DEMAND");
+                    } catch (NumberFormatException exception) {
+                        frameworkAttributes.put(
+                                MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP_CONDITION, "UNKNOWN");
+                    }
+                } else if (startupDetails.available()) {
+                    partial = true;
+                    diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.INVALID_STATE,
+                            "Servlet 시작 조건 Wrapper 부재: " + servletName));
+                }
                 frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.ASYNC_SUPPORTED, "UNKNOWN");
+                addLifecycleCallbacks(frameworkAttributes,
+                        new LifecycleCallback("INIT", "INITIALIZATION", "CONTAINER_INITIALIZATION_CONDITION"),
+                        new LifecycleCallback("SERVICE", "REQUEST_HANDLING", "CONTAINER_DISPATCH_CONDITION"),
+                        new LifecycleCallback("DESTROY", "DESTRUCTION", "CONTAINER_SHUTDOWN_CONDITION"));
                 frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.MAPPING_COUNT,
                         mappingsKnown ? Integer.toString(allMappings.size()) : "UNKNOWN");
                 for (int index = 0; index < allMappings.size(); index++) {
@@ -187,6 +214,56 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
         return "UNKNOWN";
     }
 
+    private TomcatStartupDetails tomcatStartupDetails(
+            org.springframework.context.ApplicationContext applicationContext, ServletContext servletContext) {
+        Object tomcatContext;
+        try {
+            tomcatContext = ServletContainerMetadata.findTomcatContext(applicationContext, servletContext);
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            return new TomcatStartupDetails(Map.of(), false, true);
+        }
+        if (tomcatContext == null) return new TomcatStartupDetails(Map.of(), false, false);
+
+        Map<String, String> values = new TreeMap<>();
+        boolean incomplete = false;
+        try {
+            Object children = ServletContainerMetadata.invoke(tomcatContext, "findChildren");
+            if (children == null || !children.getClass().isArray()) {
+                return new TomcatStartupDetails(Map.of(), true, true);
+            }
+            Object[] wrappers = ServletContainerMetadata.array(children);
+            for (Object wrapper : wrappers) {
+                try {
+                    Object name = ServletContainerMetadata.invoke(wrapper, "getName");
+                    Object loadOnStartup = ServletContainerMetadata.invoke(wrapper, "getLoadOnStartup");
+                    if (name instanceof String servletName && loadOnStartup instanceof Number value) {
+                        values.put(servletName, Integer.toString(value.intValue()));
+                    } else {
+                        incomplete = true;
+                    }
+                } catch (ReflectiveOperationException | RuntimeException exception) {
+                    incomplete = true;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            incomplete = true;
+        }
+        return new TomcatStartupDetails(Map.copyOf(values), true, incomplete);
+    }
+
+    private void addLifecycleCallbacks(Map<String, String> attributes, LifecycleCallback... callbacks) {
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_COUNT,
+                Integer.toString(callbacks.length));
+        for (int index = 0; index < callbacks.length; index++) {
+            LifecycleCallback callback = callbacks[index];
+            String prefix = MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX + index + ".";
+            attributes.put(prefix + "kind", callback.kind());
+            attributes.put(prefix + "lifecycleKind", callback.lifecycleKind());
+            attributes.put(prefix + "managementCondition", callback.managementCondition());
+            attributes.put(prefix + "executionStatus", "NOT_OBSERVED");
+        }
+    }
+
     private void addFrameworkFact(
             String serviceId,
             String subjectKey,
@@ -208,5 +285,11 @@ public class ServletRegistrationCollectorAdapter extends AbstractCollectorAdapte
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private record LifecycleCallback(String kind, String lifecycleKind, String managementCondition) {
+    }
+
+    private record TomcatStartupDetails(Map<String, String> values, boolean available, boolean incomplete) {
     }
 }

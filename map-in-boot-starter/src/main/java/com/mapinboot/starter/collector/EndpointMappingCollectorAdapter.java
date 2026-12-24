@@ -609,6 +609,12 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
                         "JSP 리소스 존재 메타데이터 조회 실패: " + path));
                 continue;
             }
+            JspMetadataReader.Result jspMetadata = JspMetadataReader.read(servletContext, path);
+            if (!"READ".equals(jspMetadata.status())) {
+                partial = true;
+                diagnostics.add(new AdapterDiagnostic(id(), ErrorCode.ADAPTER_FAILED,
+                        "JSP 구조 메타데이터 제한 판독 불가: " + path));
+            }
             Map<String, String> attributes = new TreeMap<>();
             attributes.put(MapInBootConstants.FactAttribute.OBJECT_KIND,
                     MapInBootConstants.FrameworkObjectKind.JSP_PAGE);
@@ -623,12 +629,79 @@ public class EndpointMappingCollectorAdapter extends AbstractCollectorAdapter {
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.VIEW_SUFFIX, suffix);
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH, path);
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.RESOURCE_STATUS, "EXISTS_UNCOMPILED");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.JSP_METADATA_STATUS, jspMetadata.status());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.JSP_USE_BEAN_COUNT,
+                    Integer.toString(jspMetadata.useBeans().size()));
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.JSP_INCLUDE_COUNT,
+                    Integer.toString(jspMetadata.includes().size()));
+            for (int index = 0; index < jspMetadata.includes().size(); index++) {
+                JspMetadataReader.Reference reference = jspMetadata.includes().get(index);
+                String metadataPrefix = MapInBootConstants.FrameworkObjectAttribute.JSP_INCLUDE_PREFIX + index + ".";
+                attributes.put(metadataPrefix + "kind", reference.kind());
+                attributes.put(metadataPrefix + "path", reference.path());
+                attributes.put(metadataPrefix + "status", reference.status());
+            }
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.JSP_FORWARD_COUNT,
+                    Integer.toString(jspMetadata.forwards().size()));
+            for (int index = 0; index < jspMetadata.forwards().size(); index++) {
+                JspMetadataReader.Reference reference = jspMetadata.forwards().get(index);
+                String metadataPrefix = MapInBootConstants.FrameworkObjectAttribute.JSP_FORWARD_PREFIX + index + ".";
+                attributes.put(metadataPrefix + "kind", reference.kind());
+                attributes.put(metadataPrefix + "path", reference.path());
+                attributes.put(metadataPrefix + "status", reference.status());
+            }
             String key = idGenerator.structuralKey("mvc-jsp-resource", serviceId, owner.contextId(), handler,
                     viewName, path);
             addFrameworkFact(serviceId, key, attributes, EvidenceSource.RUNTIME,
                     metadata.name() + ":" + location, "ViewResolver 설정 및 JSP 리소스 존재 메타데이터", facts, evidence);
+            addJspUseBeanFacts(serviceId, owner, handler, path, key, jspMetadata.useBeans(), facts, evidence);
         }
         return partial;
+    }
+
+    private void addJspUseBeanFacts(String serviceId, OwnedMapping owner, String handler, String resourcePath,
+                                    String jspPageSubjectKey, List<JspMetadataReader.UseBean> useBeans,
+                                    Map<String, FactDraft> facts, List<Evidence> evidence) {
+        for (JspMetadataReader.UseBean useBean : useBeans) {
+            String subjectKey = idGenerator.structuralKey("jsp-use-bean-scope", serviceId, owner.contextId(),
+                    handler, resourcePath, Integer.toString(useBean.occurrence()), useBean.id());
+            Map<String, String> attributes = new TreeMap<>();
+            attributes.put(MapInBootConstants.FactAttribute.OBJECT_KIND,
+                    MapInBootConstants.FrameworkObjectKind.SCOPE_DECLARATION);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND, "JSP_USE_BEAN");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID, owner.contextId());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY, jspPageSubjectKey);
+            attributes.put(MapInBootConstants.FactAttribute.OWNER_CONFIDENCE,
+                    ambiguousContext(owner.contextId()) ? "UNKNOWN" : "CONFIRMED");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH, resourcePath);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE_DOMAIN, "JSP");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE, useBean.scope());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE_SOURCE, useBean.scopeSource());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME, useBean.id());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.NAME_STATUS, useBean.nameStatus());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE,
+                    known(useBean.className() == null ? useBean.typeName() : useBean.className()));
+            if (useBean.className() != null) attributes.put("className", useBean.className());
+            if (useBean.typeName() != null) attributes.put("typeName", useBean.typeName());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.CREATION_CONDITION,
+                    useBean.creationCondition());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.MANAGEMENT_CONDITION,
+                    jspScopeManagement(useBean.scope()));
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.EXECUTION_STATUS, "NOT_OBSERVED");
+            addFrameworkFact(serviceId, subjectKey, attributes, EvidenceSource.DECLARATION,
+                    resourcePath + "#jsp:useBean:" + useBean.occurrence(),
+                    "JSP JavaBean Scope 선언 메타데이터", facts, evidence);
+        }
+    }
+
+    private String jspScopeManagement(String scope) {
+        return switch (scope) {
+            case "page" -> "PAGE_CONTEXT_SCOPE";
+            case "request" -> "REQUEST_SCOPE";
+            case "session" -> "SESSION_SCOPE";
+            case "application" -> "SERVLET_CONTEXT_SCOPE";
+            default -> "UNKNOWN";
+        };
     }
 
     private String safeResourcePath(String candidate) {

@@ -20,6 +20,7 @@ import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.evidence.Relation;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.starter.analyzer.BeanDependencyAnalysisAdapter;
+import com.mapinboot.starter.analyzer.ScopeLifecycleAnalysisAdapter;
 import com.mapinboot.starter.autoconfigure.MapInBootAutoConfiguration;
 import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import org.springframework.aop.framework.ProxyFactory;
@@ -80,6 +81,9 @@ class BeanRegistrationCollectorAdapterTest {
                     .contains("lazyFactory"));
             assertEquals(EducationFixtureConfiguration.FactoryProduct.class.getName(),
                     product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PRODUCT_TYPE));
+            assertEquals("UNKNOWN", product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE));
+            assertEquals("FACTORY_PRODUCT_UNKNOWN",
+                    product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE_SOURCE));
             assertNull(registration(first, "fixtureUnregisteredStereotype", "BEAN"));
             Fact disconnected = registration(first, "fixtureDisconnected", "BEAN");
             assertNotNull(disconnected);
@@ -183,6 +187,8 @@ class BeanRegistrationCollectorAdapterTest {
 
             Fact ambiguousSite = site(first, "fixtureAmbiguousConsumer", "FACTORY_PARAMETER", "0");
             List<Fact> ambiguousTargets = first.facts().stream()
+                    .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
                     .filter(fact -> "fixtureAmbiguousOne".equals(fact.attributes()
                             .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME))
                             || "fixtureAmbiguousTwo".equals(fact.attributes()
@@ -241,6 +247,96 @@ class BeanRegistrationCollectorAdapterTest {
     }
 
     @Test
+    void preservesScopeAndLifecycleConditionsWithoutActivatingObjects() {
+        Counters.reset();
+        EducationFixtureConfiguration.LifecycleMetadataBean.constructions.set(0);
+        EducationFixtureConfiguration.LifecycleMetadataBean.initialized.set(0);
+        EducationFixtureConfiguration.LifecycleMetadataBean.destroyed.set(0);
+        EducationFixtureConfiguration.InferredCloseBean.constructions.set(0);
+        EducationFixtureConfiguration.SessionLifecycleBean.constructions.set(0);
+        try (ConfigurableApplicationContext context = startFixture()) {
+            context.getBeanFactory().registerSingleton("fixtureManualSingleton", new Marker("manual"));
+            CollectionContext collectionContext = new CollectionContext(context, "education-scope-fixture", "instance");
+            BeanRegistrationCollectorAdapter collector = new BeanRegistrationCollectorAdapter();
+            CollectionResult first = collector.collect(collectionContext);
+            CollectionResult repeated = collector.collect(collectionContext);
+            assertEquals(new TreeSet<>(first.facts().stream().map(Fact::id).toList()),
+                    new TreeSet<>(repeated.facts().stream().map(Fact::id).toList()));
+
+            assertScope(first, "fixturePrimary", "BEAN", "singleton", "DEFAULT_SCOPE",
+                    "CONTAINER_MANAGED_PER_CONTEXT");
+            assertScope(first, "fixtureExplicitSingleton", "BEAN", "singleton", "EXPLICIT_SCOPE",
+                    "CONTAINER_MANAGED_PER_CONTEXT");
+            assertScope(first, "fixturePrototype", "BEAN", "prototype", "EXPLICIT_SCOPE",
+                    "PER_LOOKUP_PROTOTYPE_DESTRUCTION_NOT_AUTOMATIC");
+            assertScope(first, "fixtureRequestScoped", "SCOPED_TARGET", "request", "EXPLICIT_SCOPE",
+                    "CONTAINER_MANAGED_SCOPE");
+            assertScope(first, "fixtureSessionScoped", "SCOPED_TARGET", "session", "EXPLICIT_SCOPE",
+                    "CONTAINER_MANAGED_SCOPE");
+            assertScope(first, "fixtureApplicationScoped", "SCOPED_TARGET", "application", "EXPLICIT_SCOPE",
+                    "CONTAINER_MANAGED_SCOPE");
+            assertScope(first, "fixtureCustomScoped", "BEAN", "fixture", "EXPLICIT_SCOPE",
+                    "CUSTOM_SCOPE_LIFETIME_UNKNOWN");
+            assertScope(first, "fixtureManualSingleton", "BEAN", "singleton", "MANUAL_SINGLETON",
+                    "MANUAL_REGISTRATION_PER_CONTEXT");
+
+            List<Fact> lifecycle = first.facts().stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && "SPRING_BEAN_LIFECYCLE".equals(fact.attributes()
+                                    .get(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND))).toList();
+            Fact lifecycleBean = registration(first, "fixtureLifecycle", "BEAN");
+            assertLifecycle(lifecycle, lifecycleBean, "INIT_METHOD", "INITIALIZATION",
+                    "DECLARED_NOT_OBSERVED");
+            assertLifecycle(lifecycle, lifecycleBean, "DESTROY_METHOD", "DESTRUCTION",
+                    "CONTEXT_DESTRUCTION_CONDITION");
+            Fact prototypeBean = registration(first, "fixturePrototype", "BEAN");
+            assertLifecycle(lifecycle, prototypeBean, "DESTROY_METHOD", "DESTRUCTION",
+                    "NOT_AUTOMATIC_FOR_PROTOTYPE");
+
+            Fact metadataBean = registration(first, "fixtureLifecycleMetadata", "BEAN");
+            assertNotNull(metadataBean);
+            assertLifecycle(lifecycle, metadataBean, "FACTORY_METHOD", "CREATION",
+                    "DECLARED_NOT_OBSERVED");
+            assertLifecycle(lifecycle, metadataBean, "POST_CONSTRUCT", "INITIALIZATION",
+                    "DECLARED_NOT_OBSERVED");
+            assertLifecycle(lifecycle, metadataBean, "AFTER_PROPERTIES_SET", "INITIALIZATION",
+                    "DECLARED_NOT_OBSERVED");
+            assertLifecycle(lifecycle, metadataBean, "PRE_DESTROY", "DESTRUCTION",
+                    "CONTEXT_DESTRUCTION_CONDITION");
+            assertLifecycle(lifecycle, metadataBean, "DISPOSABLE_BEAN_DESTROY", "DESTRUCTION",
+                    "CONTEXT_DESTRUCTION_CONDITION");
+            assertEquals(5, lifecycle.stream().filter(fact -> metadataBean.subjectKey().equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY))).count());
+            Fact inferredCloseBean = registration(first, "fixtureInferredClose", "BEAN");
+            assertLifecycle(lifecycle, inferredCloseBean, "DESTROY_METHOD", "DESTRUCTION",
+                    "CONTEXT_DESTRUCTION_CONDITION");
+            assertTrue(lifecycle.stream().filter(fact -> inferredCloseBean.subjectKey().equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY)))
+                    .anyMatch(fact -> "BEAN_DEFINITION_INFERRED_DESTROY_METHOD".equals(
+                            fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DECLARATION_SOURCE))));
+            Fact sessionLifecycleBean = registration(first, "fixtureSessionLifecycle", "BEAN");
+            assertScope(first, "fixtureSessionLifecycle", "BEAN", "session", "EXPLICIT_SCOPE",
+                    "CONTAINER_MANAGED_SCOPE");
+            assertLifecycle(lifecycle, sessionLifecycleBean, "DESTROY_METHOD", "DESTRUCTION", "SCOPE_END_CONDITION");
+            assertFalse(first.facts().stream().anyMatch(fact ->
+                    MapInBootConstants.FrameworkObjectKind.SCOPE_DECLARATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && "SPRING".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.SCOPE_DOMAIN))));
+            assertEquals(0, EducationFixtureConfiguration.LifecycleMetadataBean.constructions.get());
+            assertEquals(0, EducationFixtureConfiguration.LifecycleMetadataBean.initialized.get());
+            assertEquals(0, EducationFixtureConfiguration.LifecycleMetadataBean.destroyed.get());
+            assertEquals(0, Counters.scopedTargets.get());
+            assertEquals(0, Counters.prototypes.get());
+            assertEquals(0, EducationFixtureConfiguration.SessionLifecycleBean.constructions.get());
+        }
+        assertEquals(0, EducationFixtureConfiguration.LifecycleMetadataBean.constructions.get());
+        assertEquals(0, EducationFixtureConfiguration.InferredCloseBean.constructions.get());
+        assertEquals(0, EducationFixtureConfiguration.SessionLifecycleBean.constructions.get());
+    }
+
+    @Test
     void keepsUnknownFactoryProductTypeUnresolvedWithoutCreatingFactoryOrProduct() {
         Counters.unknownFactories.set(0);
         Counters.unknownFactoryProducts.set(0);
@@ -260,6 +356,28 @@ class BeanRegistrationCollectorAdapterTest {
                     product.attributes().get(MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)));
             assertEquals(0, Counters.unknownFactories.get());
             assertEquals(0, Counters.unknownFactoryProducts.get());
+        }
+    }
+
+    @Test
+    void keepsUnknownDefaultScopeUnknownInsteadOfAssumingSingleton() {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.setId("education-unknown-scope");
+            UnknownScopeDefinition definition = new UnknownScopeDefinition();
+            definition.setBeanClass(UnknownScopeBean.class);
+            definition.setLazyInit(true);
+            context.registerBeanDefinition("fixtureUnknownScope", definition);
+            context.refresh();
+
+            CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
+                    new CollectionContext(context, "education-unknown-scope", "instance"));
+            Fact bean = registration(result, "fixtureUnknownScope", "BEAN");
+            assertNotNull(bean);
+            assertEquals("UNKNOWN", bean.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE));
+            assertEquals("DEFAULT_SCOPE_UNKNOWN",
+                    bean.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE_SOURCE));
+            assertEquals("UNKNOWN",
+                    bean.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE_MANAGEMENT));
         }
     }
 
@@ -386,6 +504,8 @@ class BeanRegistrationCollectorAdapterTest {
                     BeanRegistrationCollectorAdapter.class, false, false).length);
             assertEquals(1, context.getBeanFactory().getBeanNamesForType(
                     BeanDependencyAnalysisAdapter.class, false, false).length);
+            assertEquals(1, context.getBeanFactory().getBeanNamesForType(
+                    ScopeLifecycleAnalysisAdapter.class, false, false).length);
             CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
                     new CollectionContext(context, "education-non-web", "instance"));
             Fact bootstrap = registration(result, "mapInBootBootstrap", "BEAN");
@@ -398,6 +518,8 @@ class BeanRegistrationCollectorAdapterTest {
                     BeanRegistrationCollectorAdapter.class, false, false).length);
             assertEquals(0, context.getBeanFactory().getBeanNamesForType(
                     BeanDependencyAnalysisAdapter.class, false, false).length);
+            assertEquals(0, context.getBeanFactory().getBeanNamesForType(
+                    ScopeLifecycleAnalysisAdapter.class, false, false).length);
         }
     }
 
@@ -471,6 +593,34 @@ class BeanRegistrationCollectorAdapterTest {
                         .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_ROLE))).toList();
     }
 
+    private void assertScope(CollectionResult result, String name, String role, String scope, String source,
+                             String management) {
+        Fact fact = registration(result, name, role);
+        assertNotNull(fact, name + " 등록 Fact 부재");
+        assertEquals("SPRING", fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE_DOMAIN));
+        assertEquals(scope, fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE));
+        assertEquals(source, fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE_SOURCE));
+        assertEquals(management,
+                fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE_MANAGEMENT));
+    }
+
+    private void assertLifecycle(List<Fact> declarations, Fact owner, String callbackKind, String lifecycleKind,
+                                 String managementCondition) {
+        Fact declaration = declarations.stream().filter(fact -> owner.subjectKey().equals(fact.attributes().get(
+                        MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY)))
+                .filter(fact -> callbackKind.equals(fact.attributes().get(
+                        MapInBootConstants.FrameworkObjectAttribute.CALLBACK_KIND)))
+                .filter(fact -> lifecycleKind.equals(fact.attributes().get(
+                        MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_KIND)))
+                .findFirst().orElse(null);
+        assertNotNull(declaration, owner.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)
+                + " lifecycle declaration " + callbackKind);
+        assertEquals(managementCondition, declaration.attributes().get(
+                MapInBootConstants.FrameworkObjectAttribute.MANAGEMENT_CONDITION));
+        assertEquals("NOT_OBSERVED", declaration.attributes().get(
+                MapInBootConstants.FrameworkObjectAttribute.EXECUTION_STATUS));
+    }
+
     private Fact site(CollectionResult result, String registrationName, String kind, String index) {
         return sites(result, registrationName).stream()
                 .filter(fact -> kind.equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND)))
@@ -527,6 +677,16 @@ class BeanRegistrationCollectorAdapterTest {
     }
 
     private static final class ParentOnlyMarker {
+    }
+
+    private static final class UnknownScopeBean {
+    }
+
+    private static final class UnknownScopeDefinition extends RootBeanDefinition {
+        @Override
+        public boolean isSingleton() {
+            return false;
+        }
     }
 
     private static final class ParentConsumer {

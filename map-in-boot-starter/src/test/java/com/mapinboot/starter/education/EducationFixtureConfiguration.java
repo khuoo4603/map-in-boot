@@ -132,6 +132,12 @@ final class EducationFixtureConfiguration {
             return new FixtureDependency("secondary");
         }
 
+        @Bean("fixtureExplicitSingleton")
+        @Scope("singleton")
+        ExplicitScopeBean explicitSingletonBean() {
+            return new ExplicitScopeBean();
+        }
+
         @Bean("fixtureConstructorConsumer")
         ConstructorConsumer constructorConsumer(FixtureDependency fixturePrimary) {
             return new ConstructorConsumer(fixturePrimary);
@@ -307,6 +313,25 @@ final class EducationFixtureConfiguration {
             return new LifecycleBean();
         }
 
+        @Bean("fixtureLifecycleMetadata")
+        @Lazy
+        LifecycleMetadataBean lifecycleMetadataBean() {
+            return new LifecycleMetadataBean();
+        }
+
+        @Bean("fixtureInferredClose")
+        @Lazy
+        InferredCloseBean inferredCloseBean() {
+            return new InferredCloseBean();
+        }
+
+        @Bean(name = "fixtureSessionLifecycle", destroyMethod = "destroy")
+        @Lazy
+        @Scope(WebApplicationContext.SCOPE_SESSION)
+        SessionLifecycleBean sessionLifecycleBean() {
+            return new SessionLifecycleBean();
+        }
+
         @Bean
         FrameworkFixtureController frameworkFixtureController(FixtureService service,
                                                                FixtureMapper mapper,
@@ -374,6 +399,7 @@ final class EducationFixtureConfiguration {
             ServletRegistrationBean<FixtureServlet> registration =
                     new ServletRegistrationBean<>(new FixtureServlet(), "/fixture/raw/*", "/fixture/raw-alt/*");
             registration.setName("fixtureServletOne");
+            registration.setLoadOnStartup(3);
             return registration;
         }
 
@@ -701,6 +727,9 @@ final class EducationFixtureConfiguration {
         }
     }
 
+    static final class ExplicitScopeBean {
+    }
+
     static class ScopedAttribute {
         private final String attributeName;
         private final String scopeName;
@@ -730,6 +759,60 @@ final class EducationFixtureConfiguration {
 
         void destroy() {
             destroyed.incrementAndGet();
+        }
+    }
+
+    static final class LifecycleMetadataBean implements org.springframework.beans.factory.InitializingBean,
+            org.springframework.beans.factory.DisposableBean {
+        static final AtomicInteger constructions = new AtomicInteger();
+        static final AtomicInteger initialized = new AtomicInteger();
+        static final AtomicInteger destroyed = new AtomicInteger();
+
+        LifecycleMetadataBean() {
+            constructions.incrementAndGet();
+        }
+
+        @jakarta.annotation.PostConstruct
+        void postConstruct() {
+            initialized.incrementAndGet();
+        }
+
+        @jakarta.annotation.PreDestroy
+        void preDestroy() {
+            destroyed.incrementAndGet();
+        }
+
+        @Override
+        public void afterPropertiesSet() {
+            initialized.incrementAndGet();
+        }
+
+        @Override
+        public void destroy() {
+            destroyed.incrementAndGet();
+        }
+    }
+
+    static final class InferredCloseBean implements AutoCloseable {
+        static final AtomicInteger constructions = new AtomicInteger();
+
+        InferredCloseBean() {
+            constructions.incrementAndGet();
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    static final class SessionLifecycleBean {
+        static final AtomicInteger constructions = new AtomicInteger();
+
+        SessionLifecycleBean() {
+            constructions.incrementAndGet();
+        }
+
+        void destroy() {
         }
     }
 

@@ -33,6 +33,8 @@ import org.springframework.aop.framework.Advised;
 import org.springframework.aop.scope.ScopedProxyFactoryBean;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.FactoryBean;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
@@ -300,6 +302,10 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             addProxyFact(serviceId, owner, publicName, role, subjectKey, singleton, beanFactory,
                     scopedProxyDefinition, exposedType, facts, evidence);
         }
+        if (!PRODUCT_ROLE.equals(role) && !scopedProxyDefinition && definition != null) {
+            addLifecycleDeclarations(serviceId, owner, publicName, role, subjectKey, definition,
+                    factoryMethod, inspectType, facts, evidence);
+        }
         if (definition != null && definition.getFactoryMethodName() != null && factoryMethod == null
                 && !isFrameworkRegistration(actualName, definition, beanFactory)) {
             diagnostics.add(diagnostic(ErrorCode.INVALID_STATE,
@@ -337,8 +343,14 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_ROLE, role);
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE, value(declaredType, "UNKNOWN"));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.EXPOSED_TYPE, value(exposedTypeName, "UNKNOWN"));
-        attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE,
-                scope(definition, instantiated ? Boolean.TRUE : null));
+        String scope = PRODUCT_ROLE.equals(role) ? "UNKNOWN" : scope(definition, instantiated ? Boolean.TRUE : null);
+        String scopeSource = PRODUCT_ROLE.equals(role) ? "FACTORY_PRODUCT_UNKNOWN"
+                : scopeSource(definition, instantiated);
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE, scope);
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE_DOMAIN, "SPRING");
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE_SOURCE, scopeSource);
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE_MANAGEMENT,
+                scopeManagement(scope, scopeSource));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.PRIMARY,
                 Boolean.toString(definition != null && definition.isPrimary()));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.AUTOWIRE_CANDIDATE,
@@ -661,6 +673,212 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             return scope;
         }
         return definition.isSingleton() ? "singleton" : "UNKNOWN";
+    }
+
+    private String scopeSource(BeanDefinition definition, boolean instantiated) {
+        if (definition == null) return instantiated ? "MANUAL_SINGLETON" : "UNKNOWN";
+        String declaredScope = definition.getScope();
+        if (declaredScope != null && !declaredScope.isBlank()) return "EXPLICIT_SCOPE";
+        return "UNKNOWN".equals(scope(definition, null)) ? "DEFAULT_SCOPE_UNKNOWN" : "DEFAULT_SCOPE";
+    }
+
+    private String scopeManagement(String scope, String source) {
+        if ("MANUAL_SINGLETON".equals(source)) return "MANUAL_REGISTRATION_PER_CONTEXT";
+        if ("UNKNOWN".equals(source) || "DEFAULT_SCOPE_UNKNOWN".equals(source)
+                || "FACTORY_PRODUCT_UNKNOWN".equals(source)) return "UNKNOWN";
+        return switch (scope) {
+            case "singleton" -> "CONTAINER_MANAGED_PER_CONTEXT";
+            case "prototype" -> "PER_LOOKUP_PROTOTYPE_DESTRUCTION_NOT_AUTOMATIC";
+            case "request", "session", "application" -> "CONTAINER_MANAGED_SCOPE";
+            default -> "CUSTOM_SCOPE_LIFETIME_UNKNOWN";
+        };
+    }
+
+    private void addLifecycleDeclarations(String serviceId, Owner owner, String beanName, String role,
+                                          String beanSubjectKey, BeanDefinition definition, Method factoryMethod,
+                                          Class<?> inspectType, List<Fact> facts, List<Evidence> evidence) {
+        Map<String, LifecycleDraft> declarations = new TreeMap<>();
+        String scope = scope(definition, null);
+        if (factoryMethod != null) {
+            addLifecycleCandidate(declarations, "CREATION", "FACTORY_METHOD", factoryMethod.getName(),
+                    methodDescriptor(factoryMethod), "BEAN_DEFINITION_FACTORY_METHOD");
+        } else if (inspectType != null) {
+            String descriptor = constructorDescriptor(beanSubjectKey, inspectType, facts);
+            addLifecycleCandidate(declarations, "CREATION", "CONSTRUCTOR", "<init>", descriptor,
+                    "BEAN_DEFINITION_CONSTRUCTOR");
+        }
+
+        Class<?> lifecycleType = inspectType == null ? null : ClassUtils.getUserClass(inspectType);
+        if (lifecycleType != null) {
+            for (Method method : lifecycleMethods(lifecycleType)) {
+                if (method.isAnnotationPresent(jakarta.annotation.PostConstruct.class)) {
+                    addLifecycleCandidate(declarations, "INITIALIZATION", "POST_CONSTRUCT", method.getName(),
+                            methodDescriptor(method), "JAKARTA_POST_CONSTRUCT");
+                }
+                if (method.isAnnotationPresent(jakarta.annotation.PreDestroy.class)) {
+                    addLifecycleCandidate(declarations, "DESTRUCTION", "PRE_DESTROY", method.getName(),
+                            methodDescriptor(method), "JAKARTA_PRE_DESTROY");
+                }
+            }
+            if (InitializingBean.class.isAssignableFrom(lifecycleType)) {
+                addLifecycleCandidate(declarations, "INITIALIZATION", "AFTER_PROPERTIES_SET", "afterPropertiesSet",
+                        "()V", "SPRING_INITIALIZING_BEAN");
+            }
+            if (DisposableBean.class.isAssignableFrom(lifecycleType)) {
+                addLifecycleCandidate(declarations, "DESTRUCTION", "DISPOSABLE_BEAN_DESTROY", "destroy",
+                        "()V", "SPRING_DISPOSABLE_BEAN");
+            }
+        }
+
+        if (definition instanceof AbstractBeanDefinition abstractDefinition) {
+            String initMethod = abstractDefinition.getInitMethodName();
+            if (initMethod != null && !initMethod.isBlank()) {
+                Method method = lifecycleMethod(lifecycleType, initMethod);
+                addLifecycleCandidate(declarations, "INITIALIZATION", "INIT_METHOD", initMethod,
+                        method == null ? "UNKNOWN" : methodDescriptor(method), "BEAN_DEFINITION_INIT_METHOD");
+            }
+
+            String destroyMethod = abstractDefinition.getDestroyMethodName();
+            if (AbstractBeanDefinition.INFER_METHOD.equals(destroyMethod)) {
+                Method method = inferredDestroyMethod(lifecycleType);
+                if (method != null) {
+                    addLifecycleCandidate(declarations, "DESTRUCTION", "DESTROY_METHOD", method.getName(),
+                            methodDescriptor(method), "BEAN_DEFINITION_INFERRED_DESTROY_METHOD");
+                }
+            } else if (destroyMethod != null && !destroyMethod.isBlank()) {
+                Method method = lifecycleMethod(lifecycleType, destroyMethod);
+                addLifecycleCandidate(declarations, "DESTRUCTION", "DESTROY_METHOD", destroyMethod,
+                        method == null ? "UNKNOWN" : methodDescriptor(method),
+                        "BEAN_DEFINITION_EXPLICIT_DESTROY_METHOD");
+            }
+        }
+
+        for (LifecycleDraft declaration : declarations.values()) {
+            String subjectKey = idGenerator.structuralKey("spring-lifecycle-declaration", serviceId,
+                    owner.ownerKey(), beanName, role, declaration.kind(), declaration.callbackKind(),
+                    declaration.memberName(), declaration.memberDescriptor());
+            Map<String, String> attributes = new TreeMap<>();
+            attributes.put(MapInBootConstants.FactAttribute.OBJECT_KIND,
+                    MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND, "SPRING_BEAN_LIFECYCLE");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID, owner.contextId());
+            attributes.put(MapInBootConstants.FactAttribute.OWNER_CONFIDENCE, owner.confidence());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY, beanSubjectKey);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME, beanName);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_ROLE, role);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_KIND, declaration.kind());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.CALLBACK_KIND, declaration.callbackKind());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.MEMBER_NAME, declaration.memberName());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.MEMBER_DESCRIPTOR,
+                    declaration.memberDescriptor());
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE_DOMAIN, "SPRING");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.SCOPE, scope);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.DECLARATION_SOURCE,
+                    String.join(",", declaration.sources()));
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.MANAGEMENT_CONDITION,
+                    lifecycleManagement(declaration.kind(), scope));
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.EXECUTION_STATUS, "NOT_OBSERVED");
+
+            List<String> evidenceIds = new ArrayList<>();
+            for (String source : declaration.sources()) {
+                String evidenceId = idGenerator.generate(serviceId, NodeType.FRAMEWORK_OBJECT,
+                        idGenerator.structuralKey("spring-lifecycle-evidence", subjectKey, source));
+                evidenceIds.add(evidenceId);
+                EvidenceSource evidenceSource = source.startsWith("BEAN_DEFINITION_")
+                        ? EvidenceSource.SPRING_METADATA : EvidenceSource.DECLARATION;
+                evidence.add(new Evidence(evidenceId, evidenceSource,
+                        owner.contextId() + ":" + beanName + "#" + declaration.memberName(),
+                        "Spring 생명주기 선언 메타데이터"));
+            }
+            facts.add(new Fact(idGenerator.generate(serviceId, NodeType.FRAMEWORK_OBJECT, subjectKey),
+                    MapInBootConstants.FactType.FRAMEWORK_OBJECT, subjectKey, attributes, evidenceIds));
+        }
+    }
+
+    private String constructorDescriptor(String beanSubjectKey, Class<?> type, List<Fact> facts) {
+        TreeSet<String> injectedConstructors = new TreeSet<>();
+        for (Fact fact : facts) {
+            if (!MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(fact.attributes().get(
+                    MapInBootConstants.FactAttribute.OBJECT_KIND))
+                    || !beanSubjectKey.equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY))
+                    || !"CONSTRUCTOR_PARAMETER".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.SITE_KIND))) continue;
+            injectedConstructors.add(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.MEMBER_DESCRIPTOR));
+        }
+        if (injectedConstructors.size() == 1) return injectedConstructors.first();
+        Constructor<?>[] constructors = type.getDeclaredConstructors();
+        if (constructors.length == 1) return constructorDescriptor(constructors[0]);
+        return "UNKNOWN";
+    }
+
+    private String constructorDescriptor(Constructor<?> constructor) {
+        return MethodType.methodType(void.class, constructor.getParameterTypes()).descriptorString();
+    }
+
+    private List<Method> lifecycleMethods(Class<?> type) {
+        TreeMap<String, Method> methods = new TreeMap<>();
+        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+            for (Method method : current.getDeclaredMethods()) {
+                methods.putIfAbsent(methodSignature(method), method);
+            }
+        }
+        return List.copyOf(methods.values());
+    }
+
+    private Method lifecycleMethod(Class<?> type, String name) {
+        if (type == null) return null;
+        return lifecycleMethods(type).stream().filter(method -> method.getName().equals(name)
+                && method.getParameterCount() == 0).findFirst().orElse(null);
+    }
+
+    private Method inferredDestroyMethod(Class<?> type) {
+        Method close = lifecycleMethod(type, "close");
+        return close == null ? lifecycleMethod(type, "shutdown") : close;
+    }
+
+    private String methodDescriptor(Method method) {
+        return MethodType.methodType(method.getReturnType(), method.getParameterTypes()).descriptorString();
+    }
+
+    private void addLifecycleCandidate(Map<String, LifecycleDraft> declarations, String kind, String callbackKind,
+                                       String memberName, String memberDescriptor, String source) {
+        String key = kind + "|" + callbackKind + "|" + memberName + "|" + memberDescriptor;
+        LifecycleDraft draft = declarations.computeIfAbsent(key,
+                ignored -> new LifecycleDraft(kind, callbackKind, memberName, memberDescriptor));
+        draft.sources().add(source);
+    }
+
+    private static final class LifecycleDraft {
+        private final String kind;
+        private final String callbackKind;
+        private final String memberName;
+        private final String memberDescriptor;
+        private final TreeSet<String> sources = new TreeSet<>();
+
+        private LifecycleDraft(String kind, String callbackKind, String memberName, String memberDescriptor) {
+            this.kind = kind;
+            this.callbackKind = callbackKind;
+            this.memberName = memberName;
+            this.memberDescriptor = memberDescriptor;
+        }
+
+        private String kind() { return kind; }
+        private String callbackKind() { return callbackKind; }
+        private String memberName() { return memberName; }
+        private String memberDescriptor() { return memberDescriptor; }
+        private TreeSet<String> sources() { return sources; }
+    }
+
+    private String lifecycleManagement(String kind, String scope) {
+        if (!"DESTRUCTION".equals(kind)) return "DECLARED_NOT_OBSERVED";
+        return switch (scope) {
+            case "singleton" -> "CONTEXT_DESTRUCTION_CONDITION";
+            case "prototype" -> "NOT_AUTOMATIC_FOR_PROTOTYPE";
+            case "request", "session", "application" -> "SCOPE_END_CONDITION";
+            default -> "CUSTOM_SCOPE_MANAGEMENT_UNKNOWN";
+        };
     }
 
     private List<String> aliases(ConfigurableListableBeanFactory beanFactory, String name) {

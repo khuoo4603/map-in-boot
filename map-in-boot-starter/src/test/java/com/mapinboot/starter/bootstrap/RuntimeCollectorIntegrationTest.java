@@ -591,6 +591,7 @@ class RuntimeCollectorIntegrationTest {
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
             assertEquals(Map.of(MapInBootConstants.AdapterId.STARTER_MVC_BOUNDARY, AnalysisStatus.READY,
+                            MapInBootConstants.AdapterId.STARTER_SCOPE_LIFECYCLE, AnalysisStatus.READY,
                             MapInBootConstants.AdapterId.STARTER_BEAN_DEPENDENCY, AnalysisStatus.READY,
                             MapInBootConstants.AdapterId.STARTER_SERVLET_STRUCTURE, AnalysisStatus.READY),
                     bootstrap.analysisReport().statusByAdapter());

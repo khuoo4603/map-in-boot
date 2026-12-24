@@ -209,6 +209,8 @@ public final class MapInBootConstants {
         public static final String MAPPING_PREFIX = "mapping.";
         public static final String MAPPING_KIND_PREFIX = "mappingKind.";
         public static final String LOAD_ON_STARTUP = "loadOnStartup";
+        public static final String LOAD_ON_STARTUP_SOURCE = "loadOnStartupSource";
+        public static final String LOAD_ON_STARTUP_CONDITION = "loadOnStartupCondition";
         public static final String ASYNC_SUPPORTED = "asyncSupported";
         public static final String DISPATCHER_TYPES = "dispatcherTypes";
         public static final String FILTER_ORDER = "filterOrder";
@@ -249,6 +251,23 @@ public final class MapInBootConstants {
         public static final String DISPATCHER_TYPE = "dispatcherType";
         public static final String POSSIBILITY = "possibility";
         public static final String DYNAMIC_MODEL_ATTRIBUTE_COUNT = "dynamicModelAttributeCount";
+        public static final String SCOPE_DOMAIN = "scopeDomain";
+        public static final String SCOPE_SOURCE = "scopeSource";
+        public static final String SCOPE_MANAGEMENT = "scopeManagement";
+        public static final String LIFECYCLE_KIND = "lifecycleKind";
+        public static final String CALLBACK_KIND = "callbackKind";
+        public static final String DECLARATION_SOURCE = "declarationSource";
+        public static final String MANAGEMENT_CONDITION = "managementCondition";
+        public static final String EXECUTION_STATUS = "executionStatus";
+        public static final String CREATION_CONDITION = "creationCondition";
+        public static final String LIFECYCLE_CALLBACK_COUNT = "lifecycleCallbackCount";
+        public static final String LIFECYCLE_CALLBACK_PREFIX = "lifecycleCallback.";
+        public static final String JSP_METADATA_STATUS = "jspMetadataStatus";
+        public static final String JSP_USE_BEAN_COUNT = "jspUseBeanCount";
+        public static final String JSP_INCLUDE_COUNT = "jspIncludeCount";
+        public static final String JSP_INCLUDE_PREFIX = "jspInclude.";
+        public static final String JSP_FORWARD_COUNT = "jspForwardCount";
+        public static final String JSP_FORWARD_PREFIX = "jspForward.";
     }
 
     public static final class AdapterId {
@@ -263,6 +282,7 @@ public final class MapInBootConstants {
         public static final String STARTER_SERVLET_LISTENER = "starter-servlet-listener";
         public static final String STARTER_SERVLET_STRUCTURE = "starter-servlet-structure";
         public static final String STARTER_MVC_BOUNDARY = "starter-mvc-boundary";
+        public static final String STARTER_SCOPE_LIFECYCLE = "starter-scope-lifecycle";
     }
 
     public static final class GraphAttribute {

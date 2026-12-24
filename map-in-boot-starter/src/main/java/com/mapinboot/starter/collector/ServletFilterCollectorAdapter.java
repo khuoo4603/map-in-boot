@@ -138,6 +138,10 @@ public class ServletFilterCollectorAdapter extends AbstractCollectorAdapter {
                     frameworkAttributes.put(MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER_KIND,
                             "FILTER_MAPPING_REGISTRATION");
                 }
+                addLifecycleCallbacks(frameworkAttributes,
+                        new LifecycleCallback("INIT", "INITIALIZATION", "CONTAINER_INITIALIZATION_CONDITION"),
+                        new LifecycleCallback("DO_FILTER", "REQUEST_HANDLING", "CONTAINER_DISPATCH_CONDITION"),
+                        new LifecycleCallback("DESTROY", "DESTRUCTION", "CONTAINER_SHUTDOWN_CONDITION"));
                 addFrameworkFact(context.serviceId(), frameworkSubjectKey, frameworkAttributes,
                         "filter:" + registrationName, facts, evidence);
 
@@ -226,9 +230,25 @@ public class ServletFilterCollectorAdapter extends AbstractCollectorAdapter {
         }
     }
 
+    private void addLifecycleCallbacks(Map<String, String> attributes, LifecycleCallback... callbacks) {
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_COUNT,
+                Integer.toString(callbacks.length));
+        for (int index = 0; index < callbacks.length; index++) {
+            LifecycleCallback callback = callbacks[index];
+            String prefix = MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX + index + ".";
+            attributes.put(prefix + "kind", callback.kind());
+            attributes.put(prefix + "lifecycleKind", callback.lifecycleKind());
+            attributes.put(prefix + "managementCondition", callback.managementCondition());
+            attributes.put(prefix + "executionStatus", "NOT_OBSERVED");
+        }
+    }
+
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private record LifecycleCallback(String kind, String lifecycleKind, String managementCondition) {
     }
 
     private record TomcatFilterDetails(Map<String, FilterMapDetails> byName, boolean partial) {

@@ -104,6 +104,11 @@ public class ServletListenerCollectorAdapter extends AbstractCollectorAdapter {
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.DECLARED_TYPE, listenerClass);
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME,
                     listenerClass + "#" + occurrence);
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_KIND, "LISTENER_CALLBACK");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.CALLBACK_KIND, "UNKNOWN");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.MANAGEMENT_CONDITION,
+                    "DECLARED_CONTAINER_CALLBACK_CONDITION");
+            attributes.put(MapInBootConstants.FrameworkObjectAttribute.EXECUTION_STATUS, "NOT_OBSERVED");
             addFact(collectionContext.serviceId(), subjectKey, attributes, EvidenceSource.RUNTIME,
                     "tomcat-listener-declaration:" + listenerClass, "Tomcat Listener 선언 메타데이터", facts, evidence);
         }
@@ -132,6 +137,7 @@ public class ServletListenerCollectorAdapter extends AbstractCollectorAdapter {
                     attributes.put(MapInBootConstants.FrameworkObjectAttribute.EVENT_DOMAIN_PREFIX + domainIndex,
                             eventDomains.get(domainIndex));
                 }
+                addLifecycleCallbacks(attributes, eventDomains);
                 addFact(collectionContext.serviceId(), subjectKey, attributes, EvidenceSource.RUNTIME,
                         "tomcat-listener:" + className, "Tomcat 실제 Listener 등록", facts, evidence);
             } catch (RuntimeException exception) {
@@ -193,6 +199,18 @@ public class ServletListenerCollectorAdapter extends AbstractCollectorAdapter {
         if (HttpSessionAttributeListener.class.isAssignableFrom(type)) domains.add("SESSION_ATTRIBUTE");
         if (HttpSessionIdListener.class.isAssignableFrom(type)) domains.add("SESSION_ID");
         return List.copyOf(domains);
+    }
+
+    private void addLifecycleCallbacks(Map<String, String> attributes, List<String> eventDomains) {
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_COUNT,
+                Integer.toString(eventDomains.size()));
+        for (int index = 0; index < eventDomains.size(); index++) {
+            String prefix = MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX + index + ".";
+            attributes.put(prefix + "kind", eventDomains.get(index));
+            attributes.put(prefix + "lifecycleKind", "LISTENER_CALLBACK");
+            attributes.put(prefix + "managementCondition", "CONTAINER_EVENT_DISPATCH_CONDITION");
+            attributes.put(prefix + "executionStatus", "NOT_OBSERVED");
+        }
     }
 
     private void addListeners(List<Object> target, Object[] values) {

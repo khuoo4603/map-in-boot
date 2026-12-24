@@ -10,6 +10,7 @@ import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
 import com.mapinboot.starter.analyzer.BeanDependencyAnalysisAdapter;
 import com.mapinboot.starter.analyzer.MvcBoundaryAnalysisAdapter;
+import com.mapinboot.starter.analyzer.ScopeLifecycleAnalysisAdapter;
 import com.mapinboot.starter.analyzer.ServletStructureAnalysisAdapter;
 import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
@@ -119,6 +120,12 @@ public class MapInBootAutoConfiguration {
         @ConditionalOnMissingBean(ServletStructureAnalysisAdapter.class)
         ServletStructureAnalysisAdapter servletStructureAnalysisAdapter() {
             return new ServletStructureAnalysisAdapter();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ScopeLifecycleAnalysisAdapter.class)
+        ScopeLifecycleAnalysisAdapter scopeLifecycleAnalysisAdapter() {
+            return new ScopeLifecycleAnalysisAdapter();
         }
 
         @Bean

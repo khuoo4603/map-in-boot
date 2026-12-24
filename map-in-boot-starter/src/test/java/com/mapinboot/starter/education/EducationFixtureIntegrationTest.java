@@ -35,6 +35,7 @@ import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.graph.GraphBuilder;
 import com.mapinboot.core.graph.GraphFingerprintGenerator;
 import com.mapinboot.starter.analyzer.MvcBoundaryAnalysisAdapter;
+import com.mapinboot.starter.analyzer.ScopeLifecycleAnalysisAdapter;
 import com.mapinboot.starter.analyzer.ServletStructureAnalysisAdapter;
 import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
@@ -296,8 +297,22 @@ class EducationFixtureIntegrationTest {
             assertEquals(Set.of("/fixture/raw/*", "/fixture/raw-alt/*"), new HashSet<>(mappings(firstServlet)));
             assertEquals("PATH", mappingKind(firstServlet, "/fixture/raw/*"));
             assertEquals("DISPATCHER", dispatcher.attributes().get("servletKind"));
-            assertEquals("UNKNOWN", dispatcher.attributes().get(
+            assertEquals("3", firstServlet.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP));
+            assertEquals("TOMCAT_WRAPPER", firstServlet.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP_SOURCE));
+            assertEquals("CONTAINER_STARTUP", firstServlet.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP_CONDITION));
+            assertEquals("ON_DEMAND", dispatcher.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LOAD_ON_STARTUP_CONDITION));
+            assertEquals("3", firstServlet.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_COUNT));
+            assertEquals("NOT_OBSERVED", firstServlet.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX
+                            + "0.executionStatus"));
+            assertEquals("CONTAINER_DISPATCH_CONDITION", firstServlet.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX
+                            + "1.managementCondition"));
             assertEquals("UNKNOWN", dispatcher.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.ASYNC_SUPPORTED));
             assertEquals(2, report.facts().stream().filter(fact ->
@@ -309,6 +324,13 @@ class EducationFixtureIntegrationTest {
                     MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION, "fixtureUrlFilter");
             Fact servletNameFilter = frameworkFact(frameworkFacts,
                     MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION, "fixtureServletNameFilter");
+            assertEquals("3", urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_COUNT));
+            assertEquals("DO_FILTER", urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX + "1.kind"));
+            assertEquals("NOT_OBSERVED", urlFilter.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX
+                            + "1.executionStatus"));
             assertEquals(List.of("URL_PATTERN"), mappingKinds(urlFilter));
             assertEquals(List.of("/fixture/*"), mappingsList(urlFilter));
             assertEquals(List.of("SERVLET_NAME"), mappingKinds(servletNameFilter));
@@ -346,6 +368,16 @@ class EducationFixtureIntegrationTest {
                     .equals(EducationFixtureConfiguration.FixtureSessionListener.class.getName())
                     && fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.EVENT_DOMAIN_PREFIX + "0")
                             .equals("SESSION")));
+            assertTrue(listenerRegistrations.stream().allMatch(fact -> "NOT_OBSERVED".equals(
+                    fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.LIFECYCLE_CALLBACK_PREFIX
+                            + "0.executionStatus"))));
+            assertTrue(frameworkFacts.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && "SERVLET_LISTENER_DECLARATION".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.SITE_KIND)))
+                    .allMatch(fact -> "NOT_OBSERVED".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.EXECUTION_STATUS))));
             assertFalse(listenerRegistrations.stream().anyMatch(fact -> fact.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.TARGET_TYPE)
                     .equals(EducationFixtureConfiguration.UnregisteredFixtureListener.class.getName())));
@@ -473,7 +505,8 @@ class EducationFixtureIntegrationTest {
                     new ServletListenerCollectorAdapter());
             CollectionReport collected = new CollectionProvider().execute(collectionContext, collectors);
             AnalysisReport analysis = new AnalysisProvider().execute(new AnalysisContext(collected, serviceId),
-                    List.of(new MvcBoundaryAnalysisAdapter()));
+                    List.of(new MvcBoundaryAnalysisAdapter(), new ServletStructureAnalysisAdapter(),
+                            new ScopeLifecycleAnalysisAdapter()));
             var runtimeMvc = new MvcRuntimeArchitectureCollector(context).collect(serviceId, collected);
             List<Fact> endpoints = collected.facts().stream()
                     .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())).toList();
@@ -574,13 +607,18 @@ class EducationFixtureIntegrationTest {
             assertFalse(collected.facts().stream().anyMatch(fact -> fact.attributes().values().stream()
                     .anyMatch(value -> value.contains("never-export-me")
                             || value.contains("do-not-export-model-value-c5")
-                            || value.contains("do-not-export-jsp-body-c5"))));
+                            || value.contains("do-not-export-jsp-body-c5")
+                            || value.contains("do-not-export-jsp-body-c6")
+                            || value.contains("jspCommentFake") || value.contains("htmlCommentFake")
+                            || value.contains("scriptletFake"))));
             assertFalse(collected.evidence().stream().anyMatch(item -> item.location().contains("never-export-me")
                     || item.summary().contains("never-export-me")
                     || item.location().contains("do-not-export-model-value-c5")
                     || item.summary().contains("do-not-export-model-value-c5")
                     || item.location().contains("do-not-export-jsp-body-c5")
-                    || item.summary().contains("do-not-export-jsp-body-c5")));
+                    || item.summary().contains("do-not-export-jsp-body-c5")
+                    || item.location().contains("do-not-export-jsp-body-c6")
+                    || item.summary().contains("do-not-export-jsp-body-c6")));
             assertNotNull(pathVariable);
 
             Fact restResponse = responses.stream().filter(fact -> fact.attributes().get(
@@ -700,6 +738,99 @@ class EducationFixtureIntegrationTest {
                             MapInBootConstants.FrameworkObjectAttribute.VIEW_SUFFIX))
                     && "EXISTS_UNCOMPILED".equals(fact.attributes().get(
                             MapInBootConstants.FrameworkObjectAttribute.RESOURCE_STATUS))));
+            assertEquals(AnalysisStatus.READY, analysis.statusByAdapter().get(
+                    MapInBootConstants.AdapterId.STARTER_SCOPE_LIFECYCLE),
+                    () -> analysis.diagnostics().toString());
+            List<Fact> jspScopeDeclarations = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.SCOPE_DECLARATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))).toList();
+            assertTrue(jspScopeDeclarations.stream().anyMatch(fact ->
+                    "pageBean".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME))
+                            && "page".equals(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE))
+                            && "DEFAULT_SCOPE".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.SCOPE_SOURCE))));
+            Set<String> jspScopes = jspScopeDeclarations.stream()
+                    .map(fact -> fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.SCOPE))
+                    .collect(java.util.stream.Collectors.toSet());
+            assertTrue(jspScopes.containsAll(Set.of("page", "request", "session", "application")));
+            Fact pageBean = jspScopeDeclarations.stream().filter(fact -> "pageBean".equals(fact.attributes().get(
+                            MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME)))
+                    .findFirst().orElseThrow();
+            assertEquals("java.util.Date", pageBean.attributes().get("className"));
+            assertEquals("LOOKUP_OR_CREATE_IF_ABSENT", pageBean.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.CREATION_CONDITION));
+            Fact lookupOnly = jspScopeDeclarations.stream().filter(fact -> "lookupOnly".equals(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME))).findFirst().orElseThrow();
+            assertEquals("LOOKUP_ONLY", lookupOnly.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.CREATION_CONDITION));
+            assertEquals("java.lang.CharSequence", lookupOnly.attributes().get("typeName"));
+            assertFalse(lookupOnly.attributes().containsKey("className"));
+            Fact dynamicClass = jspScopeDeclarations.stream().filter(fact -> "dynamicClassBean".equals(
+                            fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME)))
+                    .findFirst().orElseThrow();
+            assertEquals("UNKNOWN", dynamicClass.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.CREATION_CONDITION));
+            assertFalse(dynamicClass.attributes().containsKey("className"));
+            assertEquals("NOT_OBSERVED", lookupOnly.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.EXECUTION_STATUS));
+            assertFalse(jspScopeDeclarations.stream().anyMatch(fact -> Set.of("jspCommentFake", "htmlCommentFake",
+                            "scriptletFake").contains(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME))));
+            assertFalse(jspScopeDeclarations.stream().anyMatch(fact -> Set.of("fixtureLiteral", "mapLiteral")
+                    .contains(fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_NAME))));
+            assertTrue(jspScopeDeclarations.stream().allMatch(fact -> "JSP".equals(fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.SCOPE_DOMAIN))));
+            Fact sourceJsp = jspPages.stream().filter(fact -> "/WEB-INF/jsp/fixture.jsp".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH))).findFirst().orElseThrow();
+            Fact targetJsp = jspPages.stream().filter(fact -> "/WEB-INF/jsp/fixture-detail.jsp".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.RESOURCE_PATH))).findFirst().orElseThrow();
+            assertTrue(analysis.relations().stream().anyMatch(relation -> sourceJsp.subjectKey().equals(
+                            relation.sourceKey()) && jspScopeDeclarations.stream().anyMatch(declaration ->
+                                    declaration.subjectKey().equals(relation.targetKey()))
+                            && MapInBootConstants.FrameworkRelationKind.OWNS.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertTrue(analysis.relations().stream().anyMatch(relation -> sourceJsp.subjectKey().equals(
+                            relation.sourceKey()) && targetJsp.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.INCLUDES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && relation.attributes().get("referenceKinds").contains("JSP_INCLUDE")));
+            assertTrue(analysis.relations().stream().anyMatch(relation -> sourceJsp.subjectKey().equals(
+                            relation.sourceKey()) && targetJsp.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.INCLUDES.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && relation.attributes().get("referenceKinds").contains("STATIC_INCLUDE")));
+            assertTrue(analysis.relations().stream().anyMatch(relation -> sourceJsp.subjectKey().equals(
+                            relation.sourceKey()) && targetJsp.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.FORWARDS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
+            assertFalse(analysis.relations().stream().anyMatch(relation -> sourceJsp.subjectKey().equals(
+                            relation.sourceKey()) && "UNKNOWN".equals(relation.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.TARGET_PATH))));
+            assertTrue(framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && "SERVLET_LISTENER_DECLARATION".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.SITE_KIND)))
+                    .allMatch(declaration -> analysis.relations().stream().filter(relation ->
+                            declaration.subjectKey().equals(relation.targetKey())
+                                    && MapInBootConstants.FrameworkRelationKind.DECLARES_LIFECYCLE.equals(
+                                            relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND)))
+                            .count() == 1));
+            Fact lifecycleOwner = framework.stream().filter(fact ->
+                    MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                            && "fixtureLifecycle".equals(fact.attributes().get(
+                                    MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)))
+                    .findFirst().orElseThrow();
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    lifecycleOwner.subjectKey().equals(relation.sourceKey())
+                            && MapInBootConstants.FrameworkRelationKind.DECLARES_LIFECYCLE.equals(
+                                    relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && relation.confidence() == com.mapinboot.core.common.status.Confidence.CONFIRMED));
+            assertTrue(sourceJsp.attributes().entrySet().stream().anyMatch(entry ->
+                    entry.getKey().startsWith(MapInBootConstants.FrameworkObjectAttribute.JSP_INCLUDE_PREFIX)
+                            && "DYNAMIC_OR_UNRESOLVED".equals(entry.getValue())));
             Fact conditionalViewEndpoint = endpoints.stream().filter(fact -> "/fixture/conditional-view".equals(
                     fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
             Set<String> conditionalViews = logicalViews.stream().filter(fact -> conditionalViewEndpoint.attributes()
@@ -893,7 +1024,9 @@ class EducationFixtureIntegrationTest {
             var graph = new GraphBuilder().build(serviceId, analysis);
             CollectionReport repeated = new CollectionProvider().execute(collectionContext, collectors);
             AnalysisReport repeatedAnalysis = new AnalysisProvider().execute(
-                    new AnalysisContext(repeated, serviceId), List.of(new MvcBoundaryAnalysisAdapter()));
+                    new AnalysisContext(repeated, serviceId),
+                    List.of(new MvcBoundaryAnalysisAdapter(), new ServletStructureAnalysisAdapter(),
+                            new ScopeLifecycleAnalysisAdapter()));
             var repeatedGraph = new GraphBuilder().build(serviceId, repeatedAnalysis);
             assertEquals(new GraphFingerprintGenerator().generate(graph),
                     new GraphFingerprintGenerator().generate(repeatedGraph));
