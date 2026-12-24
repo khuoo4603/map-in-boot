@@ -391,6 +391,62 @@ class MapInBootBootstrapTest {
     }
 
     @Test
+    void delayedOlderSameFingerprintContextSaveKeepsNewerCurrentAndPersistedSnapshot() throws Exception {
+        Path snapshots = tempDirectory.resolve("same-fingerprint-context-save");
+        Map<String, Object> properties = Map.of(
+                "spring.application.name", "same-fingerprint-context-save",
+                "mapinboot.snapshot.directory", snapshots.toString(),
+                "mapinboot.test.endpoint-path", "/test/same-context");
+        AnnotationConfigApplicationContext olderContext = context(
+                properties, BlockingSaveConfiguration.class, ReadyAdapterConfiguration.class);
+        BlockingSaveSnapshotStore blockingStore = olderContext.getBean(BlockingSaveSnapshotStore.class);
+        MapInBootBootstrap olderBootstrap = olderContext.getBean(MapInBootBootstrap.class);
+
+        try {
+            olderContext.publishEvent(readyEvent(olderContext));
+            assertTrue(blockingStore.saveStarted.await(2, TimeUnit.SECONDS));
+            Snapshot olderSnapshot = olderBootstrap.snapshot();
+            assertNotNull(olderSnapshot);
+
+            try (AnnotationConfigApplicationContext newerContext = context(
+                    properties, ReadyAdapterConfiguration.class)) {
+                MapInBootBootstrap newerBootstrap = newerContext.getBean(MapInBootBootstrap.class);
+                newerContext.publishEvent(readyEvent(newerContext));
+                await(() -> newerBootstrap.snapshot() != null
+                        && newerBootstrap.persistedSnapshot() != null
+                        && !"ANALYZING".equals(newerBootstrap.executionPhase()));
+                Snapshot newerSnapshot = newerBootstrap.snapshot();
+
+                assertEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
+                assertEquals(olderSnapshot.runtimeArchitecture().architectureFingerprint(),
+                        newerSnapshot.runtimeArchitecture().architectureFingerprint());
+                assertTrue(newerSnapshot.capturedAt().isAfter(olderSnapshot.capturedAt()));
+                assertFalse(olderSnapshot.instanceId().equals(newerSnapshot.instanceId()));
+
+                blockingStore.release.countDown();
+                assertTrue(blockingStore.saveCompleted.await(2, TimeUnit.SECONDS));
+                await(() -> olderBootstrap.persistedSnapshot() != null
+                        && !"ANALYZING".equals(olderBootstrap.executionPhase()));
+
+                Snapshot persisted = newerContext.getBean(LocalSnapshotStore.class)
+                        .loadLatest("same-fingerprint-context-save").orElseThrow();
+                assertEquals(newerSnapshot.instanceId(), persisted.instanceId());
+                assertEquals(newerSnapshot.capturedAt(), persisted.capturedAt());
+                assertEquals(newerSnapshot.snapshotId(), persisted.snapshotId());
+                assertEquals(newerSnapshot.snapshotId(), olderBootstrap.persistedSnapshot().snapshotId());
+                MapInBootBootstrap.StatusView statusView = newerBootstrap.statusView();
+                assertEquals(newerSnapshot.snapshotId(), statusView.snapshot().snapshotId());
+                assertEquals(newerSnapshot.instanceId(), statusView.snapshot().instanceId());
+                assertEquals(newerSnapshot.snapshotId(), statusView.persistedSnapshot().snapshotId());
+                assertEquals("COMPLETED", statusView.executionPhase());
+            }
+        } finally {
+            blockingStore.release.countDown();
+            if (olderContext.isActive()) olderContext.close();
+        }
+    }
+
+    @Test
     void nonCooperativeCollectorCannotPublishAfterBoundedContextClose() throws Exception {
         Path snapshots = tempDirectory.resolve("non-cooperative-close");
         AnnotationConfigApplicationContext context = context(Map.of(

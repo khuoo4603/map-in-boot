@@ -123,17 +123,19 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
             List<Fact> candidates = qualifiers.isEmpty() ? typeCandidates : typeCandidates.stream()
                     .filter(candidate -> qualifiers.stream().anyMatch(value -> named(candidate, value)))
                     .toList();
-            List<Fact> observed = observedTargets(site, ownerBean, candidates);
-            List<Fact> observedByType = observedTargets(site, ownerBean, typeCandidates);
-            long siblingSites = sites.stream().filter(other -> ownerBean.subjectKey()
-                            .equals(other.attributes().get("ownerSubjectKey")))
-                    .filter(other -> dependencyType.equals(
-                            other.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_TYPE)))
-                    .filter(other -> qualifierKey(site).equals(qualifierKey(other))).count();
-            long sameTypeSites = sites.stream().filter(other -> ownerBean.subjectKey()
-                            .equals(other.attributes().get("ownerSubjectKey")))
-                    .filter(other -> dependencyType.equals(
-                            other.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_TYPE))).count();
+            List<Fact> observedByType = observedTargets(ownerBean, typeCandidates);
+            List<Fact> observed = qualifiers.isEmpty() ? observedByType : observedByType.stream()
+                    .filter(candidate -> qualifiers.stream().anyMatch(value -> named(candidate, value))).toList();
+            long siblingSites = 0;
+            long sameTypeSites = 0;
+            String currentQualifier = qualifierKey(site);
+            for (Fact other : sites) {
+                if (!ownerBean.subjectKey().equals(other.attributes().get("ownerSubjectKey"))
+                        || !dependencyType.equals(other.attributes().get(
+                                MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_TYPE))) continue;
+                sameTypeSites++;
+                if (currentQualifier.equals(qualifierKey(other))) siblingSites++;
+            }
             if (!observed.isEmpty() && siblingSites == 1
                     && (observed.size() == 1 || aggregateSite(site))) {
                 for (Fact target : observed) {
@@ -226,7 +228,7 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
                 .sorted(Comparator.comparing(Fact::subjectKey)).toList();
     }
 
-    private List<Fact> observedTargets(Fact site, Fact ownerBean, List<Fact> candidates) {
+    private List<Fact> observedTargets(Fact ownerBean, List<Fact> candidates) {
         Set<String> dependencyNames = new TreeSet<>(values(ownerBean.attributes(),
                 MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_COUNT,
                 MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_PREFIX));
@@ -277,19 +279,18 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
         owners.addAll(values(source.attributes(), MapInBootConstants.FrameworkObjectAttribute.PARENT_OWNER_COUNT,
                 MapInBootConstants.FrameworkObjectAttribute.PARENT_OWNER_PREFIX));
         for (String ownerKey : owners) {
-            List<Fact> matches = registrations.stream().filter(candidate -> owner(candidate).equals(ownerKey))
-                    .filter(candidate -> requestedName.equals(actualName(candidate))
-                            || requestedName.equals(name(candidate))
-                            || values(candidate.attributes(), MapInBootConstants.FrameworkObjectAttribute.ALIAS_COUNT,
-                                    MapInBootConstants.FrameworkObjectAttribute.ALIAS_PREFIX).contains(requestedName))
-                    .toList();
-            Fact product = matches.stream().filter(candidate -> PRODUCT_ROLE.equals(role(candidate))).findFirst().orElse(null);
-            if (product != null) {
-                return product;
+            Fact firstMatch = null;
+            for (Fact candidate : registrations) {
+                if (!ownerKey.equals(owner(candidate)) || !(requestedName.equals(actualName(candidate))
+                        || requestedName.equals(name(candidate))
+                        || values(candidate.attributes(), MapInBootConstants.FrameworkObjectAttribute.ALIAS_COUNT,
+                                MapInBootConstants.FrameworkObjectAttribute.ALIAS_PREFIX).contains(requestedName))) {
+                    continue;
+                }
+                if (PRODUCT_ROLE.equals(role(candidate))) return candidate;
+                if (firstMatch == null) firstMatch = candidate;
             }
-            if (!matches.isEmpty()) {
-                return matches.get(0);
-            }
+            if (firstMatch != null) return firstMatch;
         }
         return null;
     }

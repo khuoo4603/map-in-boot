@@ -88,10 +88,38 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             diagnostics.add(diagnostic(ErrorCode.ADAPTER_FAILED, "Dispatcher 하위 Context 목록 일부 조회 실패"));
         }
 
-        Map<ApplicationContext, Owner> owners = owners(inventory, context.applicationContext(), diagnostics);
+        Map<ApplicationContext, ConfigurableListableBeanFactory> beanFactories = new IdentityHashMap<>();
+        Map<ApplicationContext, Set<String>> registrationNames = new IdentityHashMap<>();
+        int inventoryDiagnostics = diagnostics.size();
+        for (ApplicationContext applicationContext : inventory.contexts()) {
+            if (!(applicationContext instanceof ConfigurableApplicationContext configurable)) continue;
+            ConfigurableListableBeanFactory beanFactory;
+            try {
+                beanFactory = configurable.getBeanFactory();
+            } catch (RuntimeException exception) {
+                diagnostics.add(diagnostic(ErrorCode.ADAPTER_FAILED,
+                        "BeanFactory 조회 실패: " + MvcContextInventory.contextScope(inventory, applicationContext)));
+                continue;
+            }
+            beanFactories.put(applicationContext, beanFactory);
+            try {
+                Set<String> names = new TreeSet<>(Arrays.asList(beanFactory.getBeanDefinitionNames()));
+                names.addAll(Arrays.asList(beanFactory.getSingletonNames()));
+                registrationNames.put(applicationContext, names);
+            } catch (RuntimeException exception) {
+                diagnostics.add(diagnostic(ErrorCode.ADAPTER_FAILED,
+                        "Bean 등록명 조회 실패: " + MvcContextInventory.contextScope(inventory, applicationContext)));
+            }
+        }
+        partial |= diagnostics.size() > inventoryDiagnostics;
+
+        Map<ApplicationContext, Owner> owners = owners(
+                inventory, context.applicationContext(), registrationNames, diagnostics);
         partial |= owners.values().stream().anyMatch(owner -> owner.confidence().equals("UNKNOWN"));
         int nameDiagnostics = diagnostics.size();
-        Set<String> knownRegistrationNames = knownRegistrationNames(inventory, diagnostics);
+        Map<ApplicationContext, Map<String, List<String>>> aliasesByContext = new IdentityHashMap<>();
+        Set<String> knownRegistrationNames = knownRegistrationNames(
+                inventory, beanFactories, registrationNames, aliasesByContext, diagnostics);
         partial |= diagnostics.size() > nameDiagnostics;
         for (ApplicationContext applicationContext : inventory.contexts()) {
             Owner owner = owners.get(applicationContext);
@@ -99,29 +127,14 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                 partial = true;
                 continue;
             }
-            if (!(applicationContext instanceof ConfigurableApplicationContext configurable)) {
+            if (!(applicationContext instanceof ConfigurableApplicationContext)) {
                 partial = true;
                 diagnostics.add(diagnostic(ErrorCode.INVALID_STATE, "Configurable BeanFactory 미지원 Context"));
                 continue;
             }
-            ConfigurableListableBeanFactory beanFactory;
-            try {
-                beanFactory = configurable.getBeanFactory();
-            } catch (RuntimeException exception) {
-                partial = true;
-                diagnostics.add(diagnostic(ErrorCode.ADAPTER_FAILED, "BeanFactory 조회 실패: " + owner.contextId()));
-                continue;
-            }
-
-            Set<String> names = new TreeSet<>();
-            try {
-                names.addAll(Arrays.asList(beanFactory.getBeanDefinitionNames()));
-                names.addAll(Arrays.asList(beanFactory.getSingletonNames()));
-            } catch (RuntimeException exception) {
-                partial = true;
-                diagnostics.add(diagnostic(ErrorCode.ADAPTER_FAILED, "Bean 등록명 조회 실패: " + owner.contextId()));
-                continue;
-            }
+            ConfigurableListableBeanFactory beanFactory = beanFactories.get(applicationContext);
+            Set<String> names = registrationNames.get(applicationContext);
+            if (beanFactory == null || names == null) continue;
 
             for (String actualName : names) {
                 if (actualName.startsWith("&")) {
@@ -132,7 +145,11 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                 }
                 int diagnosticStart = diagnostics.size();
                 try {
-                    partial |= collectRegistration(context.serviceId(), owner, beanFactory, actualName,
+                    String publicName = actualName.startsWith(SCOPED_TARGET_PREFIX)
+                            ? actualName.substring(SCOPED_TARGET_PREFIX.length()) : actualName;
+                    List<String> aliases = aliasesByContext.getOrDefault(applicationContext, Map.of())
+                            .getOrDefault(publicName, List.of());
+                    partial |= collectRegistration(context.serviceId(), owner, beanFactory, actualName, aliases,
                             knownRegistrationNames, facts, evidence, diagnostics);
                 } catch (RuntimeException | LinkageError exception) {
                     partial = true;
@@ -157,6 +174,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
     private Map<ApplicationContext, Owner> owners(
             MvcContextInventory.Inventory inventory,
             ApplicationContext root,
+            Map<ApplicationContext, Set<String>> registrationNames,
             List<AdapterDiagnostic> diagnostics) {
         Map<String, List<ApplicationContext>> byScope = new TreeMap<>();
         for (ApplicationContext context : inventory.contexts()) {
@@ -167,11 +185,9 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         Map<ApplicationContext, Owner> result = new IdentityHashMap<>();
         for (Map.Entry<String, List<ApplicationContext>> entry : byScope.entrySet()) {
             List<ApplicationContext> collisions = entry.getValue();
-            Map<ApplicationContext, Set<String>> namesByContext = new IdentityHashMap<>();
             Map<String, Integer> nameCounts = new TreeMap<>();
             for (ApplicationContext context : collisions) {
-                Set<String> names = localNames(context);
-                namesByContext.put(context, names);
+                Set<String> names = registrationNames.getOrDefault(context, Set.of());
                 names.forEach(name -> nameCounts.merge(name, 1, Integer::sum));
             }
             boolean ambiguous = collisions.size() > 1;
@@ -193,20 +209,6 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         return result;
     }
 
-    private Set<String> localNames(ApplicationContext context) {
-        if (!(context instanceof ConfigurableApplicationContext configurable)) {
-            return Set.of();
-        }
-        try {
-            ConfigurableListableBeanFactory factory = configurable.getBeanFactory();
-            Set<String> names = new TreeSet<>(Arrays.asList(factory.getBeanDefinitionNames()));
-            names.addAll(Arrays.asList(factory.getSingletonNames()));
-            return names;
-        } catch (RuntimeException exception) {
-            return Set.of();
-        }
-    }
-
     private List<String> parentKeys(
             ApplicationContext context, MvcContextInventory.Inventory inventory, ApplicationContext root) {
         List<String> keys = new ArrayList<>();
@@ -226,6 +228,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             Owner owner,
             ConfigurableListableBeanFactory beanFactory,
             String actualName,
+            List<String> aliases,
             Set<String> knownRegistrationNames,
             List<Fact> facts,
             List<Evidence> evidence,
@@ -240,14 +243,14 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                 && ScopedProxyFactoryBean.class.getName().equals(definition.getBeanClassName());
         boolean factoryBean = !scopedProxyDefinition && factoryType != null
                 && FactoryBean.class.isAssignableFrom(factoryType);
-        Class<?> exposedType = factoryBean ? productType(factoryType)
+        Class<?> productBeanType = factoryBean ? productType(factoryType) : null;
+        Class<?> exposedType = factoryBean ? productBeanType
                 : scopedProxyDefinition ? safeType(beanFactory, SCOPED_TARGET_PREFIX + actualName,
                         diagnostics, owner.contextId())
                         : safeType(beanFactory, actualName, diagnostics, owner.contextId());
         Class<?> metadataFactoryType = scopedProxyDefinition ? null : factoryType;
         String publicName = actualName.startsWith(SCOPED_TARGET_PREFIX)
                 ? actualName.substring(SCOPED_TARGET_PREFIX.length()) : actualName;
-        List<String> aliases = aliases(beanFactory, publicName);
         String declaredType = scopedProxyDefinition ? className(exposedType)
                 : factoryMethod != null ? factoryMethod.getGenericReturnType().getTypeName()
                 : definition == null ? className(singletonType) : value(definition.getBeanClassName(), className(singletonType));
@@ -261,7 +264,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         String primaryType = factoryBean ? factoryType.getName() : className(exposedType == null ? singletonType : exposedType);
         Map<String, String> attributes = registrationAttributes(owner, actualName, publicName, role, declaredType,
                 primaryType, exposedType, metadataFactoryType,
-                factoryBean ? productType(factoryType) : null,
+                productBeanType,
                 definition, singleton != null, aliases, dependsOn, dependencies, factoryBean,
                 factoryMethod == null ? null : methodSignature(factoryMethod), registrationInfrastructure);
         String subjectKey = registrationKey(serviceId, owner.ownerKey(), publicName, role);
@@ -273,18 +276,12 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             Map<String, String> productAttributes = registrationAttributes(owner, actualName, publicName, PRODUCT_ROLE,
                     factoryMethod == null ? className(factoryType) : factoryMethod.getGenericReturnType().getTypeName(),
                     className(exposedType), exposedType, factoryType,
-                    productType(factoryType), definition, false, aliases,
+                    productBeanType, definition, false, aliases,
                     List.of(), List.of(), true,
                     factoryMethod == null ? null : methodSignature(factoryMethod), registrationInfrastructure);
             addFact(serviceId, productKey, MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION,
                     productAttributes, owner.contextId() + ":" + publicName, "FactoryBean 상품 노출 메타데이터",
                     facts, evidence);
-            int productIndex = facts.size() - 1;
-            Fact productFact = facts.get(productIndex);
-            Map<String, String> productUnknownState = new TreeMap<>(productFact.attributes());
-            productUnknownState.put(MapInBootConstants.FrameworkObjectAttribute.INSTANTIATED, "UNKNOWN");
-            facts.set(productIndex, new Fact(productFact.id(), productFact.type(), productFact.subjectKey(),
-                    productUnknownState, productFact.evidenceIds()));
         }
 
         Class<?> inspectType = scopedProxyDefinition ? exposedType
@@ -302,7 +299,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             collectInjectionSites(serviceId, owner, subjectKey, inspectType, true, facts, evidence);
         }
         String constructorMemberDescriptor = factoryMethod == null && inspectType != null
-                ? constructorDescriptor(subjectKey, inspectType, facts.subList(injectionFactStart, facts.size()))
+                ? constructorDescriptor(inspectType, facts.subList(injectionFactStart, facts.size()))
                 : null;
 
         if (scopedProxyDefinition || (!factoryBean && singleton != null && AopUtils.isAopProxy(singleton))) {
@@ -368,7 +365,8 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.SYNTHETIC,
                 Boolean.toString(definition instanceof AbstractBeanDefinition abstractDefinition
                         && abstractDefinition.isSynthetic()));
-        attributes.put(MapInBootConstants.FrameworkObjectAttribute.INSTANTIATED, Boolean.toString(instantiated));
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.INSTANTIATED,
+                PRODUCT_ROLE.equals(role) ? "UNKNOWN" : Boolean.toString(instantiated));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.FACTORY_BEAN, Boolean.toString(factoryBean));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND, infrastructureKind);
         if (method != null) {
@@ -716,8 +714,11 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         }
 
         Class<?> lifecycleType = inspectType == null ? null : ClassUtils.getUserClass(inspectType);
+        List<Method> lifecycleMethods = lifecycleType == null ? List.of() : lifecycleMethods(lifecycleType);
+        Map<String, Method> noArgLifecycleMethods = new TreeMap<>();
         if (lifecycleType != null) {
-            for (Method method : lifecycleMethods(lifecycleType)) {
+            for (Method method : lifecycleMethods) {
+                if (method.getParameterCount() == 0) noArgLifecycleMethods.putIfAbsent(method.getName(), method);
                 if (method.isAnnotationPresent(jakarta.annotation.PostConstruct.class)) {
                     addLifecycleCandidate(declarations, "INITIALIZATION", "POST_CONSTRUCT", method.getName(),
                             methodDescriptor(method), "JAKARTA_POST_CONSTRUCT");
@@ -740,20 +741,20 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         if (definition instanceof AbstractBeanDefinition abstractDefinition) {
             String initMethod = abstractDefinition.getInitMethodName();
             if (initMethod != null && !initMethod.isBlank()) {
-                Method method = lifecycleMethod(lifecycleType, initMethod);
+                Method method = noArgLifecycleMethods.get(initMethod);
                 addLifecycleCandidate(declarations, "INITIALIZATION", "INIT_METHOD", initMethod,
                         method == null ? "UNKNOWN" : methodDescriptor(method), "BEAN_DEFINITION_INIT_METHOD");
             }
 
             String destroyMethod = abstractDefinition.getDestroyMethodName();
             if (AbstractBeanDefinition.INFER_METHOD.equals(destroyMethod)) {
-                Method method = inferredDestroyMethod(lifecycleType);
+                Method method = noArgLifecycleMethods.getOrDefault("close", noArgLifecycleMethods.get("shutdown"));
                 if (method != null) {
                     addLifecycleCandidate(declarations, "DESTRUCTION", "DESTROY_METHOD", method.getName(),
                             methodDescriptor(method), "BEAN_DEFINITION_INFERRED_DESTROY_METHOD");
                 }
             } else if (destroyMethod != null && !destroyMethod.isBlank()) {
-                Method method = lifecycleMethod(lifecycleType, destroyMethod);
+                Method method = noArgLifecycleMethods.get(destroyMethod);
                 addLifecycleCandidate(declarations, "DESTRUCTION", "DESTROY_METHOD", destroyMethod,
                         method == null ? "UNKNOWN" : methodDescriptor(method),
                         "BEAN_DEFINITION_EXPLICIT_DESTROY_METHOD");
@@ -802,14 +803,10 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         }
     }
 
-    private String constructorDescriptor(String beanSubjectKey, Class<?> type, List<Fact> facts) {
+    private String constructorDescriptor(Class<?> type, List<Fact> facts) {
         TreeSet<String> injectedConstructors = new TreeSet<>();
         for (Fact fact : facts) {
-            if (!MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(fact.attributes().get(
-                    MapInBootConstants.FactAttribute.OBJECT_KIND))
-                    || !beanSubjectKey.equals(fact.attributes().get(
-                            MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY))
-                    || !"CONSTRUCTOR_PARAMETER".equals(fact.attributes().get(
+            if (!"CONSTRUCTOR_PARAMETER".equals(fact.attributes().get(
                             MapInBootConstants.FrameworkObjectAttribute.SITE_KIND))) continue;
             injectedConstructors.add(fact.attributes().get(
                     MapInBootConstants.FrameworkObjectAttribute.MEMBER_DESCRIPTOR));
@@ -832,17 +829,6 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             }
         }
         return List.copyOf(methods.values());
-    }
-
-    private Method lifecycleMethod(Class<?> type, String name) {
-        if (type == null) return null;
-        return lifecycleMethods(type).stream().filter(method -> method.getName().equals(name)
-                && method.getParameterCount() == 0).findFirst().orElse(null);
-    }
-
-    private Method inferredDestroyMethod(Class<?> type) {
-        Method close = lifecycleMethod(type, "close");
-        return close == null ? lifecycleMethod(type, "shutdown") : close;
     }
 
     private String methodDescriptor(Method method) {
@@ -888,14 +874,6 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         };
     }
 
-    private List<String> aliases(ConfigurableListableBeanFactory beanFactory, String name) {
-        try {
-            return Arrays.stream(beanFactory.getAliases(name)).filter(alias -> !alias.equals(name)).sorted().toList();
-        } catch (RuntimeException exception) {
-            return List.of();
-        }
-    }
-
     private List<String> safeDependencies(
             ConfigurableListableBeanFactory beanFactory,
             String beanName,
@@ -913,24 +891,29 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
 
     private Set<String> knownRegistrationNames(
             MvcContextInventory.Inventory inventory,
+            Map<ApplicationContext, ConfigurableListableBeanFactory> beanFactories,
+            Map<ApplicationContext, Set<String>> registrationNames,
+            Map<ApplicationContext, Map<String, List<String>>> aliasesByContext,
             List<AdapterDiagnostic> diagnostics) {
         TreeSet<String> names = new TreeSet<>();
         for (ApplicationContext context : inventory.contexts()) {
-            if (!(context instanceof ConfigurableApplicationContext configurable)) {
-                continue;
-            }
+            Set<String> localNames = registrationNames.get(context);
+            ConfigurableListableBeanFactory beanFactory = beanFactories.get(context);
+            if (beanFactory == null || localNames == null) continue;
+            names.addAll(localNames);
+            Map<String, List<String>> localAliases = new TreeMap<>();
             try {
-                ConfigurableListableBeanFactory beanFactory = configurable.getBeanFactory();
-                Set<String> local = new TreeSet<>(Arrays.asList(beanFactory.getBeanDefinitionNames()));
-                local.addAll(Arrays.asList(beanFactory.getSingletonNames()));
-                for (String name : local) {
-                    names.add(name);
-                    names.addAll(Arrays.asList(beanFactory.getAliases(name)));
+                for (String name : localNames) {
+                    List<String> aliases = Arrays.stream(beanFactory.getAliases(name))
+                            .filter(alias -> !alias.equals(name)).sorted().toList();
+                    localAliases.put(name, aliases);
+                    names.addAll(aliases);
                 }
             } catch (RuntimeException exception) {
                 diagnostics.add(diagnostic(ErrorCode.INVALID_STATE,
                         "Bean 등록명 집합 일부 확인 실패: " + RuntimeData.contextScope(context)));
             }
+            aliasesByContext.put(context, localAliases);
         }
         return names;
     }

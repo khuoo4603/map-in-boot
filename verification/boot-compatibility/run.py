@@ -641,6 +641,7 @@ class Run:
         if profile is not None:
             env.extend(["--env", f"SPRING_PROFILES_ACTIVE={profile}"])
         snapshot_target = "/run-snapshots" if not zero_config else "/run-zero-config/mapinboot-data/snapshots"
+        war_path = war.as_posix().replace(docker_root, "/workspace", 1)
         args = ["run", "-d", "--name", name, "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
@@ -648,8 +649,9 @@ class Run:
                 "--mount", f"type=bind,source={docker_root},target=/workspace,readonly",
                 "--mount", f"type=bind,source={snapshot_dir.as_posix()},target={snapshot_target}",
                 *(["--workdir", "/run-zero-config"] if zero_config else []),
-                *env, "--entrypoint", "java", IMAGES["maven"],
-                "-jar", war.as_posix().replace(docker_root, "/workspace", 1)]
+                *env, "--entrypoint", "sh", IMAGES["maven"], "-c",
+                'cp "$1" /tmp/boot-compatibility.war && exec java -jar /tmp/boot-compatibility.war',
+                "boot-compatibility", war_path]
         self.docker(f"start-{label}", args)
         self.verify_loopback_port(name, label, port)
         container_id, pid = self.container_identity(name)
@@ -678,13 +680,18 @@ class Run:
                            "--env", "MAPINBOOT_SNAPSHOT_DIRECTORY=/run-snapshots"]
                 mounts = ["--mount", f"type=bind,source={snapshot_dir.as_posix()},target=/run-snapshots"]
         if mount_app_base:
-            mounts = ["--mount", f"type=bind,source={app_base.as_posix()},target=/usr/local/tomcat/webapps",
+            mounts = ["--mount", f"type=bind,source={app_base.as_posix()},target=/tmp/bootcompat-webapps,readonly",
                       *mounts]
         args = ["run", "-d", "--name", name, "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
                 "-p", f"127.0.0.1:{port}:8080",
-                *mounts, *runtime, IMAGES["tomcat"]]
+                *mounts, *runtime]
+        if mount_app_base:
+            args.extend(["--entrypoint", "sh", IMAGES["tomcat"], "-c",
+                         "cp -a /tmp/bootcompat-webapps/. /usr/local/tomcat/webapps/ && exec catalina.sh run"])
+        else:
+            args.append(IMAGES["tomcat"])
         self.docker(f"start-{label}", args)
         self.verify_loopback_port(name, label, port)
         container_id, pid = self.container_identity(name)
@@ -1700,7 +1707,8 @@ class Run:
         for variant, (starter, security, host) in VARIANTS.items():
             control_variant = "host-security" if host else "control"
             permitted_additions = sdk_additions if security else {
-                "io.github.khuoo4603:map-in-boot-core", "io.github.khuoo4603:map-in-boot-starter"
+                "io.github.khuoo4603:map-in-boot-core", "io.github.khuoo4603:map-in-boot-starter",
+                "org.ow2.asm:asm",
             } if starter else set()
             for tool, graphs in (("maven", maven_graphs), ("gradle", gradle_graphs)):
                 result = compare_dependency_graphs(

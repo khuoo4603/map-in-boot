@@ -157,13 +157,15 @@ class DependencyComparisonTests(unittest.TestCase):
         ]
         candidate = [*reversed(control),
                      {"group": "io.github.khuoo4603", "artifact": "map-in-boot-core",
-                      "version": "0.1.2-SNAPSHOT", "scope": "runtime"}]
+                      "version": "0.1.2-SNAPSHOT", "scope": "runtime"},
+                     {"group": "org.ow2.asm", "artifact": "asm", "version": "9.7", "scope": "runtime"}]
         result = run_module.compare_dependency_graphs(
             control, candidate,
             required_modules={"org.springframework:spring-context", "org.springframework.boot:spring-boot"},
-            allowed_additions={"io.github.khuoo4603:map-in-boot-core"},
+            allowed_additions={"io.github.khuoo4603:map-in-boot-core", "org.ow2.asm:asm"},
         )
-        self.assertEqual(["io.github.khuoo4603:map-in-boot-core"], result["allowedAdditions"])
+        self.assertEqual(["io.github.khuoo4603:map-in-boot-core", "org.ow2.asm:asm"],
+                         result["allowedAdditions"])
 
     def test_version_change_missing_required_security_addition_and_malformed_records_fail(self) -> None:
         control = [{"group": "org.springframework", "artifact": "spring-context",

@@ -48,16 +48,23 @@ import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletRegistration;
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.aop.support.AopUtils;
@@ -1392,8 +1399,107 @@ class EducationFixtureIntegrationTest {
         }
     }
 
+    @Test
+    // 활성 SDK 분석 중 애플리케이션 동작 경계 비침범 검증
+    void enabledBootstrapDoesNotInvokeApplicationIoOrActivateRuntimeBeans() throws Exception {
+        Counters.reset();
+        IoBoundaryCounters.reset();
+        AtomicInteger outboundHttpSelections = new AtomicInteger();
+        ProxySelector previousSelector = ProxySelector.getDefault();
+        ProxySelector.setDefault(new ProxySelector() {
+            @Override
+            public List<java.net.Proxy> select(URI uri) {
+                if ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) {
+                    outboundHttpSelections.incrementAndGet();
+                }
+                return List.of(java.net.Proxy.NO_PROXY);
+            }
+
+            @Override
+            public void connectFailed(URI uri, java.net.SocketAddress address, IOException exception) {
+            }
+        });
+
+        try {
+            try (ConfigurableApplicationContext baseline = start(false, IoBoundaryConfiguration.class)) {
+                assertEquals(0, IoBoundaryCounters.jdbcConnections.get());
+                assertEquals(0, IoBoundaryCounters.jdbcStatements.get());
+                assertEquals(0, IoBoundaryCounters.jdbcExecutions.get());
+                assertEquals(0, IoBoundaryCounters.repositoryCalls.get());
+                assertEquals(0, outboundHttpSelections.get());
+                assertEquals(0, Counters.handlers.get());
+                assertEquals(0, Counters.requestInitialized.get());
+                assertEquals(0, Counters.lazyBeans.get());
+                assertEquals(0, Counters.prototypes.get());
+                assertEquals(0, Counters.factoryBeans.get());
+                assertEquals(0, Counters.factoryProducts.get());
+                assertEquals(0, Counters.scopedTargets.get());
+            }
+            Counters.reset();
+            IoBoundaryCounters.reset();
+            outboundHttpSelections.set(0);
+            try (ConfigurableApplicationContext context = start(true, IoBoundaryConfiguration.class)) {
+                MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
+                awaitAnalysis(bootstrap);
+                assertNull(bootstrap.failureCode());
+                assertNotNull(bootstrap.analysisReport());
+
+                assertEquals(0, IoBoundaryCounters.jdbcConnections.get());
+                assertEquals(0, IoBoundaryCounters.jdbcStatements.get());
+                assertEquals(0, IoBoundaryCounters.jdbcExecutions.get());
+                assertEquals(0, IoBoundaryCounters.repositoryCalls.get());
+                assertEquals(0, outboundHttpSelections.get());
+                assertEquals(0, Counters.handlers.get());
+                assertEquals(0, Counters.requestInitialized.get());
+                assertEquals(0, Counters.lazyBeans.get());
+                assertEquals(0, Counters.prototypes.get());
+                assertEquals(0, Counters.factoryBeans.get());
+                assertEquals(0, Counters.factoryProducts.get());
+                assertEquals(0, Counters.scopedTargets.get());
+
+                DataSource dataSource = context.getBean("c9ProbeDataSource", DataSource.class);
+                try (Connection connection = dataSource.getConnection();
+                     PreparedStatement statement = connection.prepareStatement("select 1")) {
+                    statement.execute();
+                }
+                context.getBean("c9ProbeRepository", IoBoundaryRepository.class).read();
+                context.getBean("fixtureLazyBean");
+                context.getBean("&fixtureLazyFactory");
+                context.getBean("fixtureLazyFactory");
+                context.getBean("fixturePrototype");
+
+                int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
+                Map<String, String> continueHeader = Map.of("X-Fixture-Continue", "yes");
+                assertEquals(200, request(port, "/fixture-app/fixture/conditional/target", "GET", continueHeader).status());
+                assertEquals(200, request(port, "/fixture-app/fixture/scope/request", "GET", continueHeader).status());
+
+                assertEquals(1, IoBoundaryCounters.jdbcConnections.get());
+                assertEquals(1, IoBoundaryCounters.jdbcStatements.get());
+                assertEquals(1, IoBoundaryCounters.jdbcExecutions.get());
+                assertEquals(1, IoBoundaryCounters.repositoryCalls.get());
+                assertTrue(outboundHttpSelections.get() > 0);
+                assertTrue(Counters.handlers.get() > 0);
+                assertTrue(Counters.requestInitialized.get() > 0);
+                assertEquals(1, Counters.lazyBeans.get());
+                assertEquals(1, Counters.factoryBeans.get());
+                assertEquals(1, Counters.factoryProducts.get());
+                assertEquals(1, Counters.prototypes.get());
+                assertTrue(Counters.scopedTargets.get() > 0);
+            }
+        } finally {
+            ProxySelector.setDefault(previousSelector);
+        }
+    }
+
     private ConfigurableApplicationContext start() {
-        SpringApplication application = new SpringApplication(EducationFixtureConfiguration.Application.class);
+        return start(false);
+    }
+
+    private ConfigurableApplicationContext start(boolean sdkEnabled, Class<?>... additionalSources) {
+        Class<?>[] primarySources = new Class<?>[additionalSources.length + 1];
+        primarySources[0] = EducationFixtureConfiguration.Application.class;
+        System.arraycopy(additionalSources, 0, primarySources, 1, additionalSources.length);
+        SpringApplication application = new SpringApplication(primarySources);
         application.setWebApplicationType(WebApplicationType.SERVLET);
         application.setDefaultProperties(Map.of(
                 "spring.application.name", "education-framework-fixture",
@@ -1402,10 +1508,18 @@ class EducationFixtureIntegrationTest {
                 "server.port", "0",
                 "server.servlet.context-path", "/fixture-app",
                 "server.error.path", "/fixture/error",
-                "mapinboot.enabled", "false",
+                "mapinboot.enabled", Boolean.toString(sdkEnabled),
                 "mapinboot.snapshot.directory", temporaryDirectory.resolve("snapshots").toString(),
                 "logging.level.root", "OFF"));
         return application.run();
+    }
+
+    // 실제 Bootstrap 완료 또는 실패 결과 대기
+    private void awaitAnalysis(MapInBootBootstrap bootstrap) throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (bootstrap.analysisReport() == null && bootstrap.failureCode() == null && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
     }
 
     private jakarta.servlet.ServletContext servletContext(ConfigurableApplicationContext context) {
@@ -1443,6 +1557,86 @@ class EducationFixtureIntegrationTest {
     }
 
     private record ManualBean() {
+    }
+
+    private static final class IoBoundaryCounters {
+        private static final AtomicInteger jdbcConnections = new AtomicInteger();
+        private static final AtomicInteger jdbcStatements = new AtomicInteger();
+        private static final AtomicInteger jdbcExecutions = new AtomicInteger();
+        private static final AtomicInteger repositoryCalls = new AtomicInteger();
+
+        private static void reset() {
+            jdbcConnections.set(0);
+            jdbcStatements.set(0);
+            jdbcExecutions.set(0);
+            repositoryCalls.set(0);
+        }
+    }
+
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    static class IoBoundaryConfiguration {
+        @org.springframework.context.annotation.Bean
+        DataSource c9ProbeDataSource() {
+            return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+                    new Class<?>[]{DataSource.class}, (proxy, method, arguments) -> {
+                        if (method.getName().equals("getConnection")) {
+                            IoBoundaryCounters.jdbcConnections.incrementAndGet();
+                            return connectionProxy();
+                        }
+                        if (method.getName().equals("isWrapperFor")) return false;
+                        if (method.getName().equals("unwrap")) throw new SQLException("No wrapped type");
+                        return primitiveDefault(method.getReturnType());
+                    });
+        }
+
+        @org.springframework.context.annotation.Bean
+        IoBoundaryRepository c9ProbeRepository() {
+            return () -> IoBoundaryCounters.repositoryCalls.incrementAndGet();
+        }
+
+        private static Connection connectionProxy() {
+            return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                    new Class<?>[]{Connection.class}, (proxy, method, arguments) -> {
+                        if (method.getName().equals("prepareStatement")) {
+                            IoBoundaryCounters.jdbcStatements.incrementAndGet();
+                            return statementProxy(PreparedStatement.class);
+                        }
+                        if (method.getName().equals("createStatement")) {
+                            IoBoundaryCounters.jdbcStatements.incrementAndGet();
+                            return statementProxy(Statement.class);
+                        }
+                        if (method.getName().equals("isClosed")) return false;
+                        return primitiveDefault(method.getReturnType());
+                    });
+        }
+
+        private static Object statementProxy(Class<?> statementType) {
+            return Proxy.newProxyInstance(statementType.getClassLoader(), new Class<?>[]{statementType},
+                    (proxy, method, arguments) -> {
+                        if (method.getName().startsWith("execute")) {
+                            IoBoundaryCounters.jdbcExecutions.incrementAndGet();
+                        }
+                        return primitiveDefault(method.getReturnType());
+                    });
+        }
+
+        private static Object primitiveDefault(Class<?> type) {
+            if (!type.isPrimitive()) return null;
+            if (type == boolean.class) return false;
+            if (type == int.class) return 0;
+            if (type == long.class) return 0L;
+            if (type == float.class) return 0F;
+            if (type == double.class) return 0D;
+            if (type == short.class) return (short) 0;
+            if (type == byte.class) return (byte) 0;
+            if (type == char.class) return '\0';
+            return null;
+        }
+    }
+
+    @FunctionalInterface
+    interface IoBoundaryRepository {
+        void read();
     }
 
     static final class ManualHandler {

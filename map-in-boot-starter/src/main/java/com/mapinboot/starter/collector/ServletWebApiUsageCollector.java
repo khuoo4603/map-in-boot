@@ -121,16 +121,21 @@ final class ServletWebApiUsageCollector {
     private ApplicationContext ownerContext(MvcContextInventory.Inventory inventory,
                                             ApplicationContext root, String ownerContextId) {
         if (ownerContextId == null || ownerContextId.isBlank()) return null;
-        List<ApplicationContext> exact = inventory.contexts().stream()
-                .filter(context -> MvcContextInventory.contextScope(inventory, context).equals(ownerContextId))
-                .toList();
-        if (exact.size() == 1) return exact.get(0);
-        if (exact.size() > 1) return null;
+        ApplicationContext exact = null;
+        for (ApplicationContext context : inventory.contexts()) {
+            if (!MvcContextInventory.contextScope(inventory, context).equals(ownerContextId)) continue;
+            if (exact != null) return null;
+            exact = context;
+        }
+        if (exact != null) return exact;
         if (RuntimeData.contextScope(root).equals(ownerContextId)) return root;
-        List<ApplicationContext> matching = inventory.contexts().stream()
-                .filter(context -> RuntimeData.contextScope(context).equals(ownerContextId))
-                .toList();
-        return matching.size() == 1 ? matching.get(0) : null;
+        ApplicationContext matching = null;
+        for (ApplicationContext context : inventory.contexts()) {
+            if (!RuntimeData.contextScope(context).equals(ownerContextId)) continue;
+            if (matching != null) return null;
+            matching = context;
+        }
+        return matching;
     }
 
     private boolean sdkType(String typeName) {

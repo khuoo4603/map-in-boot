@@ -139,6 +139,60 @@ class LocalSnapshotStoreIntegrationTest {
     }
 
     @Test
+    void delayedOlderSameFingerprintSaveCannotReplaceNewerSnapshot() throws Exception {
+        CountDownLatch olderEncodeStarted = new CountDownLatch(1);
+        CountDownLatch releaseOlderEncode = new CountDownLatch(1);
+        SnapshotJsonCodec pausingCodec = new SnapshotJsonCodec() {
+            @Override
+            public String encode(Snapshot value) {
+                if ("older-context".equals(value.instanceId())) {
+                    olderEncodeStarted.countDown();
+                    try {
+                        if (!releaseOlderEncode.await(3, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("오래된 Snapshot 인코딩 대기 시간 초과");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("오래된 Snapshot 인코딩 대기 중 중단", exception);
+                    }
+                }
+                return super.encode(value);
+            }
+        };
+        LocalSnapshotStore olderStore = store(pausingCodec, 7);
+        LocalSnapshotStore newerStore = store(new SnapshotJsonCodec(), 7);
+        Snapshot older = withInstanceId(
+                snapshot(Instant.parse("2026-11-01T00:00:00Z"), AnalysisStatus.READY, "/same"), "older-context");
+        Snapshot newer = withEvidenceSummary(withApplicationVersion(withInstanceId(
+                snapshot(Instant.parse("2026-11-02T00:00:00Z"), AnalysisStatus.READY, "/same"), "newer-context"),
+                "newer-version"), "newer-evidence");
+        var executor = Executors.newSingleThreadExecutor();
+
+        try {
+            var olderSave = executor.submit(() -> olderStore.save(older, true));
+            assertTrue(olderEncodeStarted.await(2, TimeUnit.SECONDS));
+
+            Snapshot newerResult = newerStore.save(newer, true).orElseThrow();
+            releaseOlderEncode.countDown();
+            Snapshot olderResult = olderSave.get(3, TimeUnit.SECONDS).orElseThrow();
+            Snapshot persisted = newerStore.loadLatest("service").orElseThrow();
+
+            assertEquals(newer.capturedAt(), newerResult.capturedAt());
+            assertEquals(newer.instanceId(), newerResult.instanceId());
+            assertEquals(newer.snapshotId(), olderResult.snapshotId());
+            assertEquals(newer.capturedAt(), persisted.capturedAt());
+            assertEquals(newer.instanceId(), persisted.instanceId());
+            assertEquals("newer-version", persisted.applicationVersion());
+            assertEquals("newer-evidence", persisted.evidence().get(0).summary());
+            assertEquals(1, managedFiles().size());
+        } finally {
+            releaseOlderEncode.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void cleanupFailureDoesNotReturnSnapshotRemovedDuringCleanup() throws Exception {
         Path directory = tempDirectory.resolve("cleanup-removal");
         SnapshotJsonCodec codec = new SnapshotJsonCodec() {
@@ -537,6 +591,13 @@ class LocalSnapshotStoreIntegrationTest {
     private Snapshot withApplicationVersion(Snapshot snapshot, String applicationVersion) {
         return new Snapshot(snapshot.snapshotId(), snapshot.capturedAt(), snapshot.schemaVersion(), snapshot.sdkVersion(),
                 snapshot.serviceId(), snapshot.instanceId(), applicationVersion, snapshot.graphFingerprint(),
+                snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
+                snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
+    }
+
+    private Snapshot withInstanceId(Snapshot snapshot, String instanceId) {
+        return new Snapshot(snapshot.snapshotId(), snapshot.capturedAt(), snapshot.schemaVersion(), snapshot.sdkVersion(),
+                snapshot.serviceId(), instanceId, snapshot.applicationVersion(), snapshot.graphFingerprint(),
                 snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
                 snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
     }

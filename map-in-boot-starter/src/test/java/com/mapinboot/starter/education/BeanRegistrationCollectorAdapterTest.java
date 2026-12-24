@@ -32,6 +32,7 @@ import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.support.RootBeanDefinition;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -42,6 +43,24 @@ import org.springframework.core.env.MapPropertySource;
 class BeanRegistrationCollectorAdapterTest {
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void reusesBeanRegistrationNamesAndAliasesWithinOneCollection() {
+        CountingBeanFactory beanFactory = new CountingBeanFactory();
+        try (GenericApplicationContext context = new GenericApplicationContext(beanFactory)) {
+            context.registerBean("inventoryProbe", Marker.class, () -> new Marker("probe"));
+            context.refresh();
+            beanFactory.resetReads();
+
+            CollectionResult result = new BeanRegistrationCollectorAdapter().collect(
+                    new CollectionContext(context, "inventory-probe", "test-instance"));
+
+            assertNotNull(registration(result, "inventoryProbe", "BEAN"));
+            assertEquals(1, beanFactory.definitionNameReads);
+            assertEquals(1, beanFactory.singletonNameReads);
+            assertEquals(1, beanFactory.aliasReads.getOrDefault("inventoryProbe", 0));
+        }
+    }
 
     @Test
     void capturesBeanDeclarationsAndOnlyEvidenceBackedDependencyRelations() {
@@ -719,6 +738,36 @@ class BeanRegistrationCollectorAdapterTest {
     }
 
     private record Marker(String name) {
+    }
+
+    private static final class CountingBeanFactory extends DefaultListableBeanFactory {
+        private int definitionNameReads;
+        private int singletonNameReads;
+        private final Map<String, Integer> aliasReads = new java.util.HashMap<>();
+
+        @Override
+        public String[] getBeanDefinitionNames() {
+            definitionNameReads++;
+            return super.getBeanDefinitionNames();
+        }
+
+        @Override
+        public String[] getSingletonNames() {
+            singletonNameReads++;
+            return super.getSingletonNames();
+        }
+
+        @Override
+        public String[] getAliases(String name) {
+            aliasReads.merge(name, 1, Integer::sum);
+            return super.getAliases(name);
+        }
+
+        private void resetReads() {
+            definitionNameReads = 0;
+            singletonNameReads = 0;
+            aliasReads.clear();
+        }
     }
 
     private static final class ParentOnlyMarker {
