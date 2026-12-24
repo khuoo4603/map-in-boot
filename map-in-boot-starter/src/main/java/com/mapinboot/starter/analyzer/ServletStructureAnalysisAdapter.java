@@ -148,7 +148,7 @@ public class ServletStructureAnalysisAdapter extends AbstractAnalysisAdapter {
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.CALL_CONFIDENCE, "CODE_SUPPORTED_POSSIBILITY");
             for (Fact owner : owners) {
                 relations.add(relation(context.serviceId(), owner, webCall, relationKind,
-                        Confidence.CONFIRMED, attributes, List.of(owner, webCall)));
+                        Confidence.LIKELY, attributes, List.of(owner, webCall)));
             }
         }
 

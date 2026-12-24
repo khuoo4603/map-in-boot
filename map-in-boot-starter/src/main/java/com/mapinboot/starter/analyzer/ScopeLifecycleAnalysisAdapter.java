@@ -52,7 +52,8 @@ public class ScopeLifecycleAnalysisAdapter extends AbstractAnalysisAdapter {
         List<Relation> relations = new ArrayList<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         boolean partial = false;
-        if (!beanRegistrations.isEmpty() || declarations.stream().anyMatch(this::springLifecycle)) {
+        if (beanRegistrations.stream().anyMatch(this::applicationRegistration)
+                || declarations.stream().anyMatch(this::springLifecycle)) {
             partial |= incomplete(context, MapInBootConstants.AdapterId.STARTER_BEAN_REGISTRATION, diagnostics);
         }
         if (!jspPages.isEmpty() || declarations.stream().anyMatch(this::jspScope)) {
@@ -70,6 +71,7 @@ public class ScopeLifecycleAnalysisAdapter extends AbstractAnalysisAdapter {
                     diagnostics.add(diagnostic("Spring 생명주기 선언 소유 Bean Fact 부재"));
                     continue;
                 }
+                if (!applicationRegistration(owner)) continue;
                 relations.add(relation(context.serviceId(), owner, declaration,
                         MapInBootConstants.FrameworkRelationKind.DECLARES_LIFECYCLE,
                         confidence(owner, declaration), Map.of("declarationState", "DECLARED_ONLY"),
@@ -171,6 +173,11 @@ public class ScopeLifecycleAnalysisAdapter extends AbstractAnalysisAdapter {
                 fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND))
                 && "SPRING_BEAN_LIFECYCLE".equals(fact.attributes().get(
                         MapInBootConstants.FrameworkObjectAttribute.SITE_KIND));
+    }
+
+    private boolean applicationRegistration(Fact fact) {
+        String kind = fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND);
+        return kind == null || "APPLICATION".equals(kind);
     }
 
     private boolean jspScope(Fact fact) {

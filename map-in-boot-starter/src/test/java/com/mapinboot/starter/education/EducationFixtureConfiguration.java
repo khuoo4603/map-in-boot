@@ -148,6 +148,11 @@ final class EducationFixtureConfiguration {
             return new FieldConsumer();
         }
 
+        @Bean("fixtureOptionalFieldConsumer")
+        OptionalFieldConsumer optionalFieldConsumer() {
+            return new OptionalFieldConsumer();
+        }
+
         @Bean("fixtureSetterConsumer")
         SetterConsumer setterConsumer() {
             return new SetterConsumer();
@@ -204,6 +209,12 @@ final class EducationFixtureConfiguration {
         @Bean("fixtureDisconnected")
         DisconnectedBean disconnectedBean() {
             return new DisconnectedBean();
+        }
+
+        @Bean(name = "fixtureApplicationEnvironment", autowireCandidate = false)
+        org.springframework.core.env.Environment applicationEnvironment(
+                org.springframework.core.env.Environment environment) {
+            return environment;
         }
 
         @Bean("fixtureLazyBean")
@@ -561,6 +572,13 @@ final class EducationFixtureConfiguration {
         FixtureDependency dependency() {
             return fixturePrimary;
         }
+    }
+
+    static final class OptionalFieldConsumer {
+        @org.springframework.beans.factory.annotation.Autowired(required = false)
+        private FixtureDependency optionalPresent;
+        @org.springframework.beans.factory.annotation.Autowired(required = false)
+        private MissingDependency optionalMissing;
     }
 
     static final class SetterConsumer {
@@ -1128,6 +1146,13 @@ final class EducationFixtureConfiguration {
         void forward(jakarta.servlet.http.HttpServletRequest request,
                      jakarta.servlet.http.HttpServletResponse response) throws Exception {
             request.setAttribute("fixture.marker", "forwarded");
+            request.getRequestDispatcher("/fixture/dispatch/target").forward(request, response);
+        }
+
+        @RequestMapping("/dispatch/any-forward")
+        void anyMethodForward(jakarta.servlet.http.HttpServletRequest request,
+                              jakarta.servlet.http.HttpServletResponse response) throws Exception {
+            request.setAttribute("fixture.marker", "any-forward");
             request.getRequestDispatcher("/fixture/dispatch/target").forward(request, response);
         }
 

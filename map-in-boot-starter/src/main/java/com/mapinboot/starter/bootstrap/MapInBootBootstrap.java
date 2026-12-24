@@ -255,7 +255,8 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 return;
             }
             boolean structureComplete = hasRequiredStructure(collected);
-            boolean complete = isComplete(collected, analyzed) && assembly.findingDiagnostics().isEmpty();
+            boolean complete = isComplete(collected, analyzed) && assembly.findingDiagnostics().isEmpty()
+                    && !assembled.nodes().isEmpty();
             stageStartedAt = System.nanoTime();
             try {
                 snapshotJsonCodec.encode(assembled);

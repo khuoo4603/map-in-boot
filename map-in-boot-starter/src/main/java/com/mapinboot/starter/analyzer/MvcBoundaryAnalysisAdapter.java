@@ -360,7 +360,8 @@ public class MvcBoundaryAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private boolean methodCompatible(String sourceMethod, String targetMethod) {
-        return "ANY".equals(targetMethod) || sourceMethod.equals(targetMethod);
+        return "ANY".equals(sourceMethod) || "ANY".equals(targetMethod)
+                || sourceMethod != null && sourceMethod.equals(targetMethod);
     }
 
     private boolean hasConditions(Fact endpoint) {

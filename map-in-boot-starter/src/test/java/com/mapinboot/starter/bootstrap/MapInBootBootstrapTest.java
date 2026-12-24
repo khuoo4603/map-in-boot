@@ -332,7 +332,8 @@ class MapInBootBootstrapTest {
         Path snapshots = tempDirectory.resolve("context-save-generation");
         Map<String, Object> properties = Map.of(
                 "spring.application.name", "context-save-generation",
-                "mapinboot.snapshot.directory", snapshots.toString());
+                "mapinboot.snapshot.directory", snapshots.toString(),
+                "mapinboot.test.endpoint-path", "/test/older-context");
         AnnotationConfigApplicationContext olderContext = context(
                 properties, BlockingSaveConfiguration.class, ReadyAdapterConfiguration.class);
         BlockingSaveSnapshotStore blockingStore = olderContext.getBean(BlockingSaveSnapshotStore.class);
@@ -350,7 +351,11 @@ class MapInBootBootstrapTest {
                 assertFalse(olderExecutor.isTerminated());
 
                 try (AnnotationConfigApplicationContext newerContext = context(
-                        properties, ReadyAdapterConfiguration.class)) {
+                        Map.of(
+                                "spring.application.name", "context-save-generation",
+                                "mapinboot.snapshot.directory", snapshots.toString(),
+                                "mapinboot.test.endpoint-path", "/test/newer-context"),
+                        ReadyAdapterConfiguration.class)) {
                     MapInBootBootstrap newerBootstrap = newerContext.getBean(MapInBootBootstrap.class);
                     newerContext.publishEvent(readyEvent(newerContext));
                     await(() -> newerBootstrap.snapshot() != null
@@ -489,12 +494,15 @@ class MapInBootBootstrapTest {
             context.publishEvent(event);
             context.publishEvent(event);
 
-            await(() -> bootstrap.persistedSnapshot() != null || bootstrap.failure() != null);
+            await(() -> (bootstrap.snapshot() != null
+                    && "PARTIAL".equals(bootstrap.executionPhase())) || bootstrap.failure() != null);
 
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
             assertNotNull(bootstrap.snapshot());
+            assertTrue(bootstrap.snapshot().nodes().isEmpty(), "내부 SDK Bean만 있는 Context는 교육 Graph가 비어야 합니다.");
+            assertNull(bootstrap.persistedSnapshot(), "빈 Graph Snapshot은 저장 대상이 아닙니다.");
             assertTrue(bootstrap.collectionReport().facts().stream()
                     .anyMatch(fact -> "FRAMEWORK_OBJECT".equals(fact.type())));
             assertEquals(AnalysisStatus.READY, bootstrap.collectionReport().statusByAdapter()
@@ -502,7 +510,7 @@ class MapInBootBootstrapTest {
             assertEquals(AnalysisStatus.READY, bootstrap.analysisReport().statusByAdapter()
                     .get("starter-bean-dependency"));
             assertTrue(bootstrap.snapshot().findings().isEmpty());
-            assertEquals("COMPLETED", bootstrap.executionPhase());
+            assertEquals("PARTIAL", bootstrap.executionPhase());
             assertTrue(logs.events().stream()
                     .noneMatch(entry -> entry.getFormattedMessage().contains(ErrorCode.INVALID_CONFIG.getCode())));
         }
@@ -1803,9 +1811,11 @@ class MapInBootBootstrapTest {
             calls.incrementAndGet();
             serviceId.set(context.serviceId());
             Evidence evidence = new Evidence("evidence", EvidenceSource.RUNTIME, "endpoint", "테스트 근거");
+            String path = context.applicationContext().getEnvironment()
+                    .getProperty("mapinboot.test.endpoint-path", "/test");
             Fact fact = new Fact(
                     "fact", "ENDPOINT_MAPPING", "endpoint",
-                    Map.of("httpMethod", "GET", "path", "/test", "handler", "TestHandler#handle"),
+                    Map.of("httpMethod", "GET", "path", path, "handler", "TestHandler#handle"),
                     List.of("evidence"));
             AdapterDiagnostic diagnostic = new AdapterDiagnostic("collector", ErrorCode.INVALID_STATE, "부분 확인");
             return new CollectionResult(id(), List.of(fact), List.of(evidence), AnalysisStatus.READY, List.of(diagnostic));

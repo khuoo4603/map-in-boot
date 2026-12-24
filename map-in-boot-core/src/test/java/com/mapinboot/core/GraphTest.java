@@ -386,7 +386,7 @@ class GraphTest {
                 .filter(node -> node.id().equals(beanNode.id())).findFirst().orElseThrow().evidenceIds());
         assertEquals(List.of("bean-evidence-a", "bean-evidence-b"), duplicateGraph.edges().get(0).evidenceIds());
 
-        Relation candidate = new Relation("candidate-link", bean.subjectKey(), injection.subjectKey(),
+        Relation candidate = new Relation("candidate-link", injection.subjectKey(), bean.subjectKey(),
                 EdgeType.FRAMEWORK_RELATION,
                 Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET),
                 Confidence.LIKELY, List.of("bean-evidence-a"));
@@ -394,6 +394,14 @@ class GraphTest {
                 List.of(bean, injection), List.of(evidenceA, evidenceB), List.of(relation, candidate)));
         assertEquals(2, parallel.edges().size());
         assertNotEquals(parallel.edges().get(0).id(), parallel.edges().get(1).id());
+        Relation reversedCandidate = new Relation("reversed-candidate-link", bean.subjectKey(), injection.subjectKey(),
+                EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET),
+                Confidence.LIKELY, List.of("bean-evidence-a"));
+        MapInBootException reversedCandidateException = assertThrows(MapInBootException.class,
+                () -> new GraphBuilder().build("service", report(
+                        List.of(bean, injection), List.of(evidenceA, evidenceB), List.of(reversedCandidate))));
+        assertEquals(ErrorCode.INVALID_GRAPH, reversedCandidateException.getErrorCode());
 
         Relation conflictingConfidence = new Relation("injection-link-conflict", bean.subjectKey(), injection.subjectKey(),
                 EdgeType.FRAMEWORK_RELATION,
@@ -414,6 +422,19 @@ class GraphTest {
         assertEquals(ErrorCode.INVALID_GRAPH, missingKind.getErrorCode());
         assertEquals(ErrorCode.INVALID_GRAPH, missingRelationKind.getErrorCode());
 
+        MapInBootException missingRelationSource = assertThrows(MapInBootException.class, () -> new GraphBuilder().build(
+                "service", report(List.of(bean, injection), List.of(), List.of(new Relation("null-source-link",
+                        null, injection.subjectKey(), EdgeType.FRAMEWORK_RELATION,
+                        Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE),
+                        Confidence.UNKNOWN, List.of())))));
+        MapInBootException missingRelationTarget = assertThrows(MapInBootException.class, () -> new GraphBuilder().build(
+                "service", report(List.of(bean, injection), List.of(), List.of(new Relation("null-target-link",
+                        bean.subjectKey(), null, EdgeType.FRAMEWORK_RELATION,
+                        Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE),
+                        Confidence.UNKNOWN, List.of())))));
+        assertEquals(ErrorCode.INVALID_GRAPH, missingRelationSource.getErrorCode());
+        assertEquals(ErrorCode.INVALID_GRAPH, missingRelationTarget.getErrorCode());
+
         Fact unknownOwner = new Fact("unknown-owner", "FRAMEWORK_OBJECT", "unknown-context|service",
                 Map.of("objectKind", "BEAN_REGISTRATION", "beanName", "service", "ownerConfidence", "UNKNOWN"),
                 List.of());
@@ -427,6 +448,30 @@ class GraphTest {
                 () -> new GraphBuilder().build("service", report(
                         List.of(unknownOwner, knownSite), List.of(), List.of(unsafeConfirmed))));
         assertEquals(ErrorCode.INVALID_GRAPH, unknownOwnerException.getErrorCode());
+    }
+
+    @Test
+    void unrelatedFrameworkBeansAreNotExpandedButReferencedInfrastructureRemains() {
+        Fact applicationBean = new Fact("app-bean", "FRAMEWORK_OBJECT", "app|bean|service",
+                Map.of("objectKind", "BEAN_REGISTRATION", "infrastructureKind", "APPLICATION"), List.of());
+        Fact relevantInfrastructure = new Fact("relevant-infra", "FRAMEWORK_OBJECT", "infra|bean|mapper",
+                Map.of("objectKind", "BEAN_REGISTRATION", "infrastructureKind", "FRAMEWORK"), List.of());
+        Fact unrelatedInfrastructure = new Fact("unrelated-infra", "FRAMEWORK_OBJECT", "infra|bean|unrelated",
+                Map.of("objectKind", "BEAN_REGISTRATION", "infrastructureKind", "SDK"), List.of());
+        Relation dependency = new Relation("app-dependency", applicationBean.subjectKey(),
+                relevantInfrastructure.subjectKey(), EdgeType.FRAMEWORK_RELATION,
+                Map.of("relationKind", MapInBootConstants.FrameworkRelationKind.MANAGES),
+                Confidence.CONFIRMED, List.of());
+
+        SecurityGraph graph = new GraphBuilder().build("service", report(
+                List.of(applicationBean, relevantInfrastructure, unrelatedInfrastructure), List.of(), List.of(dependency)));
+
+        assertEquals(2, graph.nodes().size());
+        assertTrue(graph.nodes().stream().anyMatch(node -> "APPLICATION".equals(
+                node.attributes().get("infrastructureKind"))));
+        assertTrue(graph.nodes().stream().anyMatch(node -> "FRAMEWORK".equals(
+                node.attributes().get("infrastructureKind"))));
+        assertEquals(1, graph.edges().size());
     }
 
     @Test

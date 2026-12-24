@@ -94,8 +94,17 @@ public class GraphBuilder {
         Map<String, Evidence> evidenceById = evidenceById(report.evidence());
         Map<String, GraphNode> nodesById = new LinkedHashMap<>();
         Map<String, Set<String>> nodeIdsByStructuralKey = new HashMap<>();
+        Set<String> relatedSubjects = new TreeSet<>();
+        for (Relation relation : report.relations()) {
+            if (relation != null) {
+                if (relation.sourceKey() != null) relatedSubjects.add(relation.sourceKey());
+                if (relation.targetKey() != null) relatedSubjects.add(relation.targetKey());
+            }
+        }
         for (Fact fact : report.collectionReport().facts()) {
-            addFact(serviceId, fact, evidenceById, nodesById, nodeIdsByStructuralKey);
+            if (includeFrameworkFact(fact, relatedSubjects)) {
+                addFact(serviceId, fact, evidenceById, nodesById, nodeIdsByStructuralKey);
+            }
         }
 
         Map<String, GraphEdge> edgesById = new LinkedHashMap<>();
@@ -119,6 +128,30 @@ public class GraphBuilder {
             }
         }
         return new SecurityGraph(sorted(nodesById.values(), GraphNode::id), sorted(edgesById.values(), GraphEdge::id));
+    }
+
+    private boolean includeFrameworkFact(Fact fact, Set<String> relatedSubjects) {
+        if (fact == null || !MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())) return true;
+        String kind = fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND);
+        if (MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(kind)) {
+            String infrastructure = fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND);
+            boolean internalInfrastructure = "FRAMEWORK".equals(infrastructure)
+                    || "SDK".equals(infrastructure) || "PLATFORM".equals(infrastructure);
+            return !internalInfrastructure || relatedSubjects.contains(fact.subjectKey());
+        }
+        if (MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(kind)) {
+            return relatedSubjects.contains(fact.subjectKey());
+        }
+        if (MapInBootConstants.FrameworkObjectKind.PROXY_EXPOSURE.equals(kind)) {
+            return relatedSubjects.contains(fact.subjectKey());
+        }
+        if (MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION.equals(kind)
+                && "SPRING_BEAN_LIFECYCLE".equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND))) {
+            return relatedSubjects.contains(fact.subjectKey());
+        }
+        return true;
     }
 
     // Fact.type별 NodeType 변환 및 필수 구조 정보 검증
@@ -189,6 +222,15 @@ public class GraphBuilder {
         String targetId = resolvedNodeId(relation.targetKey(), nodeIdsByStructuralKey);
         if (!nodesById.containsKey(sourceId) || !nodesById.containsKey(targetId)) {
             invalidGraph("Relation Node 참조 누락");
+        }
+        if (relation.type() == EdgeType.FRAMEWORK_RELATION
+                && MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET.equals(
+                        relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                && (!MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(
+                                nodesById.get(sourceId).attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                        || !MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                                nodesById.get(targetId).attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))) {
+            invalidGraph("Candidate Target 관계 방향 오류");
         }
         if (relation.type() == EdgeType.FRAMEWORK_RELATION && relation.confidence() == Confidence.CONFIRMED
                 && ("UNKNOWN".equals(nodesById.get(sourceId).attributes()

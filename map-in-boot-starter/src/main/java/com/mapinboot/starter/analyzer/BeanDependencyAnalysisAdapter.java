@@ -72,6 +72,7 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
         partial = collectorStatus == AnalysisStatus.PARTIAL;
 
         for (Fact registration : registrations) {
+            if (!applicationRegistration(registration)) continue;
             String role = registration.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_ROLE);
             if (FACTORY_ROLE.equals(role)) {
                 Fact product = find(registrations, owner(registration),
@@ -100,6 +101,7 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
                 diagnostics.add(diagnostic("주입 지점 소유 Bean Fact 부재"));
                 continue;
             }
+            if (!applicationRegistration(ownerBean)) continue;
             relations.add(relation(context.serviceId(), ownerBean, site,
                     MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE, Confidence.CONFIRMED,
                     List.of(ownerBean, site)));
@@ -115,12 +117,18 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
             }
 
             List<Fact> candidates = candidates(site, ownerBean, registrations);
+            List<Fact> typeCandidates = candidates(site, ownerBean, registrations, false);
             List<Fact> observed = observedTargets(site, ownerBean, candidates);
+            List<Fact> observedByType = observedTargets(site, ownerBean, typeCandidates);
             long siblingSites = sites.stream().filter(other -> ownerBean.subjectKey()
                             .equals(other.attributes().get("ownerSubjectKey")))
                     .filter(other -> dependencyType.equals(
                             other.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_TYPE)))
                     .filter(other -> qualifierKey(site).equals(qualifierKey(other))).count();
+            long sameTypeSites = sites.stream().filter(other -> ownerBean.subjectKey()
+                            .equals(other.attributes().get("ownerSubjectKey")))
+                    .filter(other -> dependencyType.equals(
+                            other.attributes().get(MapInBootConstants.FrameworkObjectAttribute.DEPENDENCY_TYPE))).count();
             if (!observed.isEmpty() && siblingSites == 1
                     && (observed.size() == 1 || aggregateSite(site))) {
                 for (Fact target : observed) {
@@ -139,13 +147,17 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
                 partial = true;
                 diagnostics.add(diagnostic("실제 Bean dependency를 단일 주입 지점에 배정할 근거 부족"));
             }
-            if (hasQualifier(site) && !observed.isEmpty() && candidates.isEmpty()) {
+            if (hasQualifier(site) && observed.isEmpty() && !observedByType.isEmpty() && sameTypeSites == 1) {
                 partial = true;
                 diagnostics.add(diagnostic("Qualifier와 실제 Bean dependency 후보 불일치"));
             }
         }
 
         for (Fact proxy : proxies) {
+            String ownerSubjectKey = proxy.attributes().get(MapInBootConstants.FactAttribute.SITE_KEY);
+            if (ownerSubjectKey == null) ownerSubjectKey = proxy.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.OWNER_SUBJECT_KEY);
+            if (ownerSubjectKey == null || !applicationRegistration(factBySubject.get(ownerSubjectKey))) continue;
             String targetName = proxy.attributes().get(MapInBootConstants.FrameworkObjectAttribute.PROXY_TARGET_BEAN_NAME);
             if (targetName == null) {
                 continue;
@@ -191,6 +203,11 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
     }
 
     private List<Fact> candidates(Fact site, Fact ownerBean, List<Fact> registrations) {
+        return candidates(site, ownerBean, registrations, true);
+    }
+
+    private List<Fact> candidates(Fact site, Fact ownerBean, List<Fact> registrations,
+                                  boolean applyQualifiers) {
         String ownerKey = owner(ownerBean);
         List<String> validOwners = new ArrayList<>();
         validOwners.add(ownerKey);
@@ -208,7 +225,8 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
                 .filter(candidate -> Boolean.parseBoolean(candidate.attributes()
                         .get(MapInBootConstants.FrameworkObjectAttribute.AUTOWIRE_CANDIDATE)))
                 .filter(candidate -> assignable(candidate, dependencyType))
-                .filter(candidate -> qualifiers.isEmpty() || qualifiers.stream().anyMatch(value -> named(candidate, value)))
+                .filter(candidate -> !applyQualifiers || qualifiers.isEmpty()
+                        || qualifiers.stream().anyMatch(value -> named(candidate, value)))
                 .sorted(Comparator.comparing(Fact::subjectKey)).toList();
     }
 
@@ -231,6 +249,12 @@ public class BeanDependencyAnalysisAdapter extends AbstractAnalysisAdapter {
         }
         return values(candidate.attributes(), MapInBootConstants.FrameworkObjectAttribute.TYPE_COUNT,
                 MapInBootConstants.FrameworkObjectAttribute.TYPE_PREFIX).contains(dependencyType);
+    }
+
+    private boolean applicationRegistration(Fact fact) {
+        String kind = fact == null ? null : fact.attributes().get(
+                MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND);
+        return kind == null || "APPLICATION".equals(kind);
     }
 
     private boolean named(Fact candidate, String value) {

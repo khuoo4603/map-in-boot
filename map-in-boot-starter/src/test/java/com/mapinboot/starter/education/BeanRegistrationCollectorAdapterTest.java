@@ -94,7 +94,16 @@ class BeanRegistrationCollectorAdapterTest {
                             fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
                     .anyMatch(fact -> "FRAMEWORK".equals(fact.attributes()
                             .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND))));
+            Fact bootAutoConfiguration = registration(first,
+                    "org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration", "BEAN");
+            assertNotNull(bootAutoConfiguration);
+            assertEquals("FRAMEWORK", bootAutoConfiguration.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND));
             assertNotNull(registration(first, "fixtureManualSingleton", "BEAN"));
+            Fact applicationInfrastructure = registration(first, "fixtureApplicationEnvironment", "BEAN");
+            assertNotNull(applicationInfrastructure);
+            assertEquals("APPLICATION", applicationInfrastructure.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND));
 
             Fact constructorSite = site(first, "fixtureConstructorInjected", "CONSTRUCTOR_PARAMETER", "0");
             Fact implicitConstructorSite = site(first, "fixtureImplicitConstructor", "CONSTRUCTOR_PARAMETER", "0");
@@ -106,8 +115,13 @@ class BeanRegistrationCollectorAdapterTest {
             assertNotNull(fieldSite);
             assertNotNull(setterSite);
             assertNotNull(qualifiedSite);
-            assertEquals(1, sites(first, "fixtureFieldConsumer").size(),
+            List<Fact> fieldSites = sites(first, "fixtureFieldConsumer");
+            assertEquals(1, fieldSites.size(),
                     "unannotated field must not become an injection declaration");
+            List<Fact> optionalFields = sites(first, "fixtureOptionalFieldConsumer");
+            assertEquals(2, optionalFields.size());
+            assertTrue(optionalFields.stream().allMatch(fact -> "false".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.REQUIRED))));
             assertEquals(List.of("fixtureSecondary"), values(qualifiedSite,
                     MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_COUNT,
                     MapInBootConstants.FrameworkObjectAttribute.QUALIFIER_PREFIX));
@@ -173,6 +187,15 @@ class BeanRegistrationCollectorAdapterTest {
             assertRelation(analysis, implicitConstructorSite, registration(first, "fixtureService", "BEAN"),
                     MapInBootConstants.FrameworkRelationKind.INJECTS);
             assertRelation(analysis, fieldSite, constructorTarget, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            Fact optionalPresentSite = optionalFields.stream().filter(fact -> "optionalPresent".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.MEMBER_NAME))).findFirst().orElseThrow();
+            Fact optionalMissingSite = optionalFields.stream().filter(fact -> "optionalMissing".equals(fact.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.MEMBER_NAME))).findFirst().orElseThrow();
+            assertRelation(analysis, optionalPresentSite, constructorTarget, MapInBootConstants.FrameworkRelationKind.INJECTS);
+            assertFalse(analysis.relations().stream().anyMatch(relation -> optionalMissingSite.subjectKey()
+                    .equals(relation.sourceKey()) && List.of(MapInBootConstants.FrameworkRelationKind.INJECTS,
+                            MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET).contains(
+                                    relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))));
             assertRelation(analysis, setterSite, constructorTarget, MapInBootConstants.FrameworkRelationKind.INJECTS);
             assertRelation(analysis, qualifiedSite, secondary, MapInBootConstants.FrameworkRelationKind.INJECTS);
             assertFalse(hasRelation(analysis, qualifiedSite, primary, MapInBootConstants.FrameworkRelationKind.INJECTS));
@@ -243,6 +266,28 @@ class BeanRegistrationCollectorAdapterTest {
             assertEquals(analysis.relations().size(), graph.edges().size());
             assertTrue(graph.nodes().stream().anyMatch(node -> node.id()
                     .equals(registration(first, "fixtureDisconnected", "BEAN").id())));
+            Set<String> relationSubjects = analysis.relations().stream()
+                    .flatMap(relation -> java.util.stream.Stream.of(relation.sourceKey(), relation.targetKey()))
+                    .collect(java.util.stream.Collectors.toSet());
+            Fact unrelatedInfrastructure = first.facts().stream()
+                    .filter(fact -> MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(fact.attributes()
+                            .get(MapInBootConstants.FactAttribute.OBJECT_KIND)))
+                    .filter(fact -> List.of("FRAMEWORK", "SDK", "PLATFORM").contains(fact.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND)))
+                    .filter(fact -> !relationSubjects.contains(fact.subjectKey())).findFirst().orElseThrow();
+            assertTrue(first.facts().contains(unrelatedInfrastructure),
+                    "raw registration metadata remains available to analysis consumers");
+            assertFalse(graph.nodes().stream().anyMatch(node -> unrelatedInfrastructure.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME).equals(node.attributes()
+                            .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME))
+                    && unrelatedInfrastructure.attributes().get(MapInBootConstants.FrameworkObjectAttribute.OWNER_KEY)
+                            .equals(node.attributes().get(MapInBootConstants.FrameworkObjectAttribute.OWNER_KEY))));
+            assertTrue(graph.nodes().stream().anyMatch(node -> registration(first, "fixtureDisconnected", "BEAN")
+                    .attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)
+                    .equals(node.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME))));
+            assertTrue(graph.nodes().stream().anyMatch(node -> applicationInfrastructure.attributes()
+                    .get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME)
+                    .equals(node.attributes().get(MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME))));
         }
     }
 

@@ -257,12 +257,13 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                 diagnostics, owner.contextId());
         String role = actualName.startsWith(SCOPED_TARGET_PREFIX) ? SCOPED_TARGET_ROLE
                 : factoryBean ? FACTORY_ROLE : BEAN_ROLE;
+        String registrationInfrastructure = infrastructureKind(definition, exposedType, factoryType, factoryMethod);
         String primaryType = factoryBean ? factoryType.getName() : className(exposedType == null ? singletonType : exposedType);
         Map<String, String> attributes = registrationAttributes(owner, actualName, publicName, role, declaredType,
                 primaryType, exposedType, metadataFactoryType,
                 factoryBean ? productType(factoryType) : null,
                 definition, singleton != null, aliases, dependsOn, dependencies, factoryBean,
-                factoryMethod == null ? null : methodSignature(factoryMethod));
+                factoryMethod == null ? null : methodSignature(factoryMethod), registrationInfrastructure);
         String subjectKey = registrationKey(serviceId, owner.ownerKey(), publicName, role);
         addFact(serviceId, subjectKey, MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION,
                 attributes, owner.contextId() + ":" + publicName, "Spring Bean 등록 메타데이터", facts, evidence);
@@ -274,7 +275,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                     className(exposedType), exposedType, factoryType,
                     productType(factoryType), definition, false, aliases,
                     List.of(), List.of(), true,
-                    factoryMethod == null ? null : methodSignature(factoryMethod));
+                    factoryMethod == null ? null : methodSignature(factoryMethod), registrationInfrastructure);
             addFact(serviceId, productKey, MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION,
                     productAttributes, owner.contextId() + ":" + publicName, "FactoryBean 상품 노출 메타데이터",
                     facts, evidence);
@@ -291,10 +292,12 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         if (factoryBean) {
             inspectType = factoryType;
         }
-        if (factoryMethod != null) {
+        boolean applicationRegistration = "APPLICATION".equals(
+                attributes.get(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND));
+        if (applicationRegistration && factoryMethod != null) {
             addMethodSites(serviceId, owner, subjectKey, factoryMethod, "FACTORY_PARAMETER", facts, evidence);
             collectInjectionSites(serviceId, owner, subjectKey, inspectType, false, facts, evidence);
-        } else if (definition == null || definition.getFactoryMethodName() == null) {
+        } else if (applicationRegistration && (definition == null || definition.getFactoryMethodName() == null)) {
             collectInjectionSites(serviceId, owner, subjectKey, inspectType, true, facts, evidence);
         }
 
@@ -302,7 +305,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             addProxyFact(serviceId, owner, publicName, role, subjectKey, singleton, beanFactory,
                     scopedProxyDefinition, exposedType, facts, evidence);
         }
-        if (!PRODUCT_ROLE.equals(role) && !scopedProxyDefinition && definition != null) {
+        if (applicationRegistration && !PRODUCT_ROLE.equals(role) && !scopedProxyDefinition && definition != null) {
             addLifecycleDeclarations(serviceId, owner, publicName, role, subjectKey, definition,
                     factoryMethod, inspectType, facts, evidence);
         }
@@ -331,7 +334,8 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
             List<String> dependsOn,
             List<String> dependencies,
             boolean factoryBean,
-            String method) {
+            String method,
+            String infrastructureKind) {
         Map<String, String> attributes = new TreeMap<>();
         attributes.put(MapInBootConstants.FactAttribute.OBJECT_KIND,
                 MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION);
@@ -362,8 +366,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                         && abstractDefinition.isSynthetic()));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.INSTANTIATED, Boolean.toString(instantiated));
         attributes.put(MapInBootConstants.FrameworkObjectAttribute.FACTORY_BEAN, Boolean.toString(factoryBean));
-        attributes.put(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND,
-                infrastructureKind(definition, exposedType, factoryType));
+        attributes.put(MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND, infrastructureKind);
         if (method != null) {
             attributes.put(MapInBootConstants.FrameworkObjectAttribute.FACTORY_METHOD, method);
         }
@@ -418,7 +421,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                         String descriptor = field.getType().descriptorString();
                         sites.putIfAbsent(siteFingerprint(current, field.getName(), descriptor, genericType, -1),
                                 new InjectionSite("FIELD", current, field.getName(), genericType,
-                                        descriptor, -1, true, qualifiers(field.getAnnotations())));
+                                        descriptor, -1, required(field.getAnnotations()), qualifiers(field.getAnnotations())));
                     });
 
             Arrays.stream(current.getDeclaredMethods()).filter(method -> !method.isBridge() && !method.isSynthetic())
@@ -928,19 +931,27 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
         return names;
     }
 
-    private String infrastructureKind(BeanDefinition definition, Class<?> exposedType, Class<?> factoryType) {
-        String className = className(exposedType == null ? factoryType : exposedType);
-        if (className == null && definition != null) {
-            className = definition.getBeanClassName();
-        }
+    private String infrastructureKind(BeanDefinition definition, Class<?> exposedType, Class<?> factoryType,
+                                      Method factoryMethod) {
         if (definition != null && definition.getRole() == BeanDefinition.ROLE_INFRASTRUCTURE) {
             return "FRAMEWORK";
         }
+        if (factoryMethod != null) {
+            String sourceClass = factoryMethod.getDeclaringClass().getName();
+            if (sourceClass.startsWith("com.mapinboot.starter.autoconfigure.")
+                    || sourceClass.startsWith("com.mapinboot.starter.bootstrap.")
+                    || sourceClass.startsWith("com.mapinboot.starter.collector.")
+                    || sourceClass.startsWith("com.mapinboot.starter.snapshot.")
+                    || sourceClass.startsWith("com.mapinboot.starter.web.")
+                    || sourceClass.startsWith("com.mapinboot.security.")
+                    || sourceClass.startsWith("com.mapinboot.core.")) return "SDK";
+            return sourceClass.startsWith("org.springframework.") ? "FRAMEWORK" : "APPLICATION";
+        }
+        String className = definition == null ? className(exposedType == null ? factoryType : exposedType)
+                : definition.getBeanClassName();
+        if (className == null) className = className(exposedType == null ? factoryType : exposedType);
         if (className == null) {
             return "UNKNOWN";
-        }
-        if (className.startsWith("org.springframework.")) {
-            return "FRAMEWORK";
         }
         if (className.startsWith("com.mapinboot.starter.autoconfigure.")
                 || className.startsWith("com.mapinboot.starter.bootstrap.")
@@ -951,6 +962,7 @@ public class BeanRegistrationCollectorAdapter extends AbstractCollectorAdapter {
                 || className.startsWith("com.mapinboot.core.")) {
             return "SDK";
         }
+        if (className.startsWith("org.springframework.")) return "FRAMEWORK";
         if (className.startsWith("java.") || className.startsWith("jakarta.")) {
             return "PLATFORM";
         }

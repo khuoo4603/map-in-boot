@@ -243,6 +243,8 @@ class EducationFixtureIntegrationTest {
             assertEquals(List.of("url-filter", "servlet-name-filter", "url-filter", "servlet-name-filter"),
                     List.copyOf(Counters.filterOrder));
             Counters.filterOrder.clear();
+            assertEquals("any-forward", request(port, "/fixture-app/fixture/dispatch/any-forward", "GET", Map.of()).body());
+            Counters.filterOrder.clear();
             assertEquals("included", request(port, "/fixture-app/fixture/dispatch/include", "GET", Map.of()).body());
             assertEquals(2, Counters.filterOrder.stream().filter("url-filter"::equals).count());
             assertEquals(1, Counters.filterOrder.stream().filter("servlet-name-filter"::equals).count());
@@ -479,7 +481,8 @@ class EducationFixtureIntegrationTest {
                     MapInBootConstants.FrameworkRelationKind.USES_ATTRIBUTE.equals(relation.attributes()
                             .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
                             && "SESSION".equals(relation.attributes()
-                                    .get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_SCOPE))));
+                            .get(MapInBootConstants.FrameworkObjectAttribute.ATTRIBUTE_SCOPE))
+                    && relation.confidence() == com.mapinboot.core.common.status.Confidence.LIKELY));
 
             Set<String> firstFactIds = new TreeSet<>(report.facts().stream().map(Fact::id).toList());
             CollectionReport repeated = new CollectionProvider().execute(collectionContext,
@@ -868,6 +871,15 @@ class EducationFixtureIntegrationTest {
                     fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
             Fact targetEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/target".equals(
                     fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            Fact anyForwardEndpoint = endpoints.stream().filter(fact -> "/fixture/dispatch/any-forward".equals(
+                    fact.attributes().get(MapInBootConstants.FactAttribute.PATH))).findFirst().orElseThrow();
+            assertEquals("ANY", anyForwardEndpoint.attributes().get(MapInBootConstants.FactAttribute.HTTP_METHOD));
+            assertTrue(analysis.relations().stream().anyMatch(relation ->
+                    anyForwardEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
+                            .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
+                            && MapInBootConstants.FrameworkRelationKind.FORWARDS_TO.equals(relation.attributes()
+                                    .get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                            && relation.confidence() == com.mapinboot.core.common.status.Confidence.LIKELY));
             assertTrue(analysis.relations().stream().anyMatch(relation ->
                     forwardEndpoint.attributes().get(MapInBootConstants.FactAttribute.HANDLER)
                             .equals(relation.sourceKey()) && targetEndpoint.subjectKey().equals(relation.targetKey())
