@@ -9,7 +9,8 @@ public enum EdgeType {
     WRITES_SECURITY_DATA("JWT Claim 등 인증정보 생성·작성"),
     CONVERTS_TO_AUTHORITY("인증정보에서 Authority로의 변환"),
     USES_FOR_AUTHORIZATION("인증정보를 실제 인가 판단에 사용"),
-    SECURITY_STATE("업무 보안 상태의 생성·요구 관계");
+    SECURITY_STATE("업무 보안 상태의 생성·요구 관계"),
+    FRAMEWORK_RELATION("프레임워크 구성 요소 관계");
 
     private final String description;
 

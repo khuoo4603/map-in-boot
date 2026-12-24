@@ -12,6 +12,7 @@ import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.error.MapInBootException;
 import com.mapinboot.core.common.HandlerSignature;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.status.Confidence;
 import com.mapinboot.core.common.status.EvidenceSource;
@@ -38,6 +39,53 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CoreContractsTest {
+
+    @Test
+    void frameworkKindSupportPreservesAllDeclaredValuesAndRejectsUnknownValues() {
+        for (String value : List.of(
+                MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION,
+                MapInBootConstants.FrameworkObjectKind.INJECTION_SITE,
+                MapInBootConstants.FrameworkObjectKind.PROXY_EXPOSURE,
+                MapInBootConstants.FrameworkObjectKind.SERVLET_CONTEXT,
+                MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION,
+                MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION,
+                MapInBootConstants.FrameworkObjectKind.LISTENER_REGISTRATION,
+                MapInBootConstants.FrameworkObjectKind.REQUEST_TYPE,
+                MapInBootConstants.FrameworkObjectKind.RESPONSE_TYPE,
+                MapInBootConstants.FrameworkObjectKind.SESSION_TYPE,
+                MapInBootConstants.FrameworkObjectKind.MODEL_ATTRIBUTE,
+                MapInBootConstants.FrameworkObjectKind.LOGICAL_VIEW,
+                MapInBootConstants.FrameworkObjectKind.JSP_PAGE,
+                MapInBootConstants.FrameworkObjectKind.SCOPE_DECLARATION,
+                MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION,
+                MapInBootConstants.FrameworkObjectKind.WEB_API_USAGE)) {
+            assertEquals(true, MapInBootConstants.FrameworkObjectKind.supports(value));
+        }
+        for (String value : List.of(
+                MapInBootConstants.FrameworkRelationKind.OWNS,
+                MapInBootConstants.FrameworkRelationKind.MANAGES,
+                MapInBootConstants.FrameworkRelationKind.DEPENDS_ON,
+                MapInBootConstants.FrameworkRelationKind.DECLARES_INJECTION_SITE,
+                MapInBootConstants.FrameworkRelationKind.INJECTS,
+                MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET,
+                MapInBootConstants.FrameworkRelationKind.PROXY_EXPOSES,
+                MapInBootConstants.FrameworkRelationKind.MAPS_TO,
+                MapInBootConstants.FrameworkRelationKind.FILTERS,
+                MapInBootConstants.FrameworkRelationKind.HANDLES,
+                MapInBootConstants.FrameworkRelationKind.USES_ATTRIBUTE,
+                MapInBootConstants.FrameworkRelationKind.RENDERS_VIEW,
+                MapInBootConstants.FrameworkRelationKind.FORWARDS_TO,
+                MapInBootConstants.FrameworkRelationKind.INCLUDES,
+                MapInBootConstants.FrameworkRelationKind.REDIRECTS_TO,
+                MapInBootConstants.FrameworkRelationKind.ERROR_DISPATCHES_TO,
+                MapInBootConstants.FrameworkRelationKind.DECLARES_LIFECYCLE)) {
+            assertEquals(true, MapInBootConstants.FrameworkRelationKind.supports(value));
+        }
+        assertEquals(false, MapInBootConstants.FrameworkObjectKind.supports(null));
+        assertEquals(false, MapInBootConstants.FrameworkObjectKind.supports("UNKNOWN"));
+        assertEquals(false, MapInBootConstants.FrameworkRelationKind.supports(null));
+        assertEquals(false, MapInBootConstants.FrameworkRelationKind.supports("UNKNOWN"));
+    }
 
     @Test
     void unavailableCollectionRemainsUnknownWithDiagnostic() {

@@ -2,6 +2,7 @@ package com.mapinboot.starter.collector;
 
 import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.collection.model.CollectionReport;
+import com.mapinboot.core.common.status.AnalysisStatus;
 import com.mapinboot.core.common.type.NodeType;
 import com.mapinboot.core.evidence.Fact;
 import com.mapinboot.core.graph.StableIdGenerator;
@@ -16,9 +17,7 @@ import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureContribution;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import jakarta.servlet.FilterRegistration;
 import jakarta.servlet.ServletContext;
-import jakarta.servlet.ServletRegistration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -81,10 +80,14 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
                         ? serverId == null ? rootId : serverId : tomcat.servletContextParentId(),
                 containerId, "CONTAINS"));
 
-        boolean partial = collectServletRegistrations(serviceId, contextId, containerId, servletContext,
-                facts, components, relationships, evidence);
-        partial |= collectFilterRegistrations(serviceId, contextId, containerId, servletContext,
-                facts, components, relationships, evidence);
+        boolean servletFactsReady = collectionReport != null && AnalysisStatus.READY.equals(
+                collectionReport.statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_SERVLET_REGISTRATION));
+        boolean filterFactsReady = collectionReport != null && AnalysisStatus.READY.equals(
+                collectionReport.statusByAdapter().get(MapInBootConstants.AdapterId.STARTER_SERVLET_FILTER));
+        boolean partial = collectServletRegistrations(serviceId, contextId, containerId, facts,
+                servletFactsReady, components, relationships, evidence);
+        partial |= collectFilterRegistrations(serviceId, contextId, containerId, facts,
+                filterFactsReady, components, relationships, evidence);
         coverage.add(new RuntimeCoverage(id(), "SERVLET", contextId,
                 partial || tomcat.partial() ? CoverageState.PARTIAL : CoverageState.PRESENT,
                 partial ? "REGISTRATION_READ_PARTIAL" : tomcat.partial() ? "TOMCAT_STRUCTURE_PARTIAL"
@@ -93,75 +96,127 @@ public class ServletRuntimeArchitectureCollector implements RuntimeArchitectureC
     }
 
     private boolean collectServletRegistrations(String serviceId, String contextId, String containerId,
-                                                ServletContext servletContext, List<Fact> facts,
+                                                List<Fact> facts, boolean factsReady,
                                                 List<RuntimeComponent> components,
                                                 List<RuntimeRelationship> relationships,
                                                 List<RuntimeEvidence> evidence) {
-        Map<String, ? extends ServletRegistration> registrations;
-        try { registrations = new TreeMap<>(servletContext.getServletRegistrations()); }
-        catch (RuntimeException exception) { return true; }
-        boolean partial = false;
-        for (Map.Entry<String, ? extends ServletRegistration> entry : registrations.entrySet()) {
+        boolean partial = !factsReady;
+        List<Fact> registrations = facts.stream().filter(fact -> frameworkObject(fact,
+                        MapInBootConstants.FrameworkObjectKind.SERVLET_REGISTRATION))
+                .filter(fact -> contextId.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID)))
+                .sorted(java.util.Comparator.comparing(Fact::subjectKey)).toList();
+        for (Fact registration : registrations) {
             try {
-                String name = entry.getKey();
-                ServletRegistration registration = entry.getValue();
-                List<String> mappings = registration.getMappings().stream().sorted().toList();
-                String servletClass = registration.getClassName();
+                String name = registration.attributes().get(
+                        MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME);
+                String servletClass = registration.attributes().get(MapInBootConstants.FactAttribute.SERVLET_CLASS);
+                List<String> mappings = mappingValues(registration, "ANY");
+                if ("UNKNOWN".equals(registration.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.MAPPING_COUNT))
+                        || "UNKNOWN".equals(servletClass)) partial = true;
                 String kind = org.springframework.web.servlet.DispatcherServlet.class.getName().equals(servletClass)
                         ? "DISPATCHER_SERVLET" : "SERVLET_REGISTRATION";
-                String id = RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, name, String.join("|", mappings) + "|" + servletClass);
-                List<String> graphNodeIds = facts.stream()
-                        .filter(fact -> MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())
+                String id = RuntimeArchitectureAssembler.stableId(serviceId, kind, contextId, name,
+                        String.join("|", mappings) + "|" + servletClass);
+                List<String> graphNodeIds = new ArrayList<>();
+                graphNodeIds.add(graphIdGenerator.generate(serviceId, NodeType.FRAMEWORK_OBJECT,
+                        registration.subjectKey()));
+                facts.stream().filter(fact -> MapInBootConstants.FactType.SERVLET_REGISTRATION.equals(fact.type())
                                 && name.equals(fact.attributes().get(MapInBootConstants.FactAttribute.SERVLET_NAME)))
                         .map(fact -> graphIdGenerator.generate(serviceId, NodeType.SERVLET, fact.subjectKey()))
-                        .sorted().toList();
+                        .forEach(graphNodeIds::add);
                 Map<String, String> attributes = new TreeMap<>();
                 attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_NAME, name);
                 attributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, String.join(",", mappings));
-                if (servletClass != null && !servletClass.isBlank()) attributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, servletClass);
+                if (servletClass != null && !servletClass.isBlank()) {
+                    attributes.put(MapInBootConstants.FactAttribute.SERVLET_CLASS, servletClass);
+                }
                 addEvidence(evidence, id, "servlet:" + name, "실제 Servlet 등록");
                 components.add(new RuntimeComponent(id, kind, servletClass, name, contextId, containerId,
-                        attributes, graphNodeIds, List.of(id)));
+                        attributes, graphNodeIds.stream().sorted().toList(), List.of(id)));
                 relationships.add(RuntimeData.relationship(serviceId, contextId, containerId, id, "REGISTERED_IN"));
-            } catch (RuntimeException exception) { partial = true; }
+            } catch (RuntimeException exception) {
+                partial = true;
+            }
         }
         return partial;
     }
 
     private boolean collectFilterRegistrations(String serviceId, String contextId, String containerId,
-                                               ServletContext servletContext, List<Fact> facts,
+                                               List<Fact> facts, boolean factsReady,
                                                List<RuntimeComponent> components,
                                                List<RuntimeRelationship> relationships,
                                                List<RuntimeEvidence> evidence) {
-        Map<String, ? extends FilterRegistration> registrations;
-        try { registrations = new TreeMap<>(servletContext.getFilterRegistrations()); }
-        catch (RuntimeException exception) { return true; }
-        boolean partial = false;
-        for (Map.Entry<String, ? extends FilterRegistration> entry : registrations.entrySet()) {
+        boolean partial = !factsReady;
+        List<Fact> registrations = facts.stream().filter(fact -> frameworkObject(fact,
+                        MapInBootConstants.FrameworkObjectKind.FILTER_REGISTRATION))
+                .filter(fact -> contextId.equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.OWNER_CONTEXT_ID)))
+                .sorted(java.util.Comparator.comparing(Fact::subjectKey)).toList();
+        for (Fact registration : registrations) {
             try {
-                String name = entry.getKey();
-                FilterRegistration registration = entry.getValue();
-                String filterClass = registration.getClassName();
-                String id = RuntimeArchitectureAssembler.stableId(serviceId, "SERVLET_FILTER_REGISTRATION", contextId, name, filterClass);
-                List<String> graphNodeIds = facts.stream()
-                        .filter(fact -> MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
-                        && MapInBootConstants.RegistrationKind.SERVLET.equals(
-                                fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND))
+                String name = registration.attributes().get(
+                        MapInBootConstants.FrameworkObjectAttribute.REGISTRATION_NAME);
+                String filterClass = registration.attributes().get(MapInBootConstants.FactAttribute.FILTER_CLASS);
+                List<String> urlMappings = mappingValues(registration, "URL_PATTERN");
+                List<String> servletNames = mappingValues(registration, "SERVLET_NAME");
+                if ("UNKNOWN".equals(filterClass)) partial = true;
+                String id = RuntimeArchitectureAssembler.stableId(serviceId,
+                        "SERVLET_FILTER_REGISTRATION", contextId, name, filterClass);
+                List<String> graphNodeIds = new ArrayList<>();
+                graphNodeIds.add(graphIdGenerator.generate(serviceId, NodeType.FRAMEWORK_OBJECT,
+                        registration.subjectKey()));
+                facts.stream().filter(fact -> MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
+                                && MapInBootConstants.RegistrationKind.SERVLET.equals(
+                                        fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_KIND))
                                 && name.equals(fact.attributes().get(MapInBootConstants.FactAttribute.REGISTRATION_NAME)))
                         .map(fact -> graphIdGenerator.generate(serviceId, NodeType.FILTER, fact.subjectKey()))
-                        .sorted().toList();
+                        .forEach(graphNodeIds::add);
                 Map<String, String> attributes = new TreeMap<>();
                 attributes.put(MapInBootConstants.FactAttribute.REGISTRATION_NAME, name);
                 attributes.put(MapInBootConstants.FactAttribute.FILTER_CLASS, value(filterClass));
-                attributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, join(registration.getUrlPatternMappings()));
-                attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAMES, join(registration.getServletNameMappings()));
+                attributes.put(MapInBootConstants.FactAttribute.URL_PATTERNS, join(urlMappings));
+                attributes.put(MapInBootConstants.FactAttribute.SERVLET_NAMES, join(servletNames));
+                attributes.put(MapInBootConstants.FrameworkObjectAttribute.DISPATCHER_TYPES,
+                        registration.attributes().getOrDefault(
+                                MapInBootConstants.FrameworkObjectAttribute.DISPATCHER_TYPES, "UNKNOWN"));
+                attributes.put(MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER,
+                        registration.attributes().getOrDefault(
+                                MapInBootConstants.FrameworkObjectAttribute.FILTER_ORDER, "UNKNOWN"));
                 addEvidence(evidence, id, "filter:" + name, "실제 Servlet Filter 등록");
                 components.add(new RuntimeComponent(id, "SERVLET_FILTER_REGISTRATION", filterClass, name,
-                        contextId, containerId, attributes, graphNodeIds, List.of(id)));
+                        contextId, containerId, attributes, graphNodeIds.stream().sorted().toList(), List.of(id)));
                 relationships.add(RuntimeData.relationship(serviceId, contextId, containerId, id, "REGISTERED_IN"));
-            } catch (RuntimeException exception) { partial = true; }
+            } catch (RuntimeException exception) {
+                partial = true;
+            }
         }
         return partial;
+    }
+
+    private boolean frameworkObject(Fact fact, String objectKind) {
+        return MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())
+                && objectKind.equals(fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND));
+    }
+
+    private List<String> mappingValues(Fact fact, String kind) {
+        String countValue = fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.MAPPING_COUNT);
+        if (countValue == null || "UNKNOWN".equals(countValue)) return List.of();
+        int count;
+        try {
+            count = Integer.parseInt(countValue);
+        } catch (NumberFormatException exception) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (int index = 0; index < count; index++) {
+            String mappingKind = fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.MAPPING_KIND_PREFIX + index);
+            String mapping = fact.attributes().get(MapInBootConstants.FrameworkObjectAttribute.MAPPING_PREFIX + index);
+            if (("ANY".equals(kind) || kind.equals(mappingKind)) && mapping != null) values.add(mapping);
+        }
+        return List.copyOf(values);
     }
 
     private ServletContext servletContext() {

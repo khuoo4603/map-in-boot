@@ -8,12 +8,18 @@ import com.mapinboot.core.common.SdkLoggingPolicy;
 import com.mapinboot.core.finding.FindingEvaluator;
 import com.mapinboot.core.snapshot.runtime.RuntimeArchitectureAssembler;
 import com.mapinboot.starter.bootstrap.MapInBootBootstrap;
+import com.mapinboot.starter.analyzer.BeanDependencyAnalysisAdapter;
+import com.mapinboot.starter.analyzer.MvcBoundaryAnalysisAdapter;
+import com.mapinboot.starter.analyzer.ScopeLifecycleAnalysisAdapter;
+import com.mapinboot.starter.analyzer.ServletStructureAnalysisAdapter;
+import com.mapinboot.starter.collector.BeanRegistrationCollectorAdapter;
 import com.mapinboot.starter.collector.EndpointMappingCollectorAdapter;
 import com.mapinboot.starter.collector.HostRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.MvcRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletRuntimeArchitectureCollector;
 import com.mapinboot.starter.collector.ServletFilterCollectorAdapter;
 import com.mapinboot.starter.collector.ServletRegistrationCollectorAdapter;
+import com.mapinboot.starter.collector.ServletListenerCollectorAdapter;
 import com.mapinboot.starter.snapshot.LocalSnapshotStore;
 import com.mapinboot.starter.snapshot.SnapshotAssembler;
 import com.mapinboot.starter.snapshot.SnapshotJsonCodec;
@@ -73,6 +79,14 @@ public class MapInBootAutoConfiguration {
         }
 
         @Bean
+        @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+        @ConditionalOnClass(name = "jakarta.servlet.ServletContext")
+        @ConditionalOnMissingBean(ServletListenerCollectorAdapter.class)
+        ServletListenerCollectorAdapter servletListenerCollectorAdapter() {
+            return new ServletListenerCollectorAdapter();
+        }
+
+        @Bean
         @ConditionalOnMissingBean
         CollectionProvider collectionProvider(Environment environment) {
             return new CollectionProvider(SdkLoggingPolicy.isDetailedDebugEnabled(environment));
@@ -88,6 +102,30 @@ public class MapInBootAutoConfiguration {
         @ConditionalOnMissingBean
         RuntimeArchitectureAssembler runtimeArchitectureAssembler() {
             return new RuntimeArchitectureAssembler();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(BeanRegistrationCollectorAdapter.class)
+        BeanRegistrationCollectorAdapter beanRegistrationCollectorAdapter() {
+            return new BeanRegistrationCollectorAdapter();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(BeanDependencyAnalysisAdapter.class)
+        BeanDependencyAnalysisAdapter beanDependencyAnalysisAdapter() {
+            return new BeanDependencyAnalysisAdapter();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ServletStructureAnalysisAdapter.class)
+        ServletStructureAnalysisAdapter servletStructureAnalysisAdapter() {
+            return new ServletStructureAnalysisAdapter();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ScopeLifecycleAnalysisAdapter.class)
+        ScopeLifecycleAnalysisAdapter scopeLifecycleAnalysisAdapter() {
+            return new ScopeLifecycleAnalysisAdapter();
         }
 
         @Bean
@@ -176,6 +214,12 @@ public class MapInBootAutoConfiguration {
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     @ConditionalOnClass(name = "org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping")
     static class MvcRuntimeConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(MvcBoundaryAnalysisAdapter.class)
+        MvcBoundaryAnalysisAdapter mvcBoundaryAnalysisAdapter() {
+            return new MvcBoundaryAnalysisAdapter();
+        }
 
         @Bean
         @ConditionalOnMissingBean(EndpointMappingCollectorAdapter.class)

@@ -10,7 +10,8 @@ public enum NodeType {
     AUTHENTICATION("인증 처리 구조와 AuthenticationProvider"),
     AUTHORIZATION("URL·Method·객체 수준 인가 정책 및 판단"),
     SECURITY_DATA("JWT·Session·Header·Principal·Authority 등 인증정보"),
-    BUSINESS_SECURITY_STATE("업무상 보안 상태");
+    BUSINESS_SECURITY_STATE("업무상 보안 상태"),
+    FRAMEWORK_OBJECT("프레임워크 구성 요소");
 
     private final String description;
 

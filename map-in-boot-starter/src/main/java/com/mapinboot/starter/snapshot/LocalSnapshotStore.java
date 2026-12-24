@@ -44,7 +44,6 @@ import org.apache.commons.logging.LogFactory;
 // Snapshot JSON의 원자적 저장·복원·구조 이력 및 보존기간 관리
 public class LocalSnapshotStore {
     private static final Log log = LogFactory.getLog(LocalSnapshotStore.class);
-    private static final String SUPPORTED_SCHEMA_VERSION = "2";
     private static final String TRANSACTION_LOCK_FILE = ".mapinboot-snapshot-store.lock";
     private static final Pattern MANAGED_FILE = Pattern.compile("snapshot-[0-9a-fA-F-]{36}\\.json");
     private static final ConcurrentMap<Path, DirectoryLock> DIRECTORY_LOCKS = new ConcurrentHashMap<>();
@@ -98,7 +97,7 @@ public class LocalSnapshotStore {
         if (snapshot == null) {
             throw new MapInBootException(ErrorCode.INVALID_SNAPSHOT, "저장할 Snapshot이 없습니다.");
         }
-        if (!SUPPORTED_SCHEMA_VERSION.equals(snapshot.schemaVersion())) {
+        if (!isSupportedSchema(snapshot.schemaVersion())) {
             throw new MapInBootException(ErrorCode.UNSUPPORTED_SCHEMA, "지원하지 않는 Snapshot schemaVersion입니다.");
         }
         String json = codec.encode(snapshot);
@@ -302,7 +301,7 @@ public class LocalSnapshotStore {
                     if (serviceId != null && !serviceId.equals(snapshot.serviceId())) {
                         continue;
                     }
-                    if (!SUPPORTED_SCHEMA_VERSION.equals(snapshot.schemaVersion())) {
+                    if (!isSupportedSchema(snapshot.schemaVersion())) {
                         throw new MapInBootException(ErrorCode.UNSUPPORTED_SCHEMA,
                                 "지원하지 않는 Snapshot schemaVersion입니다.");
                     }
@@ -439,7 +438,7 @@ public class LocalSnapshotStore {
         try {
             Snapshot snapshot = codec.decode(Files.readString(path, StandardCharsets.UTF_8));
             if (!serviceId.equals(snapshot.serviceId())
-                    || !SUPPORTED_SCHEMA_VERSION.equals(snapshot.schemaVersion())) {
+                    || !isSupportedSchema(snapshot.schemaVersion())) {
                 return Optional.empty();
             }
             return Optional.of(new StoredSnapshot(path, snapshot));
@@ -603,6 +602,10 @@ public class LocalSnapshotStore {
 
     private boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private boolean isSupportedSchema(String version) {
+        return "2".equals(version) || Snapshot.CURRENT_SCHEMA_VERSION.equals(version);
     }
 
     private record StoredSnapshot(Path path, Snapshot snapshot) {

@@ -254,7 +254,9 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
             if (shouldStop()) {
                 return;
             }
-            boolean complete = isComplete(collected, analyzed) && assembly.findingDiagnostics().isEmpty();
+            boolean structureComplete = hasRequiredStructure(collected);
+            boolean complete = isComplete(collected, analyzed) && assembly.findingDiagnostics().isEmpty()
+                    && !assembled.nodes().isEmpty();
             stageStartedAt = System.nanoTime();
             try {
                 snapshotJsonCodec.encode(assembled);
@@ -278,10 +280,14 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
                 }
                 stageStartedAt = System.nanoTime();
                 try {
-                    persisted = snapshotStore.saveWithDiagnostics(
-                            assembled, complete,
-                            (code, count) -> addDiagnostic(
-                                    recoverableDiagnostics, "SnapshotSave", "snapshot-store", code, count));
+                    // 필수 Fact 구조 미충족·READY 상태 Snapshot의 완료 오인 방지
+                    if (structureComplete || hasIncompleteStatus(collected.statusByAdapter())
+                            || hasIncompleteStatus(analyzed.statusByAdapter())) {
+                        persisted = snapshotStore.saveWithDiagnostics(
+                                assembled, complete,
+                                (code, count) -> addDiagnostic(
+                                        recoverableDiagnostics, "SnapshotSave", "snapshot-store", code, count));
+                    }
                 } finally {
                     persistenceNanos = System.nanoTime() - stageStartedAt;
                 }
@@ -668,6 +674,17 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         if (activeAnalyzerIds.isEmpty() && !analysis.statusByAdapter().isEmpty()) {
             return false;
         }
+        return hasRequiredStructure(collection)
+                && !hasIncompleteStatus(collection.statusByAdapter())
+                && !hasIncompleteStatus(analysis.statusByAdapter());
+    }
+
+    // Snapshot 완료 판정에 필요한 Fact 유형 포함 여부 확인
+    private boolean hasRequiredStructure(CollectionReport collection) {
+        if (collection == null) {
+            return false;
+        }
+        Set<String> activeCollectorIds = new java.util.HashSet<>(collection.statusByAdapter().keySet());
         Set<String> requiredFactTypes = requiredStructureTypes(activeCollectorIds);
         if (requiredFactTypes == null) {
             return false;
@@ -675,9 +692,7 @@ public class MapInBootBootstrap implements ApplicationListener<ApplicationReadyE
         Set<String> collectedFactTypes = collection.facts().stream()
                 .map(com.mapinboot.core.evidence.Fact::type)
                 .collect(java.util.stream.Collectors.toSet());
-        return collectedFactTypes.containsAll(requiredFactTypes)
-                && !hasIncompleteStatus(collection.statusByAdapter())
-                && !hasIncompleteStatus(analysis.statusByAdapter());
+        return collectedFactTypes.containsAll(requiredFactTypes);
     }
 
     private boolean allReady(Set<String> activeIds, java.util.Map<String, AnalysisStatus> statuses) {

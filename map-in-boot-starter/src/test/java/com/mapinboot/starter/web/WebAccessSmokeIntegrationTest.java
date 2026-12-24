@@ -4,6 +4,7 @@ import com.mapinboot.core.analysis.AbstractAnalysisAdapter;
 import com.mapinboot.core.analysis.model.AnalysisContext;
 import com.mapinboot.core.analysis.model.AnalysisResult;
 import com.mapinboot.core.collection.model.CollectionReport;
+import com.mapinboot.core.common.MapInBootConstants;
 import com.mapinboot.core.common.error.AdapterDiagnostic;
 import com.mapinboot.core.common.error.ErrorCode;
 import com.mapinboot.core.common.status.AnalysisStatus;
@@ -1134,6 +1135,11 @@ class WebAccessSmokeIntegrationTest {
             String currentSnapshotId = bootstrap.snapshot().snapshotId();
             String phase = bootstrap.executionPhase();
             long filesBefore = managedFileCount(directory);
+
+            assertEquals(AnalysisStatus.READY,
+                    bootstrap.collectionReport().statusByAdapter()
+                            .get(MapInBootConstants.AdapterId.STARTER_BEAN_REGISTRATION),
+                    bootstrap.collectionReport().diagnostics().toString());
 
             mvc.perform(get("/mapinboot/api/status").with(principal(true)))
                     .andExpect(status().isOk())

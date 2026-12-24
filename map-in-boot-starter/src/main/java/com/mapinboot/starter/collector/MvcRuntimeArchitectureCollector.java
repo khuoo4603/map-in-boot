@@ -53,6 +53,18 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
         List<RuntimeCoverage> coverage = new ArrayList<>();
         List<RuntimeEvidence> evidence = new ArrayList<>();
         List<Fact> facts = collectionReport == null ? List.of() : collectionReport.facts();
+        Map<String, Map<String, List<String>>> endpointNodesByMapping = new TreeMap<>();
+        for (Fact fact : facts) {
+            if (!MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())) continue;
+            String mappingName = fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER_MAPPING);
+            String handler = fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER);
+            if (mappingName == null || handler == null) continue;
+            String nodeId = graphIdGenerator.generate(serviceId, NodeType.ENDPOINT, fact.subjectKey());
+            endpointNodesByMapping.computeIfAbsent(mappingName, ignored -> new TreeMap<>())
+                    .computeIfAbsent(handler, ignored -> new ArrayList<>()).add(nodeId);
+        }
+        endpointNodesByMapping.values().forEach(byHandler -> byHandler.values()
+                .forEach(nodeIds -> nodeIds.sort(String::compareTo)));
         List<OwnedBean<RequestMappingHandlerMapping>> mappings = singletonBeans(RequestMappingHandlerMapping.class, inventory);
         List<OwnedBean<RequestMappingHandlerAdapter>> adapters = singletonBeans(RequestMappingHandlerAdapter.class, inventory);
         List<OwnedBean<MappedInterceptor>> interceptors = singletonBeans(MappedInterceptor.class, inventory);
@@ -77,12 +89,8 @@ public class MvcRuntimeArchitectureCollector implements RuntimeArchitectureColle
                 // Endpoint Graph 연결은 Mapping Bean과 Handler 서명이 모두 같은 원본 Fact만 허용
                 for (Map.Entry<RequestMappingInfo, HandlerMethod> item : methods) {
                     String handler = handlerKey(item.getValue());
-                    List<String> graphNodeIds = facts.stream()
-                            .filter(fact -> MapInBootConstants.FactType.ENDPOINT_MAPPING.equals(fact.type())
-                                    && mappingName.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER_MAPPING))
-                                    && handler.equals(fact.attributes().get(MapInBootConstants.FactAttribute.HANDLER)))
-                            .map(fact -> graphIdGenerator.generate(serviceId, NodeType.ENDPOINT, fact.subjectKey()))
-                            .sorted().toList();
+                    List<String> graphNodeIds = endpointNodesByMapping.getOrDefault(mappingName, Map.of())
+                            .getOrDefault(handler, List.of());
                     String methodId = RuntimeArchitectureAssembler.stableId(serviceId, "HANDLER_METHOD", contextId, entry.key(),
                             item.getKey().toString() + "|" + handler);
                     Map<String, String> methodAttributes = new TreeMap<>();

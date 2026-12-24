@@ -116,7 +116,7 @@ public class SnapshotAssembler {
         Snapshot snapshot = new Snapshot(
                 UUID.randomUUID().toString(),
                 Instant.now(),
-                "2",
+                Snapshot.CURRENT_SCHEMA_VERSION,
                 sdkVersion,
                 serviceId,
                 instanceId,
@@ -161,7 +161,8 @@ public class SnapshotAssembler {
             }
         }
         validateSnapshotContents(graph, snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus());
-        if (!"2".equals(snapshot.schemaVersion())) {
+        if (!"2".equals(snapshot.schemaVersion())
+                && !Snapshot.CURRENT_SCHEMA_VERSION.equals(snapshot.schemaVersion())) {
             throw new MapInBootException(ErrorCode.UNSUPPORTED_SCHEMA, "지원하지 않는 Snapshot schemaVersion입니다.");
         }
         validateEvidenceDisplayCodes(snapshot.evidence(), snapshot.evidenceDisplayCodes());

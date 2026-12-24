@@ -1,5 +1,6 @@
 package com.mapinboot.core.collection;
 
+import com.mapinboot.core.analysis.bytecode.ClassBytecodeScanner;
 import com.mapinboot.core.collection.model.CollectionContext;
 import com.mapinboot.core.collection.model.CollectionReport;
 import com.mapinboot.core.collection.model.CollectionResult;
@@ -40,6 +41,10 @@ public class CollectionProvider {
         if (context == null || adapters == null) {
             throw new MapInBootException(ErrorCode.INVALID_CONFIG, "Collection 실행 입력이 올바르지 않습니다.");
         }
+        return ClassBytecodeScanner.withExecutionScope(() -> executeInScope(context, adapters));
+    }
+
+    private CollectionReport executeInScope(CollectionContext context, Collection<CollectorAdapter> adapters) {
         // 한 Provider 실행 안에서는 공유하고 다음 실행과는 분리하는 컨텍스트 정체성
         CollectionContext executionContext = new CollectionContext(
                 context.applicationContext(), context.serviceId(), context.instanceId());
@@ -49,6 +54,8 @@ public class CollectionProvider {
         Map<String, AnalysisStatus> statusByAdapter = new LinkedHashMap<>();
         List<Fact> facts = new ArrayList<>();
         List<Evidence> evidence = new ArrayList<>();
+        Map<String, Fact> factsById = new LinkedHashMap<>();
+        Map<String, Evidence> evidenceById = new LinkedHashMap<>();
         List<AdapterDiagnostic> diagnostics = new ArrayList<>();
         List<CollectorAdapter> pending = new ArrayList<>();
         Set<String> activeIds = new LinkedHashSet<>();
@@ -115,7 +122,8 @@ public class CollectionProvider {
                     fail(adapterId, ErrorCode.INVALID_CONFIG, "선행 Collector 의존성 미충족", statusByAdapter, diagnostics);
                     continue;
                 }
-                collect(executionContext, adapter, adapterId, facts, evidence, statusByAdapter, diagnostics);
+                collect(executionContext, adapter, adapterId, facts, evidence, factsById, evidenceById,
+                        statusByAdapter, diagnostics);
             }
 
             if (executed) {
@@ -157,6 +165,8 @@ public class CollectionProvider {
             String adapterId,
             List<Fact> facts,
             List<Evidence> evidence,
+            Map<String, Fact> factsById,
+            Map<String, Evidence> evidenceById,
             Map<String, AnalysisStatus> statusByAdapter,
             List<AdapterDiagnostic> diagnostics
     ) {
@@ -167,10 +177,12 @@ public class CollectionProvider {
                 return;
             }
             // Fact·Evidence ID 충돌에 따른 READY 상태 하향 기준
-            Set<String> conflictingEvidenceIds = conflictingEvidenceIds(evidence, result.evidence());
+            Set<String> conflictingEvidenceIds = conflictingEvidenceIds(evidenceById, result.evidence());
             boolean hasConflict = addFacts(
-                    adapterId, facts, result.facts(), diagnostics, new LinkedHashSet<>(), conflictingEvidenceIds);
-            hasConflict |= addEvidence(adapterId, evidence, result.evidence(), diagnostics, new LinkedHashSet<>());
+                    adapterId, facts, factsById, result.facts(), diagnostics,
+                    new LinkedHashSet<>(), conflictingEvidenceIds);
+            hasConflict |= addEvidence(adapterId, evidence, evidenceById, result.evidence(),
+                    diagnostics, new LinkedHashSet<>());
             diagnostics.addAll(result.diagnostics());
             statusByAdapter.put(adapterId, conflictedStatus(result.status(), hasConflict));
         } catch (Exception exception) {
@@ -207,6 +219,7 @@ public class CollectionProvider {
     private boolean addFacts(
             String adapterId,
             List<Fact> target,
+            Map<String, Fact> factsById,
             List<Fact> values,
             List<AdapterDiagnostic> diagnostics,
             Set<String> conflictIds,
@@ -214,7 +227,8 @@ public class CollectionProvider {
     ) {
         boolean hasConflict = false;
         for (Fact value : values) {
-            if (target.contains(value)) {
+            Fact existing = factsById.get(value.id());
+            if (value.equals(existing)) {
                 continue;
             }
             List<String> invalidEvidenceIds = value.evidenceIds().stream()
@@ -228,7 +242,7 @@ public class CollectionProvider {
                                 + "] 제외: 충돌 Evidence 참조 " + invalidEvidenceIds));
                 continue;
             }
-            if (target.stream().anyMatch(existing -> existing.id().equals(value.id()))) {
+            if (existing != null) {
                 hasConflict = true;
                 if (conflictIds.add(value.id())) {
                     diagnostics.add(new AdapterDiagnostic(
@@ -238,17 +252,14 @@ public class CollectionProvider {
                 continue;
             }
             target.add(value);
+            factsById.put(value.id(), value);
         }
         return hasConflict;
     }
 
     // 기존 또는 동일 결과 내에서 서로 다른 내용으로 중복된 Evidence ID 추출
-    private Set<String> conflictingEvidenceIds(List<Evidence> target, List<Evidence> values) {
-        Map<String, Evidence> knownById = new LinkedHashMap<>();
-        for (Evidence value : target) {
-            knownById.putIfAbsent(value.id(), value);
-        }
-
+    private Set<String> conflictingEvidenceIds(Map<String, Evidence> existingById, List<Evidence> values) {
+        Map<String, Evidence> knownById = new LinkedHashMap<>(existingById);
         Set<String> conflictingIds = new LinkedHashSet<>();
         for (Evidence value : values) {
             Evidence existing = knownById.putIfAbsent(value.id(), value);
@@ -263,16 +274,18 @@ public class CollectionProvider {
     private boolean addEvidence(
             String adapterId,
             List<Evidence> target,
+            Map<String, Evidence> evidenceById,
             List<Evidence> values,
             List<AdapterDiagnostic> diagnostics,
             Set<String> conflictIds
     ) {
         boolean hasConflict = false;
         for (Evidence value : values) {
-            if (target.contains(value)) {
+            Evidence existing = evidenceById.get(value.id());
+            if (value.equals(existing)) {
                 continue;
             }
-            if (target.stream().anyMatch(existing -> existing.id().equals(value.id()))) {
+            if (existing != null) {
                 hasConflict = true;
                 if (conflictIds.add(value.id())) {
                     diagnostics.add(new AdapterDiagnostic(
@@ -282,6 +295,7 @@ public class CollectionProvider {
                 continue;
             }
             target.add(value);
+            evidenceById.put(value.id(), value);
         }
         return hasConflict;
     }

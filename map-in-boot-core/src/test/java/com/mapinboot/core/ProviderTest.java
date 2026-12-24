@@ -129,6 +129,31 @@ class ProviderTest {
     }
 
     @Test
+    void collectionProviderPreservesFactAndEvidenceOrderAtIncreasingVolumes() {
+        for (int size : List.of(64, 256, 1024)) {
+            List<Fact> facts = new ArrayList<>();
+            List<Evidence> evidence = new ArrayList<>();
+            for (int index = 0; index < size; index++) {
+                String suffix = Integer.toString(index);
+                evidence.add(new Evidence("evidence-" + suffix, EvidenceSource.RUNTIME,
+                        "location-" + suffix, "근거 " + suffix));
+                facts.add(new Fact("fact-" + suffix, "FRAMEWORK_OBJECT", "subject-" + suffix,
+                        Map.of("index", suffix), List.of("evidence-" + suffix)));
+            }
+            TestCollector collector = new TestCollector("volume-" + size, true, Set.of(),
+                    new CollectionResult("volume-" + size, facts, evidence, AnalysisStatus.READY, List.of()),
+                    null, new ArrayList<>());
+
+            CollectionReport report = new CollectionProvider().execute(
+                    new CollectionContext(null, "service", "instance"), List.of(collector));
+
+            assertEquals(facts, report.facts());
+            assertEquals(evidence, report.evidence());
+            assertEquals(AnalysisStatus.READY, report.statusByAdapter().get(collector.id()));
+        }
+    }
+
+    @Test
     void collectionProviderIsolatesEnabledAndDependencyInspectionFailures() {
         List<String> calls = new ArrayList<>();
         Fact fact = new Fact("fact", "ENDPOINT_MAPPING", "endpoint", Map.of(), List.of());

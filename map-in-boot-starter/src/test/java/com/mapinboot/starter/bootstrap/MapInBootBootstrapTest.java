@@ -332,7 +332,8 @@ class MapInBootBootstrapTest {
         Path snapshots = tempDirectory.resolve("context-save-generation");
         Map<String, Object> properties = Map.of(
                 "spring.application.name", "context-save-generation",
-                "mapinboot.snapshot.directory", snapshots.toString());
+                "mapinboot.snapshot.directory", snapshots.toString(),
+                "mapinboot.test.endpoint-path", "/test/older-context");
         AnnotationConfigApplicationContext olderContext = context(
                 properties, BlockingSaveConfiguration.class, ReadyAdapterConfiguration.class);
         BlockingSaveSnapshotStore blockingStore = olderContext.getBean(BlockingSaveSnapshotStore.class);
@@ -350,14 +351,18 @@ class MapInBootBootstrapTest {
                 assertFalse(olderExecutor.isTerminated());
 
                 try (AnnotationConfigApplicationContext newerContext = context(
-                        properties, ReadyAdapterConfiguration.class)) {
+                        Map.of(
+                                "spring.application.name", "context-save-generation",
+                                "mapinboot.snapshot.directory", snapshots.toString(),
+                                "mapinboot.test.endpoint-path", "/test/newer-context"),
+                        ReadyAdapterConfiguration.class)) {
                     MapInBootBootstrap newerBootstrap = newerContext.getBean(MapInBootBootstrap.class);
                     newerContext.publishEvent(readyEvent(newerContext));
                     await(() -> newerBootstrap.snapshot() != null
                             && newerBootstrap.persistedSnapshot() != null
                             && !"ANALYZING".equals(newerBootstrap.executionPhase()));
                     Snapshot newerSnapshot = newerBootstrap.snapshot();
-                    assertEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
+                    assertNotEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
                     assertEquals(olderSnapshot.runtimeArchitecture().architectureFingerprint(),
                             newerSnapshot.runtimeArchitecture().architectureFingerprint());
 
@@ -382,6 +387,62 @@ class MapInBootBootstrapTest {
                 blockingStore.release.countDown();
                 if (olderContext.isActive()) olderContext.close();
             }
+        }
+    }
+
+    @Test
+    void delayedOlderSameFingerprintContextSaveKeepsNewerCurrentAndPersistedSnapshot() throws Exception {
+        Path snapshots = tempDirectory.resolve("same-fingerprint-context-save");
+        Map<String, Object> properties = Map.of(
+                "spring.application.name", "same-fingerprint-context-save",
+                "mapinboot.snapshot.directory", snapshots.toString(),
+                "mapinboot.test.endpoint-path", "/test/same-context");
+        AnnotationConfigApplicationContext olderContext = context(
+                properties, BlockingSaveConfiguration.class, ReadyAdapterConfiguration.class);
+        BlockingSaveSnapshotStore blockingStore = olderContext.getBean(BlockingSaveSnapshotStore.class);
+        MapInBootBootstrap olderBootstrap = olderContext.getBean(MapInBootBootstrap.class);
+
+        try {
+            olderContext.publishEvent(readyEvent(olderContext));
+            assertTrue(blockingStore.saveStarted.await(2, TimeUnit.SECONDS));
+            Snapshot olderSnapshot = olderBootstrap.snapshot();
+            assertNotNull(olderSnapshot);
+
+            try (AnnotationConfigApplicationContext newerContext = context(
+                    properties, ReadyAdapterConfiguration.class)) {
+                MapInBootBootstrap newerBootstrap = newerContext.getBean(MapInBootBootstrap.class);
+                newerContext.publishEvent(readyEvent(newerContext));
+                await(() -> newerBootstrap.snapshot() != null
+                        && newerBootstrap.persistedSnapshot() != null
+                        && !"ANALYZING".equals(newerBootstrap.executionPhase()));
+                Snapshot newerSnapshot = newerBootstrap.snapshot();
+
+                assertEquals(olderSnapshot.graphFingerprint(), newerSnapshot.graphFingerprint());
+                assertEquals(olderSnapshot.runtimeArchitecture().architectureFingerprint(),
+                        newerSnapshot.runtimeArchitecture().architectureFingerprint());
+                assertTrue(newerSnapshot.capturedAt().isAfter(olderSnapshot.capturedAt()));
+                assertFalse(olderSnapshot.instanceId().equals(newerSnapshot.instanceId()));
+
+                blockingStore.release.countDown();
+                assertTrue(blockingStore.saveCompleted.await(2, TimeUnit.SECONDS));
+                await(() -> olderBootstrap.persistedSnapshot() != null
+                        && !"ANALYZING".equals(olderBootstrap.executionPhase()));
+
+                Snapshot persisted = newerContext.getBean(LocalSnapshotStore.class)
+                        .loadLatest("same-fingerprint-context-save").orElseThrow();
+                assertEquals(newerSnapshot.instanceId(), persisted.instanceId());
+                assertEquals(newerSnapshot.capturedAt(), persisted.capturedAt());
+                assertEquals(newerSnapshot.snapshotId(), persisted.snapshotId());
+                assertEquals(newerSnapshot.snapshotId(), olderBootstrap.persistedSnapshot().snapshotId());
+                MapInBootBootstrap.StatusView statusView = newerBootstrap.statusView();
+                assertEquals(newerSnapshot.snapshotId(), statusView.snapshot().snapshotId());
+                assertEquals(newerSnapshot.instanceId(), statusView.snapshot().instanceId());
+                assertEquals(newerSnapshot.snapshotId(), statusView.persistedSnapshot().snapshotId());
+                assertEquals("COMPLETED", statusView.executionPhase());
+            }
+        } finally {
+            blockingStore.release.countDown();
+            if (olderContext.isActive()) olderContext.close();
         }
     }
 
@@ -480,7 +541,7 @@ class MapInBootBootstrapTest {
     }
 
     @Test
-    void bootstrapRunsOnceAfterReadyEventAndPreservesReportsWithoutAdapters() {
+    void bootstrapRunsOnceAfterReadyEventAndCollectsGeneralBeansWithoutWebAdapters() {
         try (CapturedSdkLogs logs = new CapturedSdkLogs(Level.INFO);
              AnnotationConfigApplicationContext context = context(Map.of())) {
             MapInBootBootstrap bootstrap = context.getBean(MapInBootBootstrap.class);
@@ -489,14 +550,21 @@ class MapInBootBootstrapTest {
             context.publishEvent(event);
             context.publishEvent(event);
 
-            await(() -> "PARTIAL".equals(bootstrap.executionPhase()) || bootstrap.failure() != null);
+            await(() -> (bootstrap.snapshot() != null
+                    && "PARTIAL".equals(bootstrap.executionPhase())) || bootstrap.failure() != null);
 
             assertNull(bootstrap.failure());
             assertNotNull(bootstrap.collectionReport());
             assertNotNull(bootstrap.analysisReport());
             assertNotNull(bootstrap.snapshot());
-            assertTrue(bootstrap.collectionReport().facts().isEmpty());
-            assertTrue(bootstrap.analysisReport().relations().isEmpty());
+            assertTrue(bootstrap.snapshot().nodes().isEmpty(), "내부 SDK Bean만 있는 Context는 교육 Graph가 비어야 합니다.");
+            assertNull(bootstrap.persistedSnapshot(), "빈 Graph Snapshot은 저장 대상이 아닙니다.");
+            assertTrue(bootstrap.collectionReport().facts().stream()
+                    .anyMatch(fact -> "FRAMEWORK_OBJECT".equals(fact.type())));
+            assertEquals(AnalysisStatus.READY, bootstrap.collectionReport().statusByAdapter()
+                    .get("starter-bean-registration"));
+            assertEquals(AnalysisStatus.READY, bootstrap.analysisReport().statusByAdapter()
+                    .get("starter-bean-dependency"));
             assertTrue(bootstrap.snapshot().findings().isEmpty());
             assertEquals("PARTIAL", bootstrap.executionPhase());
             assertTrue(logs.events().stream()
@@ -576,11 +644,15 @@ class MapInBootBootstrapTest {
             assertNull(bootstrap.failure());
             assertEquals(1, collector.calls());
             assertEquals(1, analyzer.calls());
-            assertEquals(1, bootstrap.collectionReport().facts().size());
+            assertTrue(bootstrap.collectionReport().facts().stream()
+                    .anyMatch(fact -> "ENDPOINT_MAPPING".equals(fact.type()) && "endpoint".equals(fact.subjectKey())));
+            assertTrue(bootstrap.collectionReport().facts().stream()
+                    .anyMatch(fact -> "FRAMEWORK_OBJECT".equals(fact.type())));
             assertEquals(1, bootstrap.collectionReport().diagnostics().size());
             assertEquals(AnalysisStatus.READY,
                     bootstrap.collectionReport().statusByAdapter().get("collector"));
-            assertEquals(1, bootstrap.analysisReport().relations().size());
+            assertTrue(bootstrap.analysisReport().relations().stream()
+                    .anyMatch(relation -> "relation".equals(relation.id())));
             assertEquals(AnalysisStatus.PARTIAL,
                     bootstrap.analysisReport().statusByAdapter().get("analyzer"));
             assertNotNull(bootstrap.snapshot());
@@ -1795,9 +1867,11 @@ class MapInBootBootstrapTest {
             calls.incrementAndGet();
             serviceId.set(context.serviceId());
             Evidence evidence = new Evidence("evidence", EvidenceSource.RUNTIME, "endpoint", "테스트 근거");
+            String path = context.applicationContext().getEnvironment()
+                    .getProperty("mapinboot.test.endpoint-path", "/test");
             Fact fact = new Fact(
                     "fact", "ENDPOINT_MAPPING", "endpoint",
-                    Map.of("httpMethod", "GET", "path", "/test", "handler", "TestHandler#handle"),
+                    Map.of("httpMethod", "GET", "path", path, "handler", "TestHandler#handle"),
                     List.of("evidence"));
             AdapterDiagnostic diagnostic = new AdapterDiagnostic("collector", ErrorCode.INVALID_STATE, "부분 확인");
             return new CollectionResult(id(), List.of(fact), List.of(evidence), AnalysisStatus.READY, List.of(diagnostic));

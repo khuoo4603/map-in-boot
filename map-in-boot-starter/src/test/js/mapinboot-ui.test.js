@@ -7884,6 +7884,28 @@ test("유형 필터는 원본 Enum을 값으로 유지하고 한국어를 표시
   }
 });
 
+test("새 프레임워크 그래프 유형은 실제 화면에서 표시되고 연결을 유지함", () => {
+  const { ui, elements, window } = loadUi();
+  const snapshot = graphFixture();
+  snapshot.nodes.push(
+    { id: "framework-bean", type: "FRAMEWORK_OBJECT", serviceId: "orders", label: "BEAN_REGISTRATION",
+      attributes: { objectKind: "BEAN_REGISTRATION", beanName: "ordersService" }, evidenceIds: [] },
+    { id: "framework-site", type: "FRAMEWORK_OBJECT", serviceId: "orders", label: "INJECTION_SITE",
+      attributes: { objectKind: "INJECTION_SITE", siteKey: "ordersService#repository" }, evidenceIds: [] }
+  );
+  snapshot.edges.push({ id: "framework-link", sourceId: "framework-bean", targetId: "framework-site",
+    type: "FRAMEWORK_RELATION", attributes: { relationKind: "DECLARES_INJECTION_SITE" },
+    confidence: "CONFIRMED", evidenceIds: [] });
+
+  ui.renderGraph(snapshot);
+
+  const nodes = findAllByClass(elements.get("graph-nodes"), "graph-node");
+  const edges = findAllByClass(elements.get("graph-edges"), "graph-edge");
+  assert.ok(nodes.some((node) => node.getAttribute("data-node-id") === "framework-bean"));
+  assert.ok(edges.some((edge) => edge.getAttribute("data-edge-id") === "framework-link"));
+  assert.equal(window.MapInBootGraph.nodeTypeLabel("FRAMEWORK_OBJECT"), "프레임워크 구성 요소");
+});
+
 test("보안 MAP에서 직접 참조된 노드만 Finding 테두리 상태를 가짐", () => {
   const { ui, elements } = loadUi();
   const snapshot = graphFixture();

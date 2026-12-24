@@ -30,6 +30,8 @@ public record Snapshot(
         Map<String, String> evidenceDisplayCodes,
         RuntimeArchitecture runtimeArchitecture
 ) {
+    public static final String CURRENT_SCHEMA_VERSION = "3";
+
     public Snapshot {
         nodes = List.copyOf(nodes);
         edges = List.copyOf(edges);

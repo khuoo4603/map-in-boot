@@ -72,12 +72,19 @@ WEB_RUNTIME_OPTIONAL_STATUSES = {
     "security-credential-usage-analysis": {"PARTIAL"},
     "security-filter-registration-analysis": {"PARTIAL"},
     "starter-servlet-registration": {"PARTIAL"},
+    "starter-servlet-listener": {"PARTIAL", "UNKNOWN"},
+    "starter-servlet-structure": {"PARTIAL"},
 }
 WEB_RUNTIME_ALLOWED_REASONS = {
     **SECURITY_ANALYSIS_ALLOWED_REASONS,
     "security-filter-registration-analysis": {"Servlet Filter 또는 Servlet 등록 수집 결과 불완전"},
     "starter-servlet-registration": {
-        "Servlet URL Pattern 미확인", "Servlet 등록 항목 처리 실패",
+        "Servlet URL Pattern 미확인", "Servlet 등록 항목 처리 실패", "Legacy Servlet Mapping Fact 미확인",
+    },
+    "starter-servlet-listener": {"Servlet Container Listener 목록 미제공"},
+    "starter-servlet-structure": {
+        "Servlet 구조 입력 일부 미확인: starter-servlet-registration",
+        "Servlet 구조 입력 일부 미확인: starter-servlet-listener",
     },
 }
 
@@ -634,6 +641,7 @@ class Run:
         if profile is not None:
             env.extend(["--env", f"SPRING_PROFILES_ACTIVE={profile}"])
         snapshot_target = "/run-snapshots" if not zero_config else "/run-zero-config/mapinboot-data/snapshots"
+        war_path = war.as_posix().replace(docker_root, "/workspace", 1)
         args = ["run", "-d", "--name", name, "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
@@ -641,8 +649,9 @@ class Run:
                 "--mount", f"type=bind,source={docker_root},target=/workspace,readonly",
                 "--mount", f"type=bind,source={snapshot_dir.as_posix()},target={snapshot_target}",
                 *(["--workdir", "/run-zero-config"] if zero_config else []),
-                *env, "--entrypoint", "java", IMAGES["maven"],
-                "-jar", war.as_posix().replace(docker_root, "/workspace", 1)]
+                *env, "--entrypoint", "sh", IMAGES["maven"], "-c",
+                'cp "$1" /tmp/boot-compatibility.war && exec java -jar /tmp/boot-compatibility.war',
+                "boot-compatibility", war_path]
         self.docker(f"start-{label}", args)
         self.verify_loopback_port(name, label, port)
         container_id, pid = self.container_identity(name)
@@ -671,13 +680,18 @@ class Run:
                            "--env", "MAPINBOOT_SNAPSHOT_DIRECTORY=/run-snapshots"]
                 mounts = ["--mount", f"type=bind,source={snapshot_dir.as_posix()},target=/run-snapshots"]
         if mount_app_base:
-            mounts = ["--mount", f"type=bind,source={app_base.as_posix()},target=/usr/local/tomcat/webapps",
+            mounts = ["--mount", f"type=bind,source={app_base.as_posix()},target=/tmp/bootcompat-webapps,readonly",
                       *mounts]
         args = ["run", "-d", "--name", name, "--network", self.network,
                 "--label", f"mapinboot.test.run={self.run_id}",
                 "--label", "mapinboot.test.owner=boot-compatibility-fixture",
                 "-p", f"127.0.0.1:{port}:8080",
-                *mounts, *runtime, IMAGES["tomcat"]]
+                *mounts, *runtime]
+        if mount_app_base:
+            args.extend(["--entrypoint", "sh", IMAGES["tomcat"], "-c",
+                         "cp -a /tmp/bootcompat-webapps/. /usr/local/tomcat/webapps/ && exec catalina.sh run"])
+        else:
+            args.append(IMAGES["tomcat"])
         self.docker(f"start-{label}", args)
         self.verify_loopback_port(name, label, port)
         container_id, pid = self.container_identity(name)
@@ -912,7 +926,8 @@ class Run:
         if "application/json" not in headers.get("Content-Type", ""):
             raise VerificationError("REST 응답 Content-Type 불일치")
         view_status, view, view_headers = self.wait_for_http(base + "/host/view")
-        if "BOOT-COMPATIBILITY-HOST-READY" not in view or "${marker}" in view:
+        if ("BOOT-COMPATIBILITY-HOST-READY" not in view or "${marker}" in view
+                or "BOOT-COMPATIBILITY-JSP-USEBEAN-READY" not in view):
             raise VerificationError("JSP 모델 표식 렌더링 불일치")
         if "text/html" not in view_headers.get("Content-Type", ""):
             raise VerificationError("JSP 응답 Content-Type 불일치")
@@ -1202,6 +1217,7 @@ class Run:
             "starter-endpoint-mapping": {"READY"},
             "starter-servlet-registration": {"READY"},
             "starter-servlet-filter": {"READY"},
+            "starter-servlet-listener": {"READY"},
         }
         allowed_statuses = WEB_RUNTIME_OPTIONAL_STATUSES
         allowed_reasons = WEB_RUNTIME_ALLOWED_REASONS
@@ -1232,6 +1248,7 @@ class Run:
                     status = self.read_analysis_status(
                         port, context_path, username=username, password=password,
                         required_statuses=required_statuses,
+                        required_analysis_statuses={"starter-servlet-structure": {"READY"}},
                         optional_statuses=allowed_statuses, allowed_reasons=allowed_reasons)
                     anonymous_status, _, _ = self.http_request(status_url)
                     wrong_role_status, _, _ = self.http_request(
@@ -1290,6 +1307,7 @@ class Run:
                                       username=username, password=password)
                 required_statuses = dict(ready_collectors)
                 required_statuses["starter-servlet-registration"] = {"READY", "PARTIAL"}
+                required_statuses.pop("starter-servlet-listener")
                 if sdk_security:
                     required_statuses["security-principal-usage"] = {"READY"}
                 status = self.read_analysis_status(
@@ -1689,7 +1707,8 @@ class Run:
         for variant, (starter, security, host) in VARIANTS.items():
             control_variant = "host-security" if host else "control"
             permitted_additions = sdk_additions if security else {
-                "io.github.khuoo4603:map-in-boot-core", "io.github.khuoo4603:map-in-boot-starter"
+                "io.github.khuoo4603:map-in-boot-core", "io.github.khuoo4603:map-in-boot-starter",
+                "org.ow2.asm:asm",
             } if starter else set()
             for tool, graphs in (("maven", maven_graphs), ("gradle", gradle_graphs)):
                 result = compare_dependency_graphs(

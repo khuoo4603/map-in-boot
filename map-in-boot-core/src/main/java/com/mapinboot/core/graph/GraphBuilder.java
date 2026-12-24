@@ -76,7 +76,9 @@ public class GraphBuilder {
                     MapInBootConstants.FactAttribute.HANDLER, MapInBootConstants.FactAttribute.REQUIREMENT_KEY,
                     MapInBootConstants.FactAttribute.STATE_NAME, MapInBootConstants.FactAttribute.CLAIM_NAME,
                     MapInBootConstants.FactAttribute.CODE_LOCATION, MapInBootConstants.FactAttribute.PATH_OUTCOME,
-                    MapInBootConstants.FactAttribute.COVERAGE, "evaluationScope")));
+                    MapInBootConstants.FactAttribute.COVERAGE, "evaluationScope")),
+            Map.entry(MapInBootConstants.FactType.FRAMEWORK_OBJECT, List.of(
+                    MapInBootConstants.FactAttribute.OBJECT_KIND)));
 
     private final StableIdGenerator idGenerator = new StableIdGenerator();
 
@@ -92,8 +94,17 @@ public class GraphBuilder {
         Map<String, Evidence> evidenceById = evidenceById(report.evidence());
         Map<String, GraphNode> nodesById = new LinkedHashMap<>();
         Map<String, Set<String>> nodeIdsByStructuralKey = new HashMap<>();
+        Set<String> relatedSubjects = new TreeSet<>();
+        for (Relation relation : report.relations()) {
+            if (relation != null) {
+                if (relation.sourceKey() != null) relatedSubjects.add(relation.sourceKey());
+                if (relation.targetKey() != null) relatedSubjects.add(relation.targetKey());
+            }
+        }
         for (Fact fact : report.collectionReport().facts()) {
-            addFact(serviceId, fact, evidenceById, nodesById, nodeIdsByStructuralKey);
+            if (includeFrameworkFact(fact, relatedSubjects)) {
+                addFact(serviceId, fact, evidenceById, nodesById, nodeIdsByStructuralKey);
+            }
         }
 
         Map<String, GraphEdge> edgesById = new LinkedHashMap<>();
@@ -117,6 +128,30 @@ public class GraphBuilder {
             }
         }
         return new SecurityGraph(sorted(nodesById.values(), GraphNode::id), sorted(edgesById.values(), GraphEdge::id));
+    }
+
+    private boolean includeFrameworkFact(Fact fact, Set<String> relatedSubjects) {
+        if (fact == null || !MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())) return true;
+        String kind = fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND);
+        if (MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(kind)) {
+            String infrastructure = fact.attributes().get(
+                    MapInBootConstants.FrameworkObjectAttribute.INFRASTRUCTURE_KIND);
+            boolean internalInfrastructure = "FRAMEWORK".equals(infrastructure)
+                    || "SDK".equals(infrastructure) || "PLATFORM".equals(infrastructure);
+            return !internalInfrastructure || relatedSubjects.contains(fact.subjectKey());
+        }
+        if (MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(kind)) {
+            return relatedSubjects.contains(fact.subjectKey());
+        }
+        if (MapInBootConstants.FrameworkObjectKind.PROXY_EXPOSURE.equals(kind)) {
+            return relatedSubjects.contains(fact.subjectKey());
+        }
+        if (MapInBootConstants.FrameworkObjectKind.LIFECYCLE_DECLARATION.equals(kind)
+                && "SPRING_BEAN_LIFECYCLE".equals(fact.attributes()
+                        .get(MapInBootConstants.FrameworkObjectAttribute.SITE_KIND))) {
+            return relatedSubjects.contains(fact.subjectKey());
+        }
+        return true;
     }
 
     // Fact.type별 NodeType 변환 및 필수 구조 정보 검증
@@ -145,6 +180,10 @@ public class GraphBuilder {
             case MapInBootConstants.FactType.BUSINESS_STATE_EVALUATION -> addNode(
                     serviceId, NodeType.BUSINESS_SECURITY_STATE, fact.subjectKey(), fact.subjectKey(),
                     withFactType(fact), fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
+            case MapInBootConstants.FactType.FRAMEWORK_OBJECT -> addNode(
+                    serviceId, NodeType.FRAMEWORK_OBJECT, fact.subjectKey(),
+                    fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND), fact.attributes(),
+                    fact.evidenceIds(), nodesById, nodeIdsByStructuralKey);
             default -> invalidGraph("지원하지 않는 Fact 유형");
         }
     }
@@ -174,10 +213,31 @@ public class GraphBuilder {
             invalidGraph("Relation 구조 오류");
         }
         validateEvidenceIds(relation.evidenceIds(), evidenceById);
+        if (relation.type() == EdgeType.FRAMEWORK_RELATION
+                && !MapInBootConstants.FrameworkRelationKind.supports(
+                        relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))) {
+            invalidGraph("지원하지 않는 Framework Relation 유형");
+        }
         String sourceId = resolvedNodeId(relation.sourceKey(), nodeIdsByStructuralKey);
         String targetId = resolvedNodeId(relation.targetKey(), nodeIdsByStructuralKey);
         if (!nodesById.containsKey(sourceId) || !nodesById.containsKey(targetId)) {
             invalidGraph("Relation Node 참조 누락");
+        }
+        if (relation.type() == EdgeType.FRAMEWORK_RELATION
+                && MapInBootConstants.FrameworkRelationKind.CANDIDATE_TARGET.equals(
+                        relation.attributes().get(MapInBootConstants.RelationAttribute.RELATION_KIND))
+                && (!MapInBootConstants.FrameworkObjectKind.INJECTION_SITE.equals(
+                                nodesById.get(sourceId).attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND))
+                        || !MapInBootConstants.FrameworkObjectKind.BEAN_REGISTRATION.equals(
+                                nodesById.get(targetId).attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND)))) {
+            invalidGraph("Candidate Target 관계 방향 오류");
+        }
+        if (relation.type() == EdgeType.FRAMEWORK_RELATION && relation.confidence() == Confidence.CONFIRMED
+                && ("UNKNOWN".equals(nodesById.get(sourceId).attributes()
+                                .get(MapInBootConstants.FactAttribute.OWNER_CONFIDENCE))
+                        || "UNKNOWN".equals(nodesById.get(targetId).attributes()
+                                .get(MapInBootConstants.FactAttribute.OWNER_CONFIDENCE)))) {
+            invalidGraph("소유자가 불명확한 Framework 객체의 확정 관계");
         }
         String edgeId = idGenerator.generateEdge(sourceId, targetId, relation.type(), identityAttributes(relation.type(), relation.attributes()));
         GraphEdge existing = edgesById.get(edgeId);
@@ -206,6 +266,17 @@ public class GraphBuilder {
         for (String key : requiredAttributes) {
             if (isBlank(fact.attributes().get(key))) {
                 invalidGraph("Fact 필수 속성 누락");
+            }
+        }
+        if (MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())
+                && !MapInBootConstants.FrameworkObjectKind.supports(
+                        fact.attributes().get(MapInBootConstants.FactAttribute.OBJECT_KIND))) {
+            invalidGraph("지원하지 않는 Framework 객체 유형");
+        }
+        if (MapInBootConstants.FactType.FRAMEWORK_OBJECT.equals(fact.type())) {
+            String ownerConfidence = fact.attributes().get(MapInBootConstants.FactAttribute.OWNER_CONFIDENCE);
+            if (ownerConfidence != null && !Set.of("CONFIRMED", "LIKELY", "UNKNOWN").contains(ownerConfidence)) {
+                invalidGraph("Framework 객체 소유자 확신도 오류");
             }
         }
         if (MapInBootConstants.FactType.FILTER_REGISTRATION.equals(fact.type())
@@ -258,7 +329,9 @@ public class GraphBuilder {
         attributes.forEach((key, value) -> {
             if (!isPresentationAttribute(key) && (IDENTITY_ATTRIBUTES.contains(key)
                     || type == EdgeType.MATCHED_BY && MATCHER_IDENTITY_ATTRIBUTES.contains(key)
-                    || type == EdgeType.FILTERED_BY && FILTER_IDENTITY_ATTRIBUTES.contains(key))) {
+                    || type == EdgeType.FILTERED_BY && FILTER_IDENTITY_ATTRIBUTES.contains(key)
+                    || type == EdgeType.FRAMEWORK_RELATION
+                            && MapInBootConstants.RelationAttribute.RELATION_KIND.equals(key))) {
                 selected.put(key, value);
             }
         });

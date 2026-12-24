@@ -139,6 +139,60 @@ class LocalSnapshotStoreIntegrationTest {
     }
 
     @Test
+    void delayedOlderSameFingerprintSaveCannotReplaceNewerSnapshot() throws Exception {
+        CountDownLatch olderEncodeStarted = new CountDownLatch(1);
+        CountDownLatch releaseOlderEncode = new CountDownLatch(1);
+        SnapshotJsonCodec pausingCodec = new SnapshotJsonCodec() {
+            @Override
+            public String encode(Snapshot value) {
+                if ("older-context".equals(value.instanceId())) {
+                    olderEncodeStarted.countDown();
+                    try {
+                        if (!releaseOlderEncode.await(3, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("오래된 Snapshot 인코딩 대기 시간 초과");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("오래된 Snapshot 인코딩 대기 중 중단", exception);
+                    }
+                }
+                return super.encode(value);
+            }
+        };
+        LocalSnapshotStore olderStore = store(pausingCodec, 7);
+        LocalSnapshotStore newerStore = store(new SnapshotJsonCodec(), 7);
+        Snapshot older = withInstanceId(
+                snapshot(Instant.parse("2026-11-01T00:00:00Z"), AnalysisStatus.READY, "/same"), "older-context");
+        Snapshot newer = withEvidenceSummary(withApplicationVersion(withInstanceId(
+                snapshot(Instant.parse("2026-11-02T00:00:00Z"), AnalysisStatus.READY, "/same"), "newer-context"),
+                "newer-version"), "newer-evidence");
+        var executor = Executors.newSingleThreadExecutor();
+
+        try {
+            var olderSave = executor.submit(() -> olderStore.save(older, true));
+            assertTrue(olderEncodeStarted.await(2, TimeUnit.SECONDS));
+
+            Snapshot newerResult = newerStore.save(newer, true).orElseThrow();
+            releaseOlderEncode.countDown();
+            Snapshot olderResult = olderSave.get(3, TimeUnit.SECONDS).orElseThrow();
+            Snapshot persisted = newerStore.loadLatest("service").orElseThrow();
+
+            assertEquals(newer.capturedAt(), newerResult.capturedAt());
+            assertEquals(newer.instanceId(), newerResult.instanceId());
+            assertEquals(newer.snapshotId(), olderResult.snapshotId());
+            assertEquals(newer.capturedAt(), persisted.capturedAt());
+            assertEquals(newer.instanceId(), persisted.instanceId());
+            assertEquals("newer-version", persisted.applicationVersion());
+            assertEquals("newer-evidence", persisted.evidence().get(0).summary());
+            assertEquals(1, managedFiles().size());
+        } finally {
+            releaseOlderEncode.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void cleanupFailureDoesNotReturnSnapshotRemovedDuringCleanup() throws Exception {
         Path directory = tempDirectory.resolve("cleanup-removal");
         SnapshotJsonCodec codec = new SnapshotJsonCodec() {
@@ -318,7 +372,7 @@ class LocalSnapshotStoreIntegrationTest {
     void unsupportedSchemaIsReportedSeparately() throws Exception {
         Snapshot unsupported = snapshot(Instant.parse("2026-10-31T00:00:00Z"), AnalysisStatus.READY, "/one");
         String schemaThree = new SnapshotJsonCodec().encode(unsupported)
-                .replace("\"schemaVersion\":\"2\"", "\"schemaVersion\":\"3\"");
+                .replace("\"schemaVersion\":\"3\"", "\"schemaVersion\":\"4\"");
         Files.createDirectories(tempDirectory);
         Files.writeString(tempDirectory.resolve("snapshot-11111111-1111-1111-1111-111111111111.json"),
                 schemaThree);
@@ -335,7 +389,7 @@ class LocalSnapshotStoreIntegrationTest {
         Files.createDirectories(directory);
         Snapshot source = snapshot(Instant.parse("2026-10-31T00:00:00Z"), AnalysisStatus.READY, "/one");
         SnapshotJsonCodec codec = new SnapshotJsonCodec();
-        String unsupported = codec.encode(source).replace("\"schemaVersion\":\"2\"", "\"schemaVersion\":\"3\"");
+        String unsupported = codec.encode(source).replace("\"schemaVersion\":\"3\"", "\"schemaVersion\":\"4\"");
         Path first = directory.resolve("snapshot-11111111-1111-1111-1111-111111111111.json");
         Path second = directory.resolve("snapshot-22222222-2222-2222-2222-222222222222.json");
         Path valid = directory.resolve("snapshot-33333333-3333-3333-3333-333333333333.json");
@@ -439,7 +493,7 @@ class LocalSnapshotStoreIntegrationTest {
     @Test
     void saveRejectsUnsupportedSchema() {
         Snapshot source = snapshot(Instant.now(), AnalysisStatus.READY, "/one");
-        Snapshot unsupported = new Snapshot(source.snapshotId(), source.capturedAt(), "3", source.sdkVersion(),
+        Snapshot unsupported = new Snapshot(source.snapshotId(), source.capturedAt(), "4", source.sdkVersion(),
                 source.serviceId(), source.instanceId(), source.applicationVersion(), source.graphFingerprint(),
                 source.nodes(), source.edges(), source.evidence(), source.findings(), source.analysisStatus(),
                 source.evidenceDisplayCodes(), source.runtimeArchitecture());
@@ -537,6 +591,13 @@ class LocalSnapshotStoreIntegrationTest {
     private Snapshot withApplicationVersion(Snapshot snapshot, String applicationVersion) {
         return new Snapshot(snapshot.snapshotId(), snapshot.capturedAt(), snapshot.schemaVersion(), snapshot.sdkVersion(),
                 snapshot.serviceId(), snapshot.instanceId(), applicationVersion, snapshot.graphFingerprint(),
+                snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
+                snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
+    }
+
+    private Snapshot withInstanceId(Snapshot snapshot, String instanceId) {
+        return new Snapshot(snapshot.snapshotId(), snapshot.capturedAt(), snapshot.schemaVersion(), snapshot.sdkVersion(),
+                snapshot.serviceId(), instanceId, snapshot.applicationVersion(), snapshot.graphFingerprint(),
                 snapshot.nodes(), snapshot.edges(), snapshot.evidence(), snapshot.findings(), snapshot.analysisStatus(),
                 snapshot.evidenceDisplayCodes(), snapshot.runtimeArchitecture());
     }
